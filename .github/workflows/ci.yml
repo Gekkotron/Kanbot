@@ -26,12 +26,14 @@ jobs:
   # are known to be stable: RSS depends on the runner's libc and kernel.
   memory:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Non-blocking until kanbot mcp is under its target (card T-384): the step shows
+      # the failure, the job stays green.
       - run: scripts/memcheck.sh
+        continue-on-error: true
 
   browser:
     runs-on: ubuntu-latest
