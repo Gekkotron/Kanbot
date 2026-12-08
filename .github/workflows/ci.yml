@@ -43,3 +43,9 @@ jobs:
         with:
           node-version: 22
       - run: node --test static/js/*.test.js
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh scripts/update.sh
