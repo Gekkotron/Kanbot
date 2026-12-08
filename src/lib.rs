@@ -11,6 +11,8 @@ pub mod hooks;
 pub mod live;
 pub mod maintenance;
 pub mod mcp;
+pub mod plan;
 pub mod review;
 pub mod serve;
+pub mod stats;
 pub mod store;

@@ -27,6 +27,7 @@ pub mod settings;
 pub mod slots;
 pub mod snapshot;
 pub mod sources;
+pub mod stats_rows;
 pub mod task_ops;
 pub mod tasks;
 pub mod worker_ops;

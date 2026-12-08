@@ -287,30 +287,3 @@ async fn openapi_lists_the_routes() {
         assert!(paths.contains_key(p), "{p}");
     }
 }
-
-#[tokio::test]
-async fn routes_of_later_phases_answer_501() {
-    let h = Harness::new();
-    let cases = [
-        ("GET", "/api/stats"),
-        ("GET", "/api/projects/default/plan-candidates"),
-        ("GET", "/api/projects/default/source"),
-        ("DELETE", "/api/projects/default/source"),
-        ("POST", "/api/projects/default/source/plan-new"),
-        ("POST", "/api/projects/default/source/plan-local"),
-        ("GET", "/api/system/list-md-files?path=/x"),
-        ("GET", "/api/system/claude-auth-status"),
-        ("POST", "/api/system/claude-auth-login"),
-        ("POST", "/api/system/pick-folder"),
-        ("POST", "/api/system/pick-file"),
-    ];
-    for (method, uri) in cases {
-        let (code, body) = h.req(method, uri, None).await;
-        assert_eq!(code, StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
-        assert_eq!(
-            body,
-            json!({"detail": "not implemented yet"}),
-            "{method} {uri}"
-        );
-    }
-}
