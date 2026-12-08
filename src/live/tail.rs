@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::ws::Hub;
+use crate::domain::actor::is_machine_actor;
 use crate::hooks::Hooks;
 use crate::store::history::{self, HistoryRow};
 use crate::store::{BUSY_TIMEOUT, Result, Store};
@@ -56,10 +57,15 @@ pub fn review_candidates<'a>(rows: &'a [HistoryRow], quiet: &[String]) -> Vec<&'
         .collect()
 }
 
-/// Whether a card entered Approved in this batch.
+/// Whether a person (or an outside client) put a card into Approved in this batch. A move
+/// by a machine actor does not count: the autopilot's own move back to Approved after a
+/// failed start would wake the dispatcher again at once and make it retry in a tight loop.
+/// The 60 s sync pass picks up the cards machine actors approve.
 pub fn approved_in(rows: &[HistoryRow]) -> bool {
     rows.iter().any(|r| {
-        (r.action == "move" || r.action == "create") && r.to_status.as_deref() == Some("approved")
+        (r.action == "move" || r.action == "create")
+            && r.to_status.as_deref() == Some("approved")
+            && !is_machine_actor(Some(&r.actor))
     })
 }
 
