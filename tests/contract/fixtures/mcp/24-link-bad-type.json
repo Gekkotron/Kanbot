@@ -1,0 +1,13 @@
+{
+  "tool": "kanban_link",
+  "args": {
+    "task_id": "T-005",
+    "link_type": "bogus",
+    "value": "x"
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "unknown link_type: bogus; valid: ['memory', 'file', 'pr', 'url', 'plan']"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "tool": "kanban_move",
+  "args": {
+    "task_id": "T-003",
+    "to_status": "testing",
+    "expected_from": "backlog"
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "task T-003 is in 'in_progress', not 'backlog' \u2014 someone else moved it; re-read the card before acting"
+  }
+}

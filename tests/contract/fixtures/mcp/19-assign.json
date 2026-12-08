@@ -1,0 +1,25 @@
+{
+  "tool": "kanban_assign",
+  "args": {
+    "task_id": "T-005",
+    "assignee": "agent:dev"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-005",
+      "title": "Plan the release",
+      "status": "backlog",
+      "priority": "low",
+      "size": "S",
+      "assignee": "agent:dev",
+      "external_blocker": null,
+      "moved_at": "2026-02-01T09:40:00+00:00",
+      "blockers": [],
+      "project_id": "alpha",
+      "archived": false,
+      "url": "http://board.test/t/T-005"
+    }
+  }
+}

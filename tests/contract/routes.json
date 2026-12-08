@@ -1,0 +1,23 @@
+[
+  {"name": "board", "path": "/api/board"},
+  {"name": "board-alpha", "path": "/api/board?project_id=alpha"},
+  {"name": "projects", "path": "/api/projects"},
+  {"name": "projects-archived", "path": "/api/projects?include_archived=true"},
+  {"name": "agents", "path": "/api/agents"},
+  {"name": "task-T-002", "path": "/api/tasks/T-002"},
+  {"name": "task-T-004", "path": "/api/tasks/T-004"},
+  {"name": "task-T-003", "path": "/api/tasks/T-003"},
+  {"name": "task-missing", "path": "/api/tasks/T-999"},
+  {"name": "history-T-002", "path": "/api/tasks/T-002/history"},
+  {"name": "history-T-004", "path": "/api/tasks/T-004/history"},
+  {"name": "settings", "path": "/api/settings"},
+  {"name": "autopilot-status", "path": "/api/autopilot/status"},
+  {"name": "automation-status", "path": "/api/automation/status"},
+  {"name": "stats", "path": "/api/stats", "phase": 8},
+  {"name": "plan-candidates-alpha", "path": "/api/projects/alpha/plan-candidates", "phase": 8},
+  {"name": "plan-candidates-beta", "path": "/api/projects/beta/plan-candidates", "phase": 8},
+  {"name": "plan-candidates-missing", "path": "/api/projects/nope/plan-candidates", "phase": 8},
+  {"name": "source-alpha", "path": "/api/projects/alpha/source", "phase": 8},
+  {"name": "source-beta", "path": "/api/projects/beta/source", "phase": 8},
+  {"name": "list-md-files-missing-dir", "path": "/api/system/list-md-files?path=/srv/example/nowhere", "phase": 8}
+]

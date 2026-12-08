@@ -1,0 +1,14 @@
+{
+  "tool": "kanban_blockers",
+  "args": {
+    "task_id": "T-005",
+    "blocker_ids": [
+      "T-005"
+    ]
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "T-005 cannot block itself"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "tool": "kanban_move",
+  "args": {
+    "task_id": "T-003",
+    "to_status": "done"
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "'done' is reserved for a human (KANBAN_MCP_HUMAN_ONLY=done). Move the card to 'testing' with a comment describing what was done and how it was verified; the human closes it after review."
+  }
+}

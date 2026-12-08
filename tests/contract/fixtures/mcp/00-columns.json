@@ -1,0 +1,68 @@
+{
+  "tool": "kanban_columns",
+  "args": {},
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "columns": [
+        {
+          "id": "backlog",
+          "title": "Backlog",
+          "owner": "user"
+        },
+        {
+          "id": "approved",
+          "title": "Approved",
+          "owner": "agent"
+        },
+        {
+          "id": "analyst",
+          "title": "Analyst",
+          "owner": "agent"
+        },
+        {
+          "id": "in_progress",
+          "title": "In progress",
+          "owner": "agent"
+        },
+        {
+          "id": "testing",
+          "title": "Testing",
+          "owner": "agent"
+        },
+        {
+          "id": "uat",
+          "title": "UAT",
+          "owner": "user"
+        },
+        {
+          "id": "done",
+          "title": "Done",
+          "owner": "user"
+        },
+        {
+          "id": "blocked",
+          "title": "Blocked",
+          "owner": "any"
+        },
+        {
+          "id": "cancelled",
+          "title": "Cancelled",
+          "owner": "user"
+        }
+      ],
+      "statuses": [
+        "backlog",
+        "approved",
+        "analyst",
+        "in_progress",
+        "testing",
+        "uat",
+        "done",
+        "blocked",
+        "cancelled"
+      ]
+    }
+  }
+}

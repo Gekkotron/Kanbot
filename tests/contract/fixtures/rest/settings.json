@@ -1,0 +1,10 @@
+{
+  "path": "/api/settings",
+  "status": 200,
+  "body": {
+    "max_workers_total": 3,
+    "max_workers_per_project": 2,
+    "max_reviewers": 1,
+    "autopilot_enabled": false
+  }
+}

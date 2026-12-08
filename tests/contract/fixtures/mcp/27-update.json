@@ -1,0 +1,28 @@
+{
+  "tool": "kanban_update",
+  "args": {
+    "task_id": "T-005",
+    "title": "Plan the first release",
+    "size": "M"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-005",
+      "title": "Plan the first release",
+      "status": "backlog",
+      "priority": "low",
+      "size": "M",
+      "assignee": "agent:dev",
+      "external_blocker": null,
+      "moved_at": "2026-02-01T09:40:00+00:00",
+      "blockers": [
+        "T-002"
+      ],
+      "project_id": "alpha",
+      "archived": false,
+      "url": "http://board.test/t/T-005"
+    }
+  }
+}

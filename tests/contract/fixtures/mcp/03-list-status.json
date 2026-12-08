@@ -1,0 +1,44 @@
+{
+  "tool": "kanban_list",
+  "args": {
+    "status": "backlog",
+    "project_id": "alpha"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "tasks": [
+        {
+          "id": "T-005",
+          "title": "Plan the release",
+          "status": "backlog",
+          "priority": "low",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-01T09:40:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-005"
+        },
+        {
+          "id": "T-012",
+          "title": "Second backlog card",
+          "status": "backlog",
+          "priority": "high",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-01T10:50:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-012"
+        }
+      ],
+      "count": 2
+    }
+  }
+}

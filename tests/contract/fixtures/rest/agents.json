@@ -1,0 +1,26 @@
+{
+  "path": "/api/agents",
+  "status": 200,
+  "body": {
+    "main": {
+      "label": "kanban-main",
+      "enabled": false,
+      "state": null,
+      "state_at": null,
+      "tick": {
+        "last_at": null,
+        "last_result": null,
+        "last_error": null
+      }
+    },
+    "workers": [],
+    "jobs": [],
+    "counts": {
+      "workers": 0,
+      "workers_by_project": {},
+      "jobs_running": 0,
+      "jobs_queued": 0,
+      "needs_me": 0
+    }
+  }
+}

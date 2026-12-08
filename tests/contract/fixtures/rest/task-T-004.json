@@ -1,0 +1,79 @@
+{
+  "path": "/api/tasks/T-004",
+  "status": 200,
+  "body": {
+    "id": "T-004",
+    "title": "Build the UI",
+    "status": "testing",
+    "priority": "normal",
+    "size": "L",
+    "assignee": "agent:dev",
+    "description": "Board and dialogs.",
+    "acceptance": "Works in a browser.",
+    "external_blocker": null,
+    "created_at": "2026-02-01T09:30:00+00:00",
+    "moved_at": "2026-02-04T09:00:00+00:00",
+    "column_order": 0,
+    "project_id": "alpha",
+    "archived_at": null,
+    "links": [
+      {
+        "type": "pr",
+        "value": "https://github.com/example/alpha/pull/7"
+      },
+      {
+        "type": "url",
+        "value": "https://example.com/ui-spec"
+      }
+    ],
+    "history": [
+      {
+        "id": 9,
+        "task_id": "T-004",
+        "ts": "2026-02-01T09:30:00+00:00",
+        "actor": "user",
+        "action": "create",
+        "from_status": null,
+        "to_status": "backlog",
+        "comment": null
+      },
+      {
+        "id": 10,
+        "task_id": "T-004",
+        "ts": "2026-02-04T09:00:00+00:00",
+        "actor": "agent:dev",
+        "action": "move",
+        "from_status": "in_progress",
+        "to_status": "testing",
+        "comment": "PR is up."
+      },
+      {
+        "id": 11,
+        "task_id": "T-004",
+        "ts": "2026-02-04T09:05:00+00:00",
+        "actor": "user",
+        "action": "assign",
+        "from_status": null,
+        "to_status": null,
+        "comment": "agent:dev"
+      }
+    ],
+    "history_total": 3,
+    "blockers": [
+      "T-001"
+    ],
+    "agent": {
+      "task_id": "T-004",
+      "state": "working",
+      "detail": "Running the test suite",
+      "worktree": "alpha-ui",
+      "pr_url": "https://github.com/example/alpha/pull/7",
+      "pr_number": 7,
+      "ci": "pending",
+      "source": "agent:kanban-sync",
+      "updated_at": "2026-02-04T09:10:00+00:00"
+    },
+    "attachments": [],
+    "worker": null
+  }
+}

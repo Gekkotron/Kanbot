@@ -1,0 +1,12 @@
+{
+  "tool": "kanban_move",
+  "args": {
+    "task_id": "T-003",
+    "to_status": "nowhere"
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "unknown status: 'nowhere'; valid: backlog, approved, analyst, in_progress, testing, uat, done, blocked, cancelled"
+  }
+}

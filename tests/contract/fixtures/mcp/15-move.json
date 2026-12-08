@@ -1,0 +1,28 @@
+{
+  "tool": "kanban_move",
+  "args": {
+    "task_id": "T-003",
+    "to_status": "in_progress",
+    "comment": "Picked up."
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-003",
+      "title": "Write the API",
+      "status": "in_progress",
+      "priority": "high",
+      "size": "M",
+      "assignee": "agent:dev",
+      "external_blocker": null,
+      "moved_at": "2026-12-08T15:41:51+00:00",
+      "blockers": [
+        "T-002"
+      ],
+      "project_id": "alpha",
+      "archived": false,
+      "url": "http://board.test/t/T-003"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "path": "/api/projects/nope/plan-candidates",
+  "status": 404,
+  "body": {
+    "detail": "project nope not found"
+  }
+}

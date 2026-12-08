@@ -1,0 +1,16 @@
+{
+  "tool": "kanban_search",
+  "args": {
+    "query": "schema",
+    "project_id": "*"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "tasks": [],
+      "count": 0,
+      "query": "schema"
+    }
+  }
+}

@@ -1,0 +1,739 @@
+{
+  "path": "/api/stats",
+  "status": 200,
+  "body": {
+    "generated_at": "2026-12-08T15:41:51+00:00",
+    "tz": "UTC",
+    "project": null,
+    "periods": [
+      "today",
+      "7d",
+      "30d",
+      "all"
+    ],
+    "metrics": [
+      {
+        "key": "cards_done",
+        "label": "Cards finished",
+        "unit": "count"
+      },
+      {
+        "key": "workers_started",
+        "label": "Workers started",
+        "unit": "count"
+      },
+      {
+        "key": "agent_hours",
+        "label": "Agent hours",
+        "unit": "hours"
+      },
+      {
+        "key": "prs_opened",
+        "label": "PRs opened",
+        "unit": "count"
+      },
+      {
+        "key": "prs_merged",
+        "label": "PRs merged",
+        "unit": "count"
+      }
+    ],
+    "totals": {
+      "today": {
+        "cards_done": {
+          "value": 0,
+          "exact": true,
+          "note": "Cards moved to Done, each card counted once."
+        },
+        "workers_started": {
+          "value": 0,
+          "exact": true,
+          "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+        },
+        "agent_hours": {
+          "value": 0.0,
+          "exact": true,
+          "note": "Worker time from slot start to release."
+        },
+        "prs_opened": {
+          "value": 0,
+          "exact": true,
+          "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+        },
+        "prs_merged": {
+          "value": 0,
+          "exact": true,
+          "note": "PRs merged by the board's review."
+        }
+      },
+      "7d": {
+        "cards_done": {
+          "value": 0,
+          "exact": true,
+          "note": "Cards moved to Done, each card counted once."
+        },
+        "workers_started": {
+          "value": 0,
+          "exact": true,
+          "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+        },
+        "agent_hours": {
+          "value": 0.0,
+          "exact": true,
+          "note": "Worker time from slot start to release."
+        },
+        "prs_opened": {
+          "value": 0,
+          "exact": true,
+          "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+        },
+        "prs_merged": {
+          "value": 0,
+          "exact": true,
+          "note": "PRs merged by the board's review."
+        }
+      },
+      "30d": {
+        "cards_done": {
+          "value": 0,
+          "exact": true,
+          "note": "Cards moved to Done, each card counted once."
+        },
+        "workers_started": {
+          "value": 0,
+          "exact": true,
+          "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+        },
+        "agent_hours": {
+          "value": 0.0,
+          "exact": true,
+          "note": "Worker time from slot start to release."
+        },
+        "prs_opened": {
+          "value": 0,
+          "exact": true,
+          "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+        },
+        "prs_merged": {
+          "value": 0,
+          "exact": true,
+          "note": "PRs merged by the board's review."
+        }
+      },
+      "all": {
+        "cards_done": {
+          "value": 1,
+          "exact": true,
+          "note": "Cards moved to Done, each card counted once."
+        },
+        "workers_started": {
+          "value": 0,
+          "exact": true,
+          "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+        },
+        "agent_hours": {
+          "value": 0.0,
+          "exact": true,
+          "note": "Worker time from slot start to release."
+        },
+        "prs_opened": {
+          "value": 1,
+          "exact": false,
+          "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+        },
+        "prs_merged": {
+          "value": 0,
+          "exact": true,
+          "note": "PRs merged by the board's review."
+        }
+      }
+    },
+    "projects": [
+      {
+        "id": "default",
+        "name": "Default",
+        "totals": {
+          "today": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "7d": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "30d": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "all": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          }
+        }
+      },
+      {
+        "id": "alpha",
+        "name": "Alpha",
+        "totals": {
+          "today": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "7d": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "30d": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "all": {
+            "cards_done": {
+              "value": 1,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 1,
+              "exact": false,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          }
+        }
+      },
+      {
+        "id": "beta",
+        "name": "Beta",
+        "totals": {
+          "today": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "7d": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "30d": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          },
+          "all": {
+            "cards_done": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards moved to Done, each card counted once."
+            },
+            "workers_started": {
+              "value": 0,
+              "exact": true,
+              "note": "Workers kanban-main started (worker slots are kept since 2026-12-07)."
+            },
+            "agent_hours": {
+              "value": 0.0,
+              "exact": true,
+              "note": "Worker time from slot start to release."
+            },
+            "prs_opened": {
+              "value": 0,
+              "exact": true,
+              "note": "Cards with a PR link, dated by their first move to Testing (links carry no date)."
+            },
+            "prs_merged": {
+              "value": 0,
+              "exact": true,
+              "note": "PRs merged by the board's review."
+            }
+          }
+        }
+      }
+    ],
+    "daily": [
+      {
+        "date": "2026-11-09",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-10",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-11",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-12",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-13",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-14",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-15",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-16",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-17",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-18",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-19",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-20",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-21",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-22",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-23",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-24",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-25",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-26",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-27",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-28",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-29",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-11-30",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-01",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-02",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-03",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-04",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-05",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-06",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-07",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      },
+      {
+        "date": "2026-12-08",
+        "cards_done": 0,
+        "workers_started": 0,
+        "agent_hours": 0.0,
+        "prs_opened": 0,
+        "prs_merged": 0
+      }
+    ],
+    "running": 0
+  }
+}

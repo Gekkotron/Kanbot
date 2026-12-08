@@ -1,0 +1,63 @@
+{
+  "tool": "kanban_get",
+  "args": {
+    "task_id": "T-002",
+    "history_limit": 2
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-002",
+      "title": "Design the data model",
+      "status": "in_progress",
+      "priority": "high",
+      "size": "L",
+      "assignee": "agent:dev",
+      "description": "Tables and indexes.",
+      "acceptance": "Reviewed schema.",
+      "external_blocker": null,
+      "created_at": "2026-02-01T09:10:00+00:00",
+      "moved_at": "2026-02-03T09:00:00+00:00",
+      "column_order": 0,
+      "project_id": "alpha",
+      "archived_at": null,
+      "links": [
+        {
+          "type": "file",
+          "value": "docs/schema.md"
+        },
+        {
+          "type": "plan",
+          "value": "PLAN.md#data-model"
+        }
+      ],
+      "history": [
+        {
+          "id": 5,
+          "task_id": "T-002",
+          "ts": "2026-02-03T09:00:00+00:00",
+          "actor": "agent:dev",
+          "action": "move",
+          "from_status": "approved",
+          "to_status": "in_progress",
+          "comment": "Starting."
+        },
+        {
+          "id": 6,
+          "task_id": "T-002",
+          "ts": "2026-02-03T09:30:00+00:00",
+          "actor": "agent:dev",
+          "action": "comment",
+          "from_status": null,
+          "to_status": null,
+          "comment": "Draft schema ready."
+        }
+      ],
+      "history_total": 4,
+      "blockers": [],
+      "agent": null,
+      "attachments": []
+    }
+  }
+}

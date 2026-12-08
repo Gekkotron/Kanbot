@@ -1,0 +1,79 @@
+{
+  "tool": "kanban_projects",
+  "args": {},
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "projects": [
+        {
+          "id": "default",
+          "name": "Default",
+          "color": "#F10D30",
+          "icon": "D",
+          "sort_order": 0,
+          "archived": false,
+          "created_at": "2026-01-01T00:00:00+00:00",
+          "path": null,
+          "task_counts": {
+            "backlog": 1
+          },
+          "total_tasks": 1,
+          "needs_me": 0,
+          "auto_merge": false,
+          "max_workers": null,
+          "priority": "normal",
+          "description": "",
+          "goal": ""
+        },
+        {
+          "id": "alpha",
+          "name": "Alpha",
+          "color": "#3366FF",
+          "icon": "AL",
+          "sort_order": 1,
+          "archived": false,
+          "created_at": "2026-01-02T00:00:00+00:00",
+          "path": "/srv/example/alpha",
+          "task_counts": {
+            "analyst": 1,
+            "approved": 1,
+            "backlog": 2,
+            "blocked": 1,
+            "done": 1,
+            "in_progress": 1,
+            "testing": 1
+          },
+          "total_tasks": 8,
+          "needs_me": 0,
+          "auto_merge": false,
+          "max_workers": 2,
+          "priority": "high",
+          "description": "Example project with a repository path",
+          "goal": "Ship the example feature set"
+        },
+        {
+          "id": "beta",
+          "name": "Beta",
+          "color": "#22AA66",
+          "icon": "BE",
+          "sort_order": 2,
+          "archived": false,
+          "created_at": "2026-01-03T00:00:00+00:00",
+          "path": null,
+          "task_counts": {
+            "cancelled": 1,
+            "uat": 1
+          },
+          "total_tasks": 2,
+          "needs_me": 0,
+          "auto_merge": false,
+          "max_workers": null,
+          "priority": "normal",
+          "description": "",
+          "goal": ""
+        }
+      ]
+    }
+  }
+}

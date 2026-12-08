@@ -1,0 +1,8 @@
+{
+  "path": "/api/system/list-md-files?path=/srv/example/nowhere",
+  "status": 200,
+  "body": {
+    "items": [],
+    "reason": "directory not found"
+  }
+}

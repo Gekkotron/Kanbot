@@ -1,0 +1,77 @@
+{
+  "tool": "kanban_pull",
+  "args": {
+    "task_id": "T-003",
+    "assignee": "agent:dev"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-003",
+      "title": "Write the API",
+      "status": "analyst",
+      "priority": "high",
+      "size": "M",
+      "assignee": "agent:dev",
+      "description": "REST routes.",
+      "acceptance": "All routes tested.",
+      "external_blocker": null,
+      "created_at": "2026-02-01T09:20:00+00:00",
+      "moved_at": "2026-12-08T15:41:51+00:00",
+      "column_order": 1,
+      "project_id": "alpha",
+      "archived_at": null,
+      "links": [],
+      "history": [
+        {
+          "id": 7,
+          "task_id": "T-003",
+          "ts": "2026-02-01T09:20:00+00:00",
+          "actor": "user",
+          "action": "create",
+          "from_status": null,
+          "to_status": "backlog",
+          "comment": null
+        },
+        {
+          "id": 8,
+          "task_id": "T-003",
+          "ts": "2026-02-03T10:00:00+00:00",
+          "actor": "user",
+          "action": "move",
+          "from_status": "backlog",
+          "to_status": "approved",
+          "comment": null
+        },
+        {
+          "id": 15,
+          "task_id": "T-003",
+          "ts": "2026-12-08T15:41:51+00:00",
+          "actor": "agent:dev",
+          "action": "move",
+          "from_status": "approved",
+          "to_status": "analyst",
+          "comment": "pulled"
+        }
+      ],
+      "history_total": 3,
+      "blockers": [
+        "T-002"
+      ],
+      "agent": null,
+      "attachments": [
+        {
+          "id": "a1b2c3d4e5f60718",
+          "filename": "mockup.png",
+          "mime": "image/png",
+          "size": 1024,
+          "created_at": "2026-02-03T10:05:00+00:00",
+          "actor": "user",
+          "url": "/api/tasks/T-003/attachments/a1b2c3d4e5f60718",
+          "path": "/srv/example/scratch/data/attachments/T-003/a1b2c3d4e5f60718.png"
+        }
+      ]
+    }
+  }
+}

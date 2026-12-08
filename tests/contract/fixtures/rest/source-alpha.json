@@ -1,0 +1,13 @@
+{
+  "path": "/api/projects/alpha/source",
+  "status": 200,
+  "body": {
+    "project_id": "alpha",
+    "type": "plan_md",
+    "config": {
+      "file": "PLAN.md"
+    },
+    "last_sync_at": "2026-02-03T08:00:00+00:00",
+    "created_at": "2026-02-02T08:00:00+00:00"
+  }
+}

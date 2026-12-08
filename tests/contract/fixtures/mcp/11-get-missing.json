@@ -1,0 +1,11 @@
+{
+  "tool": "kanban_get",
+  "args": {
+    "task_id": "T-999"
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "task T-999 not found"
+  }
+}
