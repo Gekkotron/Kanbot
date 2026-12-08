@@ -217,8 +217,15 @@ fn layout_run_tabs_launches_the_agent_in_an_existing_worktree() {
 }
 
 #[test]
-fn refusals_are_exit_3_or_forbidden_permission_unavailable() {
-    assert!(is_refusal("se worktree create failed (3): anything"));
+fn refusals_are_forbidden_permission_unavailable_not_exit_3() {
+    assert!(is_refusal(
+        "se worktree create failed (3): se worktree create must run from a verified \
+         super.engineering-launched agent session (forbidden)"
+    ));
+    assert!(!is_refusal(
+        "se worktree create failed (3): worktree name 'kb-t-1-x' already exists; open the \
+         existing worktree with `se worktree open PATH` instead of creating another one (conflict)"
+    ));
     assert!(is_refusal(
         "se x failed (1): must run from a session (Forbidden)"
     ));

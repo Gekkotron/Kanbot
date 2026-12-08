@@ -248,7 +248,8 @@ one is active, it runs once more after it.
      back-off, `autopilot/backoff.rs`). The third failure in a row blocks the card instead.
    - **On failure after the worktree exists:** block the card with a comment naming the
      worktree and release the row `blocked`; a half-started worker needs a human.
-   - **If `se` refuses** (exit 3, `forbidden`, `permission`, `unavailable`): stop the pass,
+   - **If `se` refuses** (`forbidden`, `permission`, `unavailable` in its error; not exit 3
+     alone, which `se` also uses for a name conflict): stop the pass,
      set `last_error`, and put the claimed card back to `approved` without a comment. The
      claim happens before the create so that the cap check and the row stay atomic; the cost
      is two history rows per pass while `se` refuses.

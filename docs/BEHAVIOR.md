@@ -307,7 +307,7 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    - On failure of step two (the worktree exists): the card moves to `blocked` with `autopilot:
      worktree <path> was created but the worker did not start: <error>`; the row keeps the
      worktree and is released `blocked`. It is never retried automatically.
-   - If `se` refuses (exit code 3, or an error with `forbidden`, `permission` or
+   - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`
      without a comment (the claim comment stays in its history). No other card is touched and

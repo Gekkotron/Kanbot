@@ -389,15 +389,15 @@ impl<'a> Se<'a> {
     }
 }
 
-/// Whether a failed `se` call says that `se` itself refuses or is unavailable (exit code 3,
-/// or text with `forbidden`, `permission` or `unavailable`), as opposed to one card's start
-/// failing: no card can start until that is fixed.
+/// Whether a failed `se` call says that `se` itself refuses or is unavailable (text with
+/// `forbidden`, `permission` or `unavailable`), as opposed to one card's start failing: no
+/// card can start until that is fixed. Not the exit code: `se` exits 3 for a refusal and
+/// for a conflict (a worktree name that already exists) alike.
 pub fn is_refusal(error: &str) -> bool {
     let low = error.to_lowercase();
-    low.contains("failed (3)")
-        || ["forbidden", "permission", "unavailable"]
-            .iter()
-            .any(|w| low.contains(w))
+    ["forbidden", "permission", "unavailable"]
+        .iter()
+        .any(|w| low.contains(w))
 }
 
 #[cfg(test)]
