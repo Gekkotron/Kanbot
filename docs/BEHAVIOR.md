@@ -1,0 +1,1147 @@
+# Compatibility contract: existing databases and clients
+
+This document is the exact behavior Kanbot keeps so that existing agent-kanban databases
+(schema v13), agents, MCP clients and running workers keep working. It lists commands,
+constants, JSON shapes, regexes, status codes and message texts. Treat them as a contract.
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how the code is organized.
+
+Conventions:
+- "board" is the Kanbot server; "se" is the super.engineering CLI; "gh" is the GitHub CLI.
+- Part A covers the autopilot, review and merge, and the agents, live and stats routes.
+  Part B covers the store, the REST API, MCP, plan import and the browser.
+- Section numbers (A.1.3, B.2.3, ...) are stable references used by issues and code
+  comments. Numbers are not renumbered, so some numbers in a series are absent.
+- Where Kanbot differs from what existing agent-kanban data or clients did, the Kanbot behavior
+  is stated; the previous behavior is noted only where it matters for importing existing data.
+
+Kanbot-specific behavior in one place:
+
+| Topic | Kanbot behavior |
+|---|---|
+| Worker state | `workers` and `worker_sync` tables (schema v14). JSON worker files from an existing install are imported once (A.1.5) |
+| Pause flag | `settings.automation_paused` (0/1), set by `POST /api/automation/pause` |
+| Autopilot pass | `POST /api/autopilot/run` runs one sync + dispatch pass |
+| Worker start | the dispatcher starts workers itself (A.1.8) |
+| `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
+| Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
+
+---
+
+# Part A. Autopilot, review, agents, live updates and stats
+
+## A.0 Quick map
+
+- `kanbot serve` runs three loops: the 60 s sync, the dispatcher (event-driven, plus after each
+  sync), and the 60 s review sweep.
+- Sync = per-card status push + question relay + worker release + worktree cleanup
+  (deterministic).
+- The dispatcher claims Approved cards and starts workers (A.1.8).
+- Sync, cleanup, the agents route and stats all read the `workers` and `worker_sync` tables.
+- Shared helpers: one `pr_url` resolver, one `gh_user()`, one finished-state map, and two
+  `ci_state` functions over two inputs (`gh pr view` `statusCheckRollup` for sync, `gh pr
+  checks` buckets for review).
+
+## A.1 Autopilot
+
+### A.1.1 Config (read from the environment at call time)
+- `KANBAN_DATA_DIR`: where the state and runs live (see ARCHITECTURE.md, "Data and
+  configuration").
+- `KANBAN_AUTOPILOT_ROOT`: directory passed as `--worktree` in the sync preflight (A.1.3).
+  Default: the data dir. The preflight accepts any JSON answer, so any directory works.
+- `KANBAN_SE_BIN` default `~/.super.engineering/bin/se` (home expanded).
+- **`KANBAN_GH_USER` has no default.** When unset, the autopilot reports the project problem
+  `set KANBAN_GH_USER ...` (A.1.8) and Review & merge refuses with that reason.
+- **`KANBAN_GIT_NAME` and `KANBAN_GIT_EMAIL` have no default.** When either is unset, the worker
+  brief omits the commit-identity line and the review runner's git environment sets no author
+  identity.
+- `KANBAN_COAUTHOR` default `Claude <noreply@anthropic.com>`: used in the `Co-Authored-By` line
+  of the worker brief and the review fix prompt.
+- `KANBAN_AUTOPILOT_EXCLUDE`: comma list of board project ids to skip.
+- `FALLBACK_TOTAL=4`, `FALLBACK_PER_PROJECT=2` (used when settings cannot be read).
+- Subprocess env: copy of the environment with `PATH = "<dir of se bin>:/opt/homebrew/bin:/usr/bin:/bin"`.
+- Board URL: `http://${KANBAN_HOST:-127.0.0.1}:${KANBAN_PORT:-7777}`.
+- Settings table keys (ints stored as text, `PATCH /api/settings`): `max_workers_total` (default 4),
+  `max_workers_per_project` (default 2), `max_reviewers` (default from env
+  `KANBAN_REVIEW_MAX_CONCURRENT` clamped 1..20, junk -> 1), `autopilot_enabled` (0/1),
+  `automation_paused` (0/1, set only through `POST /api/automation/pause`). Per-project:
+  `projects.max_workers` (nullable int override), `projects.priority` (high|normal|low; anything
+  else = normal), `projects.auto_merge` (0/1), `projects.path`, `description`, `goal`.
+- Turning `autopilot_enabled` off->on triggers a dispatcher run and publishes live
+  `{"type":"autopilot"}`. Changing `max_reviewers` updates the review limit and drains the queue.
+
+### A.1.2 Runner schedule
+- Sync every 60 s. Loop poll granularity 0.5 s.
+- While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
+  dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
+  enabled and due, a pass runs unless that kind is already running.
+- Review sweep (`sweep_github_ci`): every 60 s regardless of `autopilot_enabled` (Auto-merge is
+  a per-project opt-in; the sweep itself honors `automation_paused`).
+- Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
+  classification of a result string: starts `error:`, or starts `skip:` and contains `not
+  reachable`, or starts `open failed`/`send failed`. Each record publishes live
+  `{"type":"autopilot"}`.
+- `GET /api/autopilot/status` -> `{enabled, paused, sync:{last_at,last_result,last_error,running},
+  dispatch:{...same}}` (503 if the runner is missing).
+- `POST /api/autopilot/run` runs one sync + dispatch pass and returns `{"result": str}`; 409 when
+  a pass is already running or the autopilot is off.
+- The previous `POST /api/autopilot/tick` and the `main` and `tick` status fields are not
+  served.
+
+### A.1.3 Sync pass (`run_sync`, every 60 s while enabled)
+Order:
+1. Preflight (else return `"skip: board or super.engineering not reachable (...)"`): the
+   project list is readable (5 s timeout) and `se agents list --worktree <root> --output json`
+   returns a JSON object (any JSON, even an error, passes).
+2. `run_once`: for every tracked card -> `_process`.
+3. `release_finished`.
+4. `cleanup_released` (failures logged, appended to the message, never fatal).
+5. Result string: `"synced N card(s)"` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
+
+Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
+a card started more than once, the newest row.
+
+Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes use the actor
+`agent:kanban-sync`):
+1. Load the card with no history. closed = status in {done, cancelled} or `archived_at` set.
+   - closed and memo.pushed empty: skip card untouched.
+   - closed and memo.pushed set: plan = delete the agent status (404 ignored) and reset the
+     memo to empty.
+2. Find worker: `se agents list --worktree <entry.worktree> --output json` -> `response.agents[]`.
+   Exit nonzero with `error.code=="not_found"` => no agent. Other failure => card skipped this
+   pass (exception logged). Pick: if entry.`target` set, the agent whose `stable_target_id ==
+   target`; else if exactly one agent with `provider_key=="claude"` use it (restart recovery);
+   with no target, first claude agent. If a different `stable_target_id` is found than stored:
+   update the worker row's `target=<new>` (in one transaction, only if worktree and old target
+   are unchanged) and use it.
+3. Last text: `se agent read --worktree <wt> --to id:<stable_target_id> --last 1 --output json`
+   -> `response.targets[0].messages[-1].text`.
+4. Worker state (`worker_state`): no agent -> `gone`; raw `state` map {working->working,
+   idle->idle, review->idle}; unmapped: lowercase contains "approv" or "permission" ->
+   `approval` else `unknown`; mapped idle AND last text contains a question -> `question`. The
+   sync sets `workers.gone_since` on the first pass that finds no worker and clears it when one
+   is found again.
+5. PR + CI: PR url = first valid (`^https://github\.com/[^/]+/[^/]+/pull/\d+$`) of: worker row
+   `pr`; card `links[]` with `type=="pr"`; the agent status `pr_url`; else if the row has a
+   `branch`: `gh pr list --head <branch> --json url --limit 1` (cwd=worktree). If url: `gh pr
+   view <url> --json number,state,statusCheckRollup` -> number, CI state. gh env: `GH_TOKEN`
+   from `gh auth token --user <gh_user>` (cached per pass). On any gh error keep the last memo
+   values for pr_url/pr_number/ci.
+6. CI state derivation (`ci_state`, from the statusCheckRollup list): empty -> `none`; per
+   check value = first non-empty of `conclusion`, `state`, `status`, uppercased; any in
+   {FAILURE, ERROR, CANCELLED, TIMED_OUT} -> `failure`; all in {SUCCESS, SKIPPED, NEUTRAL} ->
+   `success`; else `pending`.
+7. If state == question: load the card history (`limit=100`, `.items[]`).
+8. Plan (pure `plan_card`), memo per card in `worker_sync` (see A.1.5).
+   - Status payload `PUT /api/tasks/{id}/agent-status`: `{"state","detail","worktree","pr_url","pr_number","ci"}`;
+     `detail` = question capped to 2000 chars (`text[:1999]+"…"`) only when state==question,
+     else null; `worktree` = basename of path. Put only if sha1(json sorted keys of payload) !=
+     memo.pushed OR no `pushed_at` OR age >= HEARTBEAT=120 s (the heartbeat keeps the board's
+     NEEDS_ME staleness window of 300 s alive).
+   - Question relay (A.1.4).
+   - Local macOS notification (`osascript -e 'display notification "<msg>" with title "Kanban"'`)
+     on state change into `question` ("<id>: worker asks a question") or `approval` ("<id>:
+     worker needs approval"). Best effort.
+9. Execute in order, checkpointing the memo after irreversible steps: PUT status; for each
+   comment `POST /api/tasks/{id}/comment {"text"}` then persist q_key,q_at,relayed=[],delivered=false;
+   if relay text: re-read the agent and last text, re-verify the state is still `question` with
+   the same extracted question, then `se agent send --worktree <wt> --to id:<tid> --prompt
+   <text> --output json` (not_found => false); success -> persist q_key,q_at,relayed,delivered
+   and comment `"↪ sent to the worker"`; else comment `"not delivered: the worker is no longer
+   waiting"`.
+
+### A.1.4 Worker question relay
+- Marker: line starting with `QUESTION FOR HUMAN:` (case-sensitive, at line start).
+  `extract_question(text)`: scan lines from the LAST to first; the first line found (i.e. the
+  last in the text) starting with the marker -> strip the marker from that line, join from that
+  line to the end of the text with `\n`, `.strip()`. None if absent/empty text.
+- The worker brief instructs the worker to end its turn with that line (not to use the
+  interactive question tool); the answer arrives as the next message.
+- Episode key `q_key = sha1(last_text or question)`. New key => comment `"❓ Worker asks:
+  {question}\n\nReply in a comment to answer."` and memo `q_at=now, relayed=[], delivered=false`.
+- Answer detection (`relay_text`): history rows with `action=="comment"`, `actor=="user"`
+  (exact string; agent and automation comments never count), `id` not in memo.relayed, `ts >
+  q_at`; sorted by (ts,id); texts joined with `"\n\n"`. Sent once per episode (`delivered`
+  latch) as `"Answer from the human (via the board) to your question: " + text`.
+- Leaving question state resets q_key/q_at/delivered.
+- States used by the board: working|question|approval|idle|gone|unknown.
+- Nothing but the card's owner answers a question; there is no automatic answering.
+
+### A.1.5 State
+- `workers` (schema v14) holds one row per worker start. Fields: `id`, `task_id`, `project_id`,
+  `label`, `worktree` (abs path), `branch`, `target` (se stable id), `pr`, `state`
+  (running|done|blocked|cancelled), `started`, `ended`, `released_by`, `worktree_cleanup`
+  (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`. A card started again gets a new
+  row; its current worker is its newest row.
+- `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
+  `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
+  `pr_number`, `ci`.
+- Every read-modify-write on these tables is one SQLite transaction.
+- **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
+  state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
+  every entry that is a dict with a truthy `worktree` is inserted; the card id is the object
+  key and the project comes from the card. Then `sync-state.json` is imported into
+  `worker_sync`. The files are left untouched, and the import is logged and idempotent. Entry
+  shape of the files:
+```json
+{"T-012": {"label":"T-012 Short title","worktree":"/abs/path","started":"2026-12-07T10:00:00Z",
+  "state":"running|done|blocked|cancelled","owner":"kanban-main",
+  "target":"<se stable_target_id>","branch":"...","pr":"https://github.com/o/r/pull/1",
+  "ended":"UTC","released_by":"kanban-sync",
+  "worktree_cleanup":"deleted|closed|failed|gone","cleanup_checked":"UTC"}}
+```
+  The file timestamps use the format `%Y-%m-%dT%H:%M:%SZ`; the import normalizes them to
+  `+00:00`. The memo file shape is `{card_id: {pushed(sha1), pushed_at(iso), q_key, q_at,
+  relayed:[history ids], delivered:bool, last_state, pr_url, pr_number, ci}}`.
+- Stats read `started`/`ended` from `workers` (A.3.3).
+
+### A.1.6 Worker caps, priority, hold rule
+- running = `workers` rows with `state=="running"`. Count total, and per `project_id`.
+- Caps: settings (`max_workers_total`, `max_workers_per_project`) + per-project `max_workers`
+  (non-null); fallback 4/2 if settings cannot be read.
+- Board projects considered: not `archived`, id not in the exclude set.
+- Approved cards: each project's Approved column (fields `id,title,priority,moved_at`).
+- Pick order: project priority (high=0, normal=1, low=2) then card priority (critical 0, high 1,
+  normal 2, low 3; unknown=2) then `moved_at` ascending (oldest first, "" sorts first).
+- `problem(repo)`: `"board project has no repo path"` if no path or not a dir; `"repo not
+  registered in super.engineering"` if realpath(repo) not in se primary checkouts; and the
+  missing-gh-user problem (`set KANBAN_GH_USER ...`). Cards of problem projects are skipped.
+- se projects: `se workspace list --json` -> recursively walk; every dict with `is_primary` true
+  and `path` and `project_id` => map realpath(path)->project_id. (`se_project` is what
+  `--project` gets.)
+- Target branch: `git -C <repo> symbolic-ref --short refs/remotes/origin/HEAD`, take after the
+  first `/`; fallback `main`.
+- Claim algorithm (in one transaction): if the card already has a running row -> ok
+  (idempotent). total >= total_cap -> refuse; project running >= project cap (`proj_caps.get(project,
+  default)`) -> refuse; HOLD RULE: `held = high-priority projects that have Approved cards, a
+  valid repo path in se, and ZERO running workers`, excluding the case where the claiming
+  project is itself in that waiting list (then `held=[]`); if `total + len(held) >= total_cap`
+  -> refuse ("held for high-priority project(s)"). Never stop running workers. Success inserts
+  `{"label": card, "started": now, "state":"running"}`. `high_candidates` is computed before
+  the transaction (board/se I/O); `held_slots` is pure inside it.
+- Release: `done|blocked|cancelled` sets `state`, `ended`.
+- Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
+  `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a
+  value, else stays running; `blocked`->`blocked`; `uat`/`done`/`cancelled`->`done`. Cards back
+  in approved/backlog are released as `cancelled` by the dispatcher (A.1.8). Card fetch failure
+  keeps the row. The update sets `state, released_by:"kanban-sync", ended:now` after re-reading
+  inside the transaction.
+
+### A.1.7 Worktree cleanup (runs each sync after release)
+Pending entries: worker rows with `worktree` and `state != running` and (`worktree_cleanup`
+missing, OR in {closed, failed} and `cleanup_checked` missing/older than RECHECK=3600 s).
+Per entry:
+- Load the card; 404 => card None (deleted: result `failed` "card no longer on the board", no
+  comment); other error => skip, no stamp.
+- Card not final (final = done, blocked, cancelled) or (seen==closed and status != done): if
+  seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
+- Project path map from the project list (id->path). `se workspace list --json` once per pass
+  (60 s timeout); walk for dicts with `id`, `project_id`, `path`; se failure => result `failed`
+  with the message.
+- Item match: project ids whose `is_primary` item has realpath == project repo; the item in those
+  projects whose realpath(path)==realpath(entry.worktree) (if the worktree has a `/`) or
+  `item.worktree == basename(worktree)`.
+- Decision order: worktree equals repo or item.is_primary -> `failed` "primary worktree, left
+  alone"; item missing: path absent on disk -> `gone` (no comment), else `failed` "worktree not
+  found in super.engineering for this project".
+- `decide`: card.status != done -> close ("card <status>"); not merged -> close ("PR not
+  merged"); `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close
+  ("uncommitted or unpushed work"); else delete.
+- merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
+  (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
+- Actions: delete = `se worktree delete <item.id> --json` (never --force); if refused fall
+  through to `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)");
+  close failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
+- `seen == closed` re-check that again decides close: result closed, no se call. closed + failed
+  result stays `closed`.
+- Record `worktree_cleanup` + `cleanup_checked` (only if the row is unchanged since read). If the
+  result equals the previous one, no comment. Comments (POST comment): `"worktree {name}
+  deleted"`, `"worktree {name} closed, files kept on disk: {reason}"`, `"worktree {name} cleanup
+  failed: {reason}. Clean it up by hand."` (none for gone / deleted-card).
+- Result list reported in the sync message.
+
+### A.1.8 What the dispatcher does
+The dispatcher starts workers; it is deterministic code, not an LLM. It runs when a card moves
+to `approved`, after every sync pass, when settings or project caps change, when a worker is
+released, and on `POST /api/autopilot/run`. It never runs while the autopilot is off or paused,
+and runs never overlap (a run that comes due while one is active runs once more after it).
+
+1. **Projects.** Not archived and not in the exclude set. Each gets its repo path, se project id
+   and target branch (A.1.6). A project with a `problem` shows `⚠ autopilot: <problem>` on its
+   project row (the `problem` field of `GET /api/projects`), gets no card comment, and its cards
+   are skipped. Problems are: no path, repo not in super.engineering, missing gh user.
+2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
+   as `cancelled`.
+3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
+   allow; otherwise skip the rest of that project, or stop at the total cap.
+4. **Start one card.**
+   - Claim: insert a `workers` row in `running` (same transaction as the cap check), then
+     `POST /api/tasks/{id}/move {"to_status":"analyst","comment":"autopilot: claimed, starting a worktree","expected_from":"approved"}`
+     with actor `autopilot`. If the move is refused, delete the row and skip the card.
+   - Brief: fetch the card (`description`, `acceptance`, attachments' `path`) and the project
+     (`description`, `goal`); render the worker brief (below) and write it to
+     `<data dir>/briefs/<card>.md`.
+   - Create: `se worktree create --project <se_project> --from-file <brief-file> --label "<T-012> <short title>" --provider claude --background --json`.
+     Short title: first 40 chars of the title, cut at a word.
+   - On success: store the worktree path and target from the JSON answer, store the branch from
+     `git -C <worktree> rev-parse --abbrev-ref HEAD`, and comment `autopilot: worker started in
+     worktree <basename> (label "<label>")`.
+   - On failure: move `analyst -> approved` with `autopilot: could not start a worker:
+     <error>`, delete the row, and record the error in `status.last_error`.
+5. **Dead workers.** A running worker whose `gone_since` is older than 15 minutes and whose card
+   is still in `analyst` or `in_progress`: the card moves to `blocked` with `autopilot: the
+   worker is gone (no agent in <worktree> for 15 min)`, and the row is released `blocked`.
+
+Worker rules (stated in the brief): never merge, never force-push, never push to the target
+branch, never use docker or an emulator.
+
+Writes use the actor `autopilot` (a machine actor); sync writes keep `agent:kanban-sync`.
+
+**Worker brief** (`templates/worker-brief.md`). Placeholders: `<T-012>`, `<Project name>`,
+`<board URL>`, `<board_id>`, project goal line (only if goal non-empty), `<title>`,
+`<priority>`, `<description>`, `<acceptance or "none given: define it in your plan">`, Images
+line (only if attachments, one `path` per line), `<target>` (repo target branch). The identity
+parts come from variables, not constants:
+- the worker commits with `<KANBAN_GIT_NAME>` and `<KANBAN_GIT_EMAIL>` (the commit-identity line
+  is omitted when either is unset)
+- the co-author line is `Co-Authored-By: <KANBAN_COAUTHOR>`
+- `GH_TOKEN=$(gh auth token --user <KANBAN_GH_USER>)`
+- the worker sends `X-Kanban-Actor: claude:<T-012>`, moves analyst->in_progress, links the PR,
+  moves in_progress->testing, blocks on failure, and ends its turn with `QUESTION FOR HUMAN:`
+  when it needs a human.
+
+## A.2 Review and merge
+
+### A.2.1 Entry points and triggers
+- Manual: `POST /api/tasks/{id}/review` -> 404 if no card; 409 + reason if `review_refusal`; else
+  `submit_review(mode="button")`. Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
+  if queued: result text `"Review queued: waiting for a free reviewer slot (N ahead of it)"` or
+  `"(next in line)"`.
+- `review_refusal(task)`: archived -> "card is archived"; status != testing -> "card must be in
+  testing (is X)"; no PR (agent status pr_url, else first link type pr) -> "card has no PR
+  (agent status or pr link)"; review already running or queued for the card -> "a review is
+  already queued or running for this card".
+- Auto (`maybe_auto_review(store, task_id, github_ci=None)`), never raises, submits mode `auto`
+  when ALL: task exists, status testing, not archived; project.`auto_merge` true; automation not
+  paused; PR url known; (worker agent status `ci=="success"` OR `github_ci == (url,"success")`);
+  `review_refusal` is None; no `rule_firings` row for (rule_key `builtin:review-auto`, task,
+  anchor=task.`moved_at`) (once per stay in Testing; moved_at has 1 s resolution). After submit
+  it writes `record_rule_firing("builtin:review-auto", task_id, moved_at)`.
+- Callers of `maybe_auto_review`: the history tail on `move` into testing and `create` into
+  testing (skipped if the actor is a quiet actor); `PUT /api/tasks/{id}/agent-status` (after
+  every push); project update when `auto_merge` goes false->true (for every Testing card of the
+  project); `POST /api/tasks/{id}/links` with `type=="pr"` on a Testing card (if it returns None
+  then `check_github_soon` = background sweep for that card).
+- GitHub sweep `sweep_github_ci(store, only=None)` every 60 s (+`check_github_soon`): candidates
+  = (automation not paused) for each project with auto_merge, each Testing card (optionally only
+  one id) whose agent status ci != success, `review_refusal` None, no rule_firing for the current
+  moved_at. `github_ci_states(urls)`: `core.ci_state(gh.checks(url))`, per-url failure => `none`
+  (fail closed; no gh client => all `none`). Then `maybe_auto_review(..., github_ci=(url, state))`
+  per card.
+- Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
+  `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
+  survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
+  survives a migration.
+- The review job runs `kanbot review <task_id> <mode>` with `env={"KANBAN_URL": board_url}`,
+  `log_file=<log dir>/review.log` (`KANBAN_LOG_DIR` or `<data dir>/logs`),
+  `max_concurrent=settings.max_reviewers`, `max_runs=REVIEW_MAX_RUNS=3`.
+
+### A.2.2 Job queue semantics (CommandRunner)
+- Key `(rule_key, task_id)`. Submit: already running -> "already running"; already queued ->
+  "already queued"; `max_runs` check via `command_runs.runs >= max_runs` -> move the card to
+  `blocked` with actor `automation` and comment `"'review' already ran N times for this task
+  (max_runs=3); not launching again. Move the card out of Blocked to allow new runs."`. Else
+  queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent;
+  else start.
+- Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
+  (survives a server restart), stdin devnull, stdout+stderr appended to the log file, env =
+  server env + LANG fallback `en_US.UTF-8` + job env. Persist the `command_jobs` row state=running
+  with pid and `proc_start` (`ps -o lstart=`).
+- Finish: exit code 75 (EX_TEMPFAIL) or spawn failure => `runs -= 1` (not counted); store
+  `last_rc`; delete the job row; keep the last 20 in `history`; drain the queue; publish live
+  `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`.
+- Restart (`restore`): running rows are re-attached only if the pid is alive AND proc_start
+  matches (else the row is deleted); the watcher polls `kill(pid,0)` every 2 s. Queued rows are
+  resubmitted in order (card deleted/archived => row dropped; rows older than ORPHAN_TTL of 7
+  days are dropped).
+- `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
+  non-machine actor.
+- Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
+  `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
+  queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
+  fired_at, PK(rule_key,task_id,anchor))` (used only by review-auto, with anchor=moved_at). All
+  cascade on task delete.
+- `GET /api/agents` includes `commands.running/queued`: `{running:[{rule,task_id,pid,started_at}],
+  queued:[{rule,task_id,queued_at}],orphaned,finished}`.
+
+### A.2.3 Runner steps (`kanbot review <task_id> <button|auto>`)
+Constants: `POLL_SEC=30`, `CI_DEADLINE_SEC=1800`, `RERUN_GRACE_SEC=120`, `RUN_DEADLINE_SEC=7200`,
+`MAX_FIX_ROUNDS=2`, `STALE_POLLS=6`, `PUSH_OUTPUT_CHARS=1500`, `CLAUDE_TIMEOUT_SEC=1800`,
+`DEPS_TIMEOUT_SEC=900`. Exit codes: 0 normal/handled, 75 retry-later (not counted as a run), 1
+crash/usage. Run dir: `$KANBAN_RUNS_DIR` or `<data dir>/runs` + `/<task_id>/review-<UTC
+yyyymmddThhmmssZ>/` (holds `runner.log`, `review-N.json/.log`, `fix-N.json/.log`, `wt/`).
+Board client: base `$KANBAN_URL` (default http://localhost:7777), header `X-Kanban-Actor:
+agent:review`, timeout 20 s. `move` returns False on 4xx (card moved), raises otherwise;
+`comment` swallows errors.
+GH client: token from `gh auth token -u <gh_user>` (fail => "no gh token for X"; on a startup
+failure the runner comments `review: could not start: <e>` and exits 1); all gh calls with
+`GH_TOKEN`.
+
+start():
+1. `method = $KANBAN_MERGE_METHOD` (valid: merge|squash; "rebase" never).
+2. Fetch the card; if not testing/archived -> comment `review: card is <status>[ (archived)], not
+   Testing`, exit 0. PR url = `card.agent.pr_url` else first `links[type=pr]`; none -> `review:
+   card has no PR`, exit 0.
+3. URL must match `https://github.com/<owner>/<repo>/pull/<n>` and owner (case-insens.) ==
+   gh_user, else comment `review: refused, <repo> is not owned by <user>`, exit 0.
+4. mode auto and project.auto_merge off -> comment `review: auto-merge was turned off, not
+   merging`, exit 0.
+5. `_fresh_pr`: `gh pr view <url> --json number,state,isDraft,headRefName,headRefOid,baseRefName,mergeable,url,files,changedFiles`.
+   MERGED -> move Testing->Done with comment `✅ PR #N was already merged` (comment only if the
+   move is refused), exit 0. Not OPEN -> Block `review: PR #N was closed without merging`. Draft
+   -> comment `review: PR #N is a draft, nothing to do`, exit 0.
+6. Project path required (else Block `review: project has no local path`); invalid method env ->
+   Block. `_pick_method`: `gh api repos/<owner>/<repo>` flags
+   `allow_merge_commit`/`allow_squash_merge`; preference order `[preferred] + [merge, squash]`; if
+   no flags present, assume both; if none allowed -> Block `review: the repository allows only
+   rebase merges, and the review never rebases`; API error -> preferred or `merge`.
+7. Checkout: `git -C <repo> fetch origin +refs/heads/<head>:refs/remotes/origin/<head>`; `git -C
+   <repo> worktree add --detach <run_dir>/wt origin/<head>`. Failure -> Block `review: could not
+   check out the PR branch: ...`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
+   `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
+   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`.
+8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
+
+loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
+Testing and not archived else comment `review: card left Testing, stopping` exit 0; fresh PR):
+1. If `mergeable=="CONFLICTING"` and PR head != local HEAD: `_settle_pr` (poll up to 6x30 s until
+   heads match, else re-sync the checkout and restart the iteration).
+2. If still CONFLICTING: fix round with brief `This PR conflicts with <base>. Resolve the merge
+   conflicts: merge origin/<base> into this checkout (git fetch origin <base>; a merge commit,
+   never a rebase) and resolve them.`
+3. `_wait_ci`: loop {2 h check; fresh PR; local sha = `git rev-parse HEAD`; if PR `headRefOid` !=
+   sha: `git fetch` + `git checkout --detach origin/<head>`, state pending; else `gh pr checks
+   <url> --json name,state,bucket` (read stdout even on nonzero exit; "no checks reported" => [];
+   other failure raises), `core.ci_state`; once any checks seen, a later empty list counts as
+   pending}. On `failure`: first time per sha -> `gh run list -R <o/r> --branch <head> --json
+   databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
+   `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
+   RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
+   returns. Pending past 30 min -> comment `review: CI still pending after 30 min, click Review &
+   merge to retry`, exit 75.
+   - CI green = `core.ci_state`: [] -> `none`; any bucket in {fail, cancel} -> `failure`; all
+     buckets subset of {pass, skipping} -> `success`; else `pending` (fail closed).
+4. Failure: fix round with brief `CI is failing on this PR. Fix the failures below.\n\n<Failing
+   checks: names (buckets fail/cancel)\n<gh run view <id> --log-failed -R <o/r> last 1500 chars
+   each>>` (text capped 3000).
+5. Review: `reviewed = HEAD sha`; `reviews += 1`; run claude (A.2.4); usage-limit detect;
+   `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`.
+   Comment `findings_comment(n, findings)`: `🔍 review round N: clean` or `🔍 review round N:` +
+   lines `[important|nit] file[:line] — summary`.
+6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
+   file:line — summary lines>`. Nits never block. Else `_merge`.
+
+_fix_round(brief): `rounds >= 2` -> Block `review: still not clean after 2 fix rounds:\n<remaining>`;
+rounds++; deps install (A.2.5); old=HEAD; run claude fix; usage-limit check; if HEAD unchanged ->
+Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
+round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
+HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
+--format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
+race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
+refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
+Block `review: push failed: <tail>`. Note the rounds count includes conflict, CI and review fixes
+together (max 2 total).
+
+_merge(reviewed, method): fresh PR; if head != reviewed -> `_head_moved` (first time refresh the
+checkout and loop; second -> Block `review: PR head kept moving while merging, not merging`).
+Re-read checks: need `success`, or (`none` AND mode != auto AND no checks ever seen in this run);
+else head_moved path with `review: CI is no longer green (<state>) after the review`. In auto
+mode: sensitive-file gate (A.2.6); if hits OR `changedFiles - len(files) > 0` -> comment `🛡
+reviewed and green, but it touches <files joined ", " | "N+ files" | "more files than GitHub
+lists (N changed)"[ and K more files not listed]>: needs your merge (click Review & merge)`,
+finish with NO merge (card stays Testing). Auto and project.auto_merge now off -> comment
+`review: auto-merge was turned off, not merging`. Card not Testing -> comment `review: card left
+Testing, not merging`. Merge: `gh pr merge <url> --<merge|squash> --match-head-commit <reviewed
+sha>`; failure text matching `head branch was modified|head commit` (case-insens.) => head_moved
+path, else Block `review: merge refused: <text[:400]>`. Success: `POST /api/tasks/{id}/move
+{"to_status":"done","comment":"✅ merged #N at <sha7>","expected_from":"testing"}`; if the move is
+refused: plain comment; on a move error comment `<msg> (could not move the card: e)`. (Stats
+counts `✅ merged #%` comments.)
+
+Block(reason): `POST move {"to_status":"blocked","comment":reason,"expected_from":"testing"}`; if
+refused, plain comment. Other terminal handlers: ClaudeUnavailable -> Block `review: <e>`;
+ClaudeTimeout -> Block `review: claude timed out`; unexpected exception -> comment `review: runner
+crashed: <e>`, exit 1.
+
+### A.2.4 Claude invocations (headless, cwd = checkout)
+- Binary resolution: `$CLAUDE_BIN`, else `~/.local/bin/claude` if executable, else `which claude`,
+  else newest `~/Library/Application Support/Claude/claude-code/*/claude.app/Contents/MacOS/claude`;
+  none => ClaudeUnavailable("claude CLI not found"). Optional `--model $KANBAN_REVIEW_MODEL`.
+  stdin devnull, own session, timeout 1800 s (SIGTERM, wait 15 s, SIGKILL -> ClaudeTimeout).
+  stdout parsed as one JSON object (`is_error`, `result`, `structured_output`); non-JSON =>
+  `{is_error:true,result:<last 300 chars>}`. Env: gh token env + PATH prefixed with tool dirs +
+  git identity.
+- Review: `claude -p <review_prompt> --output-format json --json-schema <VERDICT_SCHEMA json> --permission-mode dontAsk --allowedTools Bash Read Grep Glob --disallowedTools "Bash(git push:*)" "Bash(gh pr merge:*)" "Bash(git rebase:*)"`.
+  Prompt: `Review pull request <url> for correctness bugs before it is merged. The PR head is checked
+  out in the current directory; read the diff with \`gh pr diff <n>\` and read the surrounding code
+  as needed. Look for real defects: logic errors, broken edge cases, crashes, races, data loss,
+  security problems, and violations of the repo's CLAUDE.md rules. Verify each finding against the
+  code before reporting it. Report every finding in the structured output: severity 'important'
+  for a bug that must be fixed before merge, 'nit' for anything else (style, minor cleanups). An
+  empty findings list means the PR is clean. Do not edit any file and do not post anything to
+  GitHub.`
+- VERDICT_SCHEMA: `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}`.
+  `parse_verdict`: `is_error` -> fail with `result[:300]` (or "no structured_output");
+  `structured_output.findings` must be a list and every item valid (strict; any bad item fails
+  the whole verdict); bool is not a line number.
+- Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
+  already installed when it has a lockfile, so install nothing else. CI after the push is the real
+  verification. Commit your changes (git commit; the author identity is already set) with a message
+  ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
+  rebase, do not post to GitHub." --output-format json --permission-mode dontAsk --allowedTools Bash Read Edit Write Grep Glob --disallowedTools <same 3 denied>`.
+- Usage limit (`is_usage_limit`): if rc != 0 or is_error, and `result + stderr(last 2000)` matches
+  (case-insens.) `usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b`
+  -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.
+
+### A.2.5 Dependency install (before every fix-round claude call and before push)
+Only if `package.json` exists at the checkout root; first lockfile present wins: `pnpm-lock.yaml`
+-> `pnpm install --frozen-lockfile`; `yarn.lock` -> `yarn install --frozen-lockfile` (or `yarn
+install --immutable` if `.yarnrc.yml` exists); `bun.lock`/`bun.lockb` -> `bun install
+--frozen-lockfile`; `package-lock.json`/`npm-shrinkwrap.json` -> `npm ci`. Skipped if sha256 over
+(package.json + lockfiles) name+bytes equals the last install digest for this checkout (a failed
+install is not retried unchanged). Failure only comments `review: could not install dependencies,
+the push may fail: <tail 600>`.
+
+### A.2.6 Auto-merge blockers (sensitive files; only in mode `auto`)
+`SENSITIVE_PATTERNS = ["**/migrations/**", "*migration*", ".github/**", "*.lock", "package-lock.json", "pnpm-lock.yaml", "uv.lock", "Cargo.lock", "Podfile.lock", "gradle/libs.versions.toml", ".env*", "*secret*", "*.pem", "*.key"]`
+Glob-to-regex: `**/` -> `(?:.*/)?`; `**` -> `.*`; `*` -> `.*` (crosses `/`!); `?` -> `.`; others
+escaped; anchored full-match. A path is sensitive if the regex matches the full path OR its
+basename. Case-sensitive. Note `*migration*` and `*secret*` match anywhere in the path/basename.
+Also blocks when the PR lists fewer files than `changedFiles` (GitHub truncates at 100). Button
+mode (a human click) never applies the gate and may merge when no CI checks exist (`none` ok only
+if no checks ever seen).
+
+### A.2.7 Card moves and comments summary (actor `agent:review`)
+- Moves: testing->done (merge or already-merged), testing->blocked (any Block). Comments: listed
+  above verbatim; plus the `automation` actor move to blocked on max_runs.
+- Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
+
+## A.3 Agents, live updates and stats
+
+### A.3.1 `GET /api/agents`
+Read-only, no subprocess. Reads the `workers` table, the store and the job queue.
+- `running_slots`: task id -> `{project_id,title,label,branch,worktree(basename),started}` for
+  running workers whose card exists in THAT project and status not in {done, uat, cancelled}.
+- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}}`.
+  There is no `main` field.
+  - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
+    state in {question, approval} and not stale. Workers sorted needs-me first, then `started`.
+- `task_agent_status` table: `task_id PK, state (working|question|approval|idle|gone|unknown),
+  detail, worktree, pr_url, pr_number, ci (none|pending|success|failure), source, updated_at`.
+  Written by `PUT /api/tasks/{id}/agent-status` (ephemeral: no history row, no event; then
+  publish live `agent` and `maybe_auto_review`); delete via `DELETE`. Per-project `needs_me`
+  counts (state question/approval, card not archived, updated_at within 300 s) feed the project
+  list.
+- `GET /api/tasks/{id}` adds `worker` (from running_slots). The board endpoint also attaches
+  `agent` + `worker` per card.
+
+### A.3.2 `GET /ws` WebSocket
+- Push-only, no data in messages; clients reload via REST. First message `{"type":"hello"}`.
+  Inbound ignored. Per-client queue max 200 (`QUEUE_MAX`); overflow drops the client; each send
+  timeout 2 s (`SEND_TIMEOUT`). `publish(msg)` never raises and is a no-op without a bound loop.
+- Origin check: no Origin ok; Origin host == request Host ok; else must be in the comma list
+  `KANBAN_CORS_ORIGINS`; otherwise close code 1008.
+- Message types: `{"type":"autopilot"}`, `{"type":"jobs","id":task_id}`, `{"type":"agent","id":task_id}`,
+  `{"type":"task","id","project_id","action"}`, `{"type":"project","id"}`.
+
+### A.3.3 `GET /api/stats?project=<id>&tz=<IANA>` (404 unknown project; bad tz -> UTC)
+- Inputs: `moves` (task_id, project_id, ts, to_status of every history action 'move' by id),
+  `merged` (history rows action in comment|move with comment LIKE '✅ merged #%'), `pr_cards`
+  (distinct task ids with link type 'pr'), `moved_at`, `projects` (task->project); worker rows
+  from `workers` for all projects including archived (every row, so restarted cards count once
+  per start).
+- Metrics (keys in order): `cards_done` (distinct cards with a move to done, exact),
+  `workers_started` (worker rows with a parseable `started`, exact), `agent_hours` (sum of
+  intervals, 1 decimal), `prs_opened` (cards with a PR link dated at the first move to testing;
+  inexact), `prs_merged` (cards with a merged comment, exact; cards with a PR that reached Done
+  without the comment count at their first done time, inexact).
+- Interval rules: worker `running` and card not finished (finished = last move in {uat, done,
+  blocked, cancelled}, or testing with a PR link) -> (start, now), counts in `running`; else
+  `ended` if present (exact); else end = first later move in {testing, uat, done, blocked,
+  cancelled}, else card `moved_at` if > start else zero length; inexact.
+- Periods `today` (local midnight of tz), `7d`, `30d` (rolling from now), `all`; `daily` last 30
+  local days (`DAYS=30`) with plain values per metric; `projects` per-project table
+  (non-archived; empty when filtered) with totals per period. A count in a range is exact only if
+  all contributing times are exact; agent_hours also becomes inexact when a worker with an unknown
+  end started in range. Each metric `{value, exact, note}` (two note texts: exact/estimate).
+- Response: `{generated_at, tz, project, periods:[today,7d,30d,all], metrics:[{key,label,unit}], totals:{period:{metric:{value,exact,note}}}, projects:[{id,name,totals}], daily:[{date,<metric>:value...}], running}`.
+  Labels: Cards finished/count, Workers started/count, Agent hours/hours, PRs opened/count, PRs
+  merged/count.
+- Stats depend on worker `started`/`ended` and the exact `✅ merged #N` comment text; both are
+  kept.
+
+## A.4 External command cheat sheet (exact)
+- `se agents list --worktree <path> --output json` -> `response.agents[]` fields: `label`,
+  `state`, `phase`, `provider_key` ("claude"), `stable_target_id`. Error: nonzero + stdout JSON
+  `error{code,message}`; `code=="not_found"` = no workspace.
+- `se agent read --worktree <wt> --to id:<id> --last 1 --output json` ->
+  `response.targets[0].messages[-1].text`.
+- `se agent send --worktree <wt> --to id:<id> --prompt <text> --output json`.
+- `se workspace list --json` (walk the whole JSON): items with `id, project_id, path,
+  is_primary, worktree, pr{state}, local{uncommitted, unpushed}`.
+- `se worktree delete <id> --json`, `se worktree close <id> --json` (60 s timeout).
+- `se worktree create --project <se_project_id> --from-file <brief.md> --label "<card> <title>" --provider claude --background --json`.
+- gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
+  number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
+  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket`; `gh run
+  list/rerun/view --log-failed`; `gh api repos/<o/r>`; `gh pr merge <url> --merge|--squash
+  --match-head-commit <sha>`; `gh pr diff <n>` (inside claude).
+- git: `symbolic-ref --short refs/remotes/origin/HEAD`, `fetch origin
+  +refs/heads/H:refs/remotes/origin/H`, `worktree add --detach`, `rev-parse HEAD`, `rev-parse
+  --abbrev-ref HEAD`, `log --first-parent --format=%s A..HEAD`, `push origin HEAD:H`, `checkout
+  --detach origin/H`, `worktree remove --force`, `worktree prune`.
+- osascript notifications (best effort, macOS).
+- Board REST used by the autopilot and review: the project list, settings, the board, `GET
+  /api/tasks/{id}?history_limit=0`, `GET /api/tasks/{id}/history?limit=100`; `PUT|DELETE
+  /api/tasks/{id}/agent-status`; `POST /api/tasks/{id}/comment|move|links`. Move body
+  `{to_status, comment, expected_from}` (optimistic, 4xx if the card is not in the expected
+  status).
+
+---
+
+# Part B. Store, HTTP API, MCP, plan import and browser
+
+## B.0 Scope notes
+- The whole system is one SQLite file shared by the web server and N stdio MCP processes. WAL,
+  `foreign_keys=ON`, busy timeout 15 s (`busy_timeout(15000)`), autocommit with explicit `BEGIN
+  IMMEDIATE` for writes.
+- Timestamps: ISO8601 UTC, 1 s resolution, `2026-12-08T10:11:12+00:00` (`+00:00` suffix, not
+  `Z`). String comparisons are used in SQL (`updated_at >= cutoff`), so the exact format is part
+  of the contract.
+
+## B.1 Store
+
+### B.1.1 Tables (final schema after v14)
+`projects`: id TEXT PK (slug); name TEXT NN; color TEXT NN default '#F10D30'; icon TEXT NN default
+''; sort_order INT NN 0; archived INT NN 0; path TEXT NULL; created_at TEXT NN; auto_merge INT NN
+0 (v7); max_workers INT NULL (v8; NULL = default); description TEXT NN '' (v11); goal TEXT NN ''
+(v11); priority TEXT NN 'normal' (v12; high|normal|low). A legacy `high_priority` column (v10) is
+dropped in v13 (the drop is skipped silently on SQLite < 3.35; the column may still exist and is
+ignored).
+
+`tasks`: id TEXT PK; title NN; status NN default 'backlog'; priority NN 'normal'; size NN 'M';
+assignee TEXT NULL; description NN ''; acceptance NN ''; external_blocker TEXT NULL; created_at NN;
+moved_at NN (last status change); column_order INT NN 0; project_id TEXT NN default 'default'
+(soft FK, no REFERENCES); archived_at TEXT NULL (v5).
+Indexes: idx_tasks_status(status, column_order); idx_tasks_assignee(assignee);
+idx_tasks_project_status(project_id, status, column_order) (created by v2).
+
+`task_links`(task_id FK CASCADE, type, value, PK(task_id,type,value)).
+`task_attachments`(id TEXT PK random hex 16 chars = token_hex(8), task_id FK CASCADE, filename,
+mime, size INT, created_at, actor); index (task_id, created_at).
+`task_history`(id INTEGER PK AUTOINCREMENT, task_id FK CASCADE, ts, actor, action, from_status,
+to_status, comment); index (task_id, ts).
+`task_blockers`(task_id FK CASCADE, blocker_id FK CASCADE, PK both, CHECK task_id != blocker_id).
+`project_sources`(project_id PK FK CASCADE, type 'plan_md', config TEXT JSON, last_sync_at NULL,
+created_at). Rows of another type left by an existing database are ignored.
+`rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
+by the review auto-merge dedupe (A.2.1).
+`command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id)).
+`command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
+(`ps -o lstart=`), queued_at, started_at, PK(rule_key,task_id)). Both are used by the review job
+(A.2.2).
+`task_agent_status`(task_id PK FK CASCADE, state, detail, worktree, pr_url, pr_number INT, ci,
+source, updated_at). Ephemeral worker status; never written to history.
+`workers`, `worker_sync` (v14; see A.1.5).
+`settings`(key PK, value TEXT: ints as text). `meta`(key PK, value).
+
+### B.1.2 Version storage and migration chain
+- Version lives in the `meta` row with key `schema_version` (TEXT int). Every open runs the
+  idempotent table creation (all `CREATE ... IF NOT EXISTS`) and seeds `INSERT OR IGNORE
+  meta('schema_version','4')` and `('next_id','1')`. Then migrations v2..v14 run in order, each
+  idempotent and each checking `PRAGMA table_info` before `ALTER`. Version bumps use `UPDATE meta
+  SET value=N` only if current < N. The snapshot reports a stale `schema_version` of 5; do not
+  rely on it.
+- v2: add tasks.project_id (default env KANBAN_DEFAULT_PROJECT_ID or 'default') if missing; create
+  idx_tasks_project_status; seed a default project ONLY if `projects` is empty (id env
+  KANBAN_DEFAULT_PROJECT_ID|default, name env _NAME|"Default", color env _COLOR|#F10D30, icon env
+  _ICON | first letter uppercase, sort_order 0).
+- v3: projects.path. v4: project_sources table (version bump only). v5: tasks.archived_at
+  (+ rule_firings/command_* tables). v6: task_agent_status (bump only). v7: projects.auto_merge.
+  v8: projects.max_workers + settings table. v9: task_attachments (bump only). v10: formerly
+  high_priority, now bump only.
+- v11: projects.description, goal (TEXT NN ''). v12 (BEGIN IMMEDIATE; keyed on stored version <
+  12): add projects.priority, `UPDATE projects SET priority='high' WHERE high_priority != 0` if the
+  old column exists, bump. v13 (BEGIN IMMEDIATE): drop projects.high_priority if present (ignore
+  OperationalError), bump to 13.
+- v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`.
+- A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
+  v14 adds tables only, so an older server can still be started on the same file as a rollback.
+
+### B.1.3 Task id allocation
+`meta.next_id` counter (TEXT int). `_next_id()`: read n (default 1 if missing), write n+1, return
+`f"T-{n:03d}"` (T-001 ... T-999, T-1000 widens). Called inside the create_task `BEGIN IMMEDIATE`.
+create_task also accepts an explicit `task_id` (used by tests; no REST path exposes it). The
+counter is global across projects.
+
+### B.1.4 Constants
+- STATUSES (UI order): backlog, approved, analyst, in_progress, testing, uat, done, blocked,
+  cancelled.
+- status_meta (owner): backlog user; approved agent; analyst agent; in_progress agent; testing
+  agent; uat user; done user; blocked any; cancelled user. Titles: Backlog, Approved, Analyst, "In
+  progress", Testing, UAT, Done, Blocked, Cancelled. JSON: `{"id","title","owner"}`.
+- Status normalization (`normalize_status`): trim, lower, `-` and space to `_`; accept canonical;
+  aliases: todo→backlog; analysis/analytics→analyst; inprogress/wip/doing→in_progress;
+  review/qa→testing; acceptance→uat; closed→done; canceled→cancelled; Russian aliases (бэклог,
+  согласовано, аналитика, в_работе, тестирование, приёмка/приемка, закрыто, заблокировано,
+  отменено); also retried with underscores removed (so "in progress"/"InProgress" work). Else
+  error `unknown status: {value!r}; valid: backlog, approved, ...`.
+- PRIORITIES: critical, high, normal, low ("medium" → normal). SIZES: S, M, L, XL
+  (case-insensitive, uppercased). Error texts `unknown priority: ...; valid: ...`.
+- PROJECT_PRIORITIES: high, normal, low. LINK_TYPES: memory, file, pr, url, plan.
+  RESOLVED_STATUSES: done, cancelled.
+- AGENT_STATES: working, question, approval, idle, gone, unknown. AGENT_CI: none, pending,
+  success, failure. AGENT_DETAIL_MAX 2000. NEEDS_ME_STALE_SECONDS 300.
+- ATTACHMENT_MAX_BYTES 10 MiB; ATTACHMENT_MAX_PER_TASK 20.
+- SETTINGS_KEYS and defaults: max_workers_total=4, max_workers_per_project=2, max_reviewers=env
+  KANBAN_REVIEW_MAX_CONCURRENT (junk→1, clamped 1..20, default 1), autopilot_enabled=0, plus
+  `automation_paused`=0 (A.1.1). Stored as text ints; rows not in the table fall back to the
+  defaults; update is an upsert.
+- MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
+  `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
+
+### B.1.5 Transition rules (there are NO enforced transition rules in the store)
+- Any status may be moved to any status by any actor. The only guards: (a) agent-side human-only
+  statuses (B.3.3), (b) the `expected_from` optimistic check, (c) the `pull_task` precondition.
+- `move_task(id, to, actor, comment, column_order, expected_from)` in BEGIN IMMEDIATE:
+  - unknown id → not found (404). `expected_from` is normalized; mismatch → StatusConflict
+    message `task {id} is in '{cur}', not '{exp}' — someone else moved it; re-read the card before
+    acting` (409 REST; `{ok:false,error}` MCP). Nothing changes.
+  - from == to: NOT a status change. If column_order given → `_place_in_column`; if comment →
+    history row action=comment (from/to NULL). `moved_at` untouched, no move row.
+  - else: `UPDATE status, moved_at=now`; if column_order is None → column_order = max(column_order
+    of that project+status excluding self, -1)+1; else `_place_in_column`. Insert history
+    action=move with from/to/comment. If from=='blocked' and the actor is not a machine actor →
+    `DELETE FROM command_runs WHERE task_id` (resets the max_runs budget).
+  - Returns the task with history_limit=0.
+- `_place_in_column(task, project, status, index)`: select other tasks of the same project+status
+  with archived_at IS NULL ordered (column_order, id); clamp index to [0,len]; insert; renumber all
+  0..n-1. column_order is per (project, status). Drag-drop sends a target index.
+- `pull_task(id, assignee='claude')`: BEGIN IMMEDIATE; assignee must be NULL or equal; status must
+  be 'approved' (error texts `task {id} already assigned to {x}` / `task {id} is in '{s}', not
+  'approved'`); sets status='analyst', assignee, moved_at, column_order=max in the project's
+  analyst+1; history action=move approved→analyst actor=assignee comment "pulled".
+- create_task: normalizes status/priority/size; title strip, non-empty else "title must not be
+  empty"; unknown project → `unknown project: {id} (known: a, b)`; column_order = last+1 per
+  (project,status); assignee/external_blocker "" → NULL; links via normalize_links (accepts the
+  `link_type` alias; errors `links[i].type must be one of [...]` / `links[i].value must be a
+  non-empty string`; INSERT OR IGNORE); history action=create to_status=status. created_at =
+  moved_at = now. Note: archived tasks still count in the MAX(column_order) of create/move.
+- assign_task: trim, ""→NULL; no-op if unchanged; history action=assign comment `assignee →
+  {name|—}`.
+- add_comment: empty/whitespace → "comment text must not be empty"; history action=comment,
+  comment=text (not stripped).
+- update_fields: only non-None fields; title stripped, "" → error; priority/size normalized;
+  external_blocker stripped, "" → NULL; only changed columns written; one history row
+  action=update, comment = "; ".join of `priority: old → new`, `size: old → new`, or bare field
+  names (title, description, acceptance, external_blocker). No change → nothing written.
+- archive_task(archived, actor, comment): sets archived_at=now / NULL, status unchanged; no-op if
+  already in the state; history action=archive|unarchive with comment.
+- set_blockers(id, ids, actor): dedupe, trimmed, drop empties; unknown task → not found; self →
+  "cannot block itself"; unknown ids → `unknown blocker task(s): ...`; cycle (DFS through existing
+  edges) → `blockers would create a cycle: A → B → A`; unchanged set → no write; else replace all
+  and history action=update comment `blockers: T-1, T-2` or `blockers: —`. Returns the list in the
+  given order.
+- add_link: validated; INSERT OR IGNORE; returns added bool (rowcount>0). No history row. Links
+  sorted by (type,value) on read.
+- Blocker effects on status: none enforced; blockers are informational.
+
+### B.1.6 History
+- Row: id, task_id, ts, actor (`actor or "user"`), action, from_status, to_status, comment.
+- Actions written: create, move, comment, assign, update, archive, unarchive, attach
+  (comment=filename), detach (comment=filename). The dispatcher writes moves and comments with
+  actor `autopilot`.
+- `get_task(id, history_limit)`: limit None = all ASC; N = newest N (ordered ASC); `history_total`
+  = COUNT. Also attaches `agent` (task_agent_status as dict or null), links, blockers,
+  attachments.
+- `history(task_id, limit=100 clamp 1..1000, before_id)`: newest-first page returned
+  oldest→newest; returns (items,total); unknown task → not found.
+- `history_since(after_id, limit=500)` ASC; `max_history_id()`.
+- Task public JSON: id,title,status,priority,size,assignee,description,acceptance,external_blocker,created_at,moved_at,column_order,project_id,archived_at,links[{type,value}],history[{id,task_id,ts,actor,action,from_status,to_status,comment}],history_total,blockers[ids],agent|null,attachments[{id,filename,mime,size,created_at,actor,url:"/api/tasks/{tid}/attachments/{aid}",path:<abs file path>}].
+- Project public JSON: id,name,color,icon,sort_order,archived(bool),created_at,path,task_counts{status:n}
+  (non-archived tasks only),total_tasks,needs_me,auto_merge(bool),max_workers,priority,description,goal,
+  and `problem` (the autopilot problem text, absent or null when there is none). `needs_me` =
+  count of non-archived tasks with agent state in (question, approval) and agent `updated_at >=
+  now-300s`. List order: `sort_order, name`; archived hidden unless include_archived.
+- Agent status JSON: task_id,state,detail,worktree,pr_url,pr_number,ci,source,updated_at.
+
+### B.1.7 Archive semantics
+- Task: `archived_at` timestamp; hidden from list_tasks/board unless include_archived; not counted
+  in project counts; excluded from `_place_in_column` neighbours; status preserved. Project:
+  `projects.archived` 0/1 (hidden from the default list; the default project cannot be archived via
+  REST).
+
+### B.1.8 Attachments
+- Storage: `<attachments_dir>/<task_id>/<att_id>.<ext>`; `attachments_dir` = env
+  KANBAN_ATTACHMENTS_DIR (home expanded) else `<data dir>/attachments`. An existing install keeps
+  its files in place by pointing `KANBAN_ATTACHMENTS_DIR` at them. Written to `.part` then renamed,
+  inside the DB transaction; on failure rollback and unlink. Delete: row then file.
+- Type from magic bytes only: PNG `\x89PNG\r\n\x1a\n`→image/png (ext png); JPEG `ff d8 ff`→image/jpeg
+  (jpg); `GIF87a|GIF89a`→image/gif (gif); `RIFF....WEBP` (len≥12)→image/webp (webp). No SVG. Else
+  error "only PNG, JPEG, GIF or WebP images can be attached".
+- Limits: >10 MiB → `image is {n} MB; the limit is 10 MB`; 20 per card → `a card holds at most
+  20 images; remove one first`.
+- Filename cleaning: take the part after the last `/` or `\`, strip control chars `\x00-\x1f\x7f`,
+  trim, cut to 120; empty → `image.{ext}`. actor default "user".
+- Attachments ordered by (created_at, rowid). `path` in JSON is absolute (resolved).
+
+### B.1.9 Project operations
+- create_project(id, name, color='#F10D30', icon='' → name[:1].upper(), sort_order None → max+1,
+  path, description, goal).
+- update_project: `max_workers` distinguishes "absent" from null (null = clear to NULL); path ""
+  → NULL; name/color/icon/sort_order/path/description/goal/priority set if present; auto_merge
+  bool→0/1; priority validated against high|normal|low; unknown → not found; no fields → returns
+  current.
+- project_sources: one per project; upsert; `last_sync_at` set by `update_source_sync_time`. get
+  returns `{project_id,type,config(dict),last_sync_at,created_at}`.
+- Project binding: only `path` (project directory) + `auto_merge` + `max_workers` + `priority`
+  live in the DB. The repo / super.engineering binding is not a DB field: the autopilot resolves
+  it at run time (A.1.6) and records workers by `project_id`.
+
+### B.1.10 Snapshot
+`snapshot()` = `{exported_at, schema_version, projects:[public], tasks:[public with full history]}`
+including archived; saving writes `<data dir>/snapshots/YYYY-MM-DD.json` (indent 2, non-ASCII
+kept as is) and returns the path.
+
+### B.1.11 Maintenance (`kanbot doctor [--db P]`, `kanbot vacuum [--db P]`)
+- DB default: env KANBAN_DB (home expanded) else `<data dir>/tasks.db`. Opens through the store
+  first (runs migrations); a missing file → exit "database not found".
+- `doctor` (read-only) JSON: db, size_mb (db + -wal), schema_version,
+  rows{projects,tasks,task_history,task_links,task_blockers}, largest_histories (top 5
+  task_id→count), problems[{id,what,fix}], notes[]. Problem ids: `history-spam`,
+  `done-as-cancelled`, `orphan-tasks`, `mcp-db-mismatch` (a project's `.mcp.json` with a Kanban
+  MCP server whose env KANBAN_DB resolves elsewhere). The `fix` text is guidance; there are no
+  automatic repair commands. Notes: project path missing; no .mcp.json in the project path.
+- `vacuum`: wal_checkpoint(TRUNCATE), VACUUM, checkpoint; prints before_mb/after_mb. Stop the
+  server first.
+- Output is JSON, indent 2, non-ASCII kept as is.
+
+## B.2 HTTP API (default 127.0.0.1:7777)
+
+### B.2.1 Cross-cutting
+- Env: KANBAN_HOST (127.0.0.1), KANBAN_PORT (7777), KANBAN_DB, KANBAN_DATA_DIR, KANBAN_ACTOR
+  (default actor "user"), KANBAN_CORS_ORIGINS (comma list; CORS only when set; allow methods and
+  headers `*`, credentials False; also gates the WS Origin), KANBAN_DEFAULT_PROJECT_ID/NAME/COLOR/ICON,
+  KANBAN_ATTACHMENTS_DIR, KANBAN_EVENTS_INTERVAL (1 s), KANBAN_EVENTS_QUIET_ACTORS
+  (plan-import,maintenance), KANBAN_MCP_HUMAN_ONLY, CLAUDE_BIN, KANBAN_URL, KANBAN_LOG_DIR, plus the
+  review and autopilot variables (KANBAN_REVIEW_MODEL, KANBAN_MERGE_METHOD, KANBAN_SE_BIN,
+  KANBAN_AUTOPILOT_ROOT/EXCLUDE, KANBAN_GH_USER, KANBAN_GIT_NAME/EMAIL, KANBAN_COAUTHOR,
+  KANBAN_RUNS_DIR, KANBAN_REVIEW_MAX_CONCURRENT). KANBAN_GH_USER, KANBAN_GIT_NAME and
+  KANBAN_GIT_EMAIL have no default. Variables for features Kanbot does not include (rules file,
+  webhooks file, inbox dir and intervals, rule loop limit, main-agent fresh start) are ignored.
+- Actor resolution (`_actor`): header `X-Kanban-Actor` (trimmed; must match `^[\w.:@()\- ]{1,64}$`
+  unicode else 400 "X-Kanban-Actor: 1-64 chars of letters, digits, . : @ ( ) - _ or space") → if
+  header `X-Kanban-Via: mcp-http` then `agent:mcp-http` → env KANBAN_ACTOR → "user". The header is
+  a label, not auth. Applies to: POST/PATCH /api/tasks*, move, assign, archive, comment, blockers,
+  attachments POST/DELETE, PUT agent-status (source).
+- HTTP-MCP guard: when `X-Kanban-Via: mcp-http`, create/move to a status in KANBAN_MCP_HUMAN_ONLY
+  → 403 with the policy message (B.3.3).
+- Request models: task/move/assign/archive/comment/link/blockers/pause/settings/agent-status/connect
+  bodies reject unknown fields (422). Project create/update/source bodies do NOT reject extras.
+  Validation errors are 422 `{"detail":[...]}`; other errors are `{"detail": "<msg>"}` with the
+  status listed.
+- Unknown task → 404 `task {id} not found`; unknown project → 404 `project {id} not found`.
+- Live feed: see B.2.5. Writes call `_kick()` (wake the history tail now).
+- `GET /openapi.json` serves an OpenAPI document generated from the code. `POST /api/_kick` wakes
+  the history tail (sent by `kanbot mcp` after each write; best effort).
+
+### B.2.2 Pages / static
+- `GET /`, `GET /p/{project_id}`, `GET /p/{project_id}/t/{task_id}`, `GET /t/{task_id}` → the same
+  index.html (text/html). The SPA reads location.pathname.
+- `GET /static/*` → the embedded static files (`index.html` references `/static/css/*.css` and the
+  module entry under `/static/js/`; Sortable at `/static/vendor/Sortable.min.js`; Google Fonts
+  load at runtime; an inline script before the body sets `data-theme`/`data-profile` from
+  localStorage kb.theme/kb.profile or `?theme=`/`?profile=`). Modules are served as
+  `text/javascript`.
+
+### B.2.3 Routes
+Body shapes: Task = the task JSON in B.1.6.
+
+| Method + path | Body / query | Response | Errors / side effects |
+|---|---|---|---|
+| GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
+| GET /api/projects | include_archived=false | `{projects:[public]}` | |
+| POST /api/projects | `{id,name,color?,icon?,sort_order?,path?,description?(≤4000),goal?(≤2000)}` | 201 project | id regex `^[a-z][a-z0-9-]{1,31}$` else 400; duplicate 409 `project {id} already exists`; path normalized (`~` expand + absolute, "" → null, no existence check); description/goal stripped; live `{type:"project",id}` |
+| PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal | project | 404; path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; live project |
+| POST /api/projects/{id}/archive | `{archived:true}` | project | 400 if default project and archived; 404; live project |
+| GET /api/projects/{id}/plan-candidates | | `{items:[{file,size,modified,prio}],root}` or `{items:[],reason}` ("project has no path" / "path does not exist: ...") | 404 project |
+| GET /api/system/list-md-files | q: path | same shape; `{items:[],reason:"directory not found"}` | scan, see B.2.4 |
+| GET /api/projects/{id}/source | | `{project_id,type,config,last_sync_at,created_at}` | 404 `no source configured for {id}` |
+| DELETE /api/projects/{id}/source | | `{ok:true}` | always ok |
+| POST /api/projects/{id}/source/plan-new | none | 201 `{ok,plan_md,claude_md,source}` | 404; 400 no path; 400 dir missing. Creates `PLAN.md` (template, not overwritten if it exists) in the project dir; writes the CLAUDE.md block (plan_files ["PLAN.md"]; alias = detected or "agent-kanban"); source=plan_md `{file:"PLAN.md",absolute}` |
+| POST /api/projects/{id}/source/plan-local | `{files:[rel...], file?:rel}` | 201 `{ok,imported:{created,skipped},per_file:[{file,created,skipped}],source}` | 404; 400 no path; 400 "specify at least one file in `files`"; 400 file name is claude.md/agents.md (case-insens) `{rel} holds agent instructions, not a plan — pick a plan/backlog file`; 400 outside the project dir `file must be inside project directory: {rel}`; 400 not exists `plan file does not exist: {rel}`. Leading `/` stripped. Imports tasks with actor `plan-import` (quiet actor), updates the CLAUDE.md block listing files, source=plan_md `{files,absolute:[...]}`, sets last_sync_at |
+| POST /api/projects/{id}/connect | `{alias?,actor?}` | connect result (B.3.5): `{mcp_json,alias,db,project_id,dry_run:false,claude_md:[paths]}` | 404; 400 no path; 400 on a bad value or bad JSON (e.g. not a directory, unknown project) |
+| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,autopilot_enabled(bool)}` | |
+| PATCH /api/settings | any of those, ints 1..20 strict, autopilot_enabled strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on → run the dispatcher (publishes `autopilot`); another toggle publishes `autopilot` |
+| GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
+| GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
+| GET /api/autopilot/status | | `{enabled,paused,sync{...},dispatch{...}}` (A.1.2) | 503 `autopilot runner not started` |
+| POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
+| GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker` | 404 |
+| GET /api/tasks/{id}/history | q: limit=100 (1..1000), before_id | `{items,total,next_before_id}` where next_before_id=items[0].id iff len(items)==limit | 404 |
+| POST /api/tasks | `{title,description?,acceptance?,status?=backlog,priority?=normal,size?=M,assignee?,external_blocker?,links?:[{type,value}],project_id?=default}` | 201 Task | 400 bad status/priority/size/title/link/unknown project (`unknown project: x`); 403 human-only (via mcp-http); `_kick` |
+| PATCH /api/tasks/{id} | any of title,description,acceptance,priority,size,external_blocker ("" clears, null leaves) | Task | 404; 400 |
+| POST /api/tasks/{id}/move | `{to_status,column_order?,comment?,expected_from?}` | Task | 404; 409 StatusConflict; 400 bad status; 403 human-only (mcp-http) |
+| POST /api/tasks/{id}/assign | `{assignee: str\|null}` | Task | 404 |
+| POST /api/tasks/{id}/archive | `{archived?=true,comment?}` | Task | 404 |
+| POST /api/tasks/{id}/comment | `{text}` (alias `comment` accepted) | 201 `{ok:true}` | 404; 400 empty |
+| POST /api/tasks/{id}/links | `{type,value}` | 201 `{ok:true,added:bool}` | 404; 400 invalid. If added: live `{type:"task",id,project_id,action:"link"}`; if type=pr and the card is in testing: `maybe_auto_review` else `check_github_soon` |
+| POST /api/tasks/{id}/blockers | `{blocker_ids:[..]}` | `{ok:true,blockers:[..]}` | 404; 400 unknown/self/cycle |
+| PUT /api/tasks/{id}/agent-status | `{state,detail?,worktree?,pr_url?,pr_number?,ci?="none"}` | the agent status object | 404; 400 bad state/ci/detail>2000. source = actor. Publishes `{type:"agent",id}`; runs `maybe_auto_review`. No history row |
+| DELETE /api/tasks/{id}/agent-status | | `{ok:true,deleted:bool}` | 404; publishes agent |
+| POST /api/tasks/{id}/review | | `{ok:true,result:str,queued:{rule,position}\|null}` | 404; 409 with the refusal reason (archived / not in testing / no PR / already queued) |
+| POST /api/tasks/{id}/attachments | raw body = image bytes (Content-Type ignored); q: filename (≤255) | 201 attachment JSON | 413 if Content-Length or streamed bytes >10 MiB (`image is over the 10 MB limit`); 400 not an image / 20 per card; 404 task. Live task action "attach" |
+| GET /api/tasks/{id}/attachments/{att} | | file bytes, `Content-Type` = stored mime | headers `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=31536000, immutable`, `Content-Disposition: inline`; 404 `image {att} not found on {task}` |
+| DELETE /api/tasks/{id}/attachments/{att} | | `{ok:true}` | 404; live task action "detach" |
+| POST /api/snapshot | | `{ok:true,path}` | writes `<data dir>/snapshots/YYYY-MM-DD.json` |
+| GET /api/automation/status | | an object whose `rules.paused` is the pause flag (the only field the UI reads); also `paused` | |
+| POST /api/automation/pause | `{paused?=true}` | `{ok:true,paused}` | stores `settings.automation_paused` (0/1) |
+| GET /api/system/claude-auth-status | | `{available:false,reason:"claude binary not found"}` or `{available:true,loggedIn,authMethod,apiProvider,binary}`; on timeout `{available:true,loggedIn:false,reason:"timeout"}`; bad JSON `{..., reason:"unparseable", raw:<200 chars>}` | runs `<claude> auth status` (10 s timeout), parses the stdout JSON |
+| POST /api/system/claude-auth-login | | `{ok,pid,log,note}` | 404 binary missing; spawns `<claude> auth login --claudeai`, stdout+stderr to `<data dir>/logs/claude-auth-login.log`, returns immediately |
+| POST /api/system/pick-folder | | `{path,cancelled:false}` / `{path:null,cancelled:true[,reason:"timeout"]}` | macOS: `osascript` choose folder (Finder activate); Linux: `zenity --file-selection --directory --title=...` else 501; other 501. 300 s timeout; trailing `/` or `\` trimmed |
+| POST /api/system/pick-file | q: default_location | same shape | macOS only (osascript choose file, types md/markdown/txt, default location arg); else 501 "file picker currently works only on macOS — enter the path manually" |
+| GET /ws | websocket | see B.2.5 | |
+| /mcp | streamable HTTP | the 16 `kanban_*` tools | see B.2.6 |
+
+- `_resolve_claude_bin()`: env CLAUDE_BIN if an executable file; else search `~/.local/bin`,
+  `~/.npm-global/bin`, `/opt/homebrew/bin`, then PATH for `claude`; macOS fallback
+  `~/Library/Application Support/Claude/claude-code/<version desc sorted>/claude.app/Contents/MacOS/claude`.
+
+### B.2.4 Plan-candidate scan (`_scan_md_candidates`)
+- Dirs searched (non-recursive): "", docs, notes, plans, .claude, tasks. Files `.md`/`.markdown`,
+  not dotfiles. prio from the basename-no-ext regex (first match wins): `^(project[-_]?)?plan\b`=1;
+  `^backlog\b`=2; `^tasks?\b`=3; `^todo\b`=3; `^roadmap\b`=4; contains word
+  plan|backlog|task(s)|todo|roadmap=5; `^claude\b`=7; `^agents?\b`=8; `^readme\b`=9; none=50.
+  Non-root dirs add +30 (none = 80). Sort (prio asc, mtime desc), cap 30. Item `{file: rel path,
+  size, modified: mtime float, prio}`.
+
+### B.2.5 Live updates (browser)
+- Mechanism: WebSocket `/ws` (push-only; client messages ignored; no auth). Origin check: no Origin
+  OK; Origin host equals the Host header OK; else must be in KANBAN_CORS_ORIGINS; else close code
+  1008.
+- On accept the server sends `{"type":"hello"}`. Per-client queue max 200, send timeout 2 s; a
+  stalled client is dropped.
+- Messages carry no data; the page refetches by REST: `{type:"task",id,project_id,action}` (action
+  is a history action or "link"/"attach"/"detach"), `{type:"agent",id}`, `{type:"jobs",id}`
+  (review jobs), `{type:"project",id}`, `{type:"autopilot"}`.
+- Sources: the history tail publishes one `task` message per distinct task per batch; the REST
+  handlers publish agent/project/link/attach/detach/autopilot; the review queue publishes jobs.
+- Client behavior: reconnect backoff 1s·2^n capped 30 s; on hello refetch board/agents/open card;
+  debounce 300 ms / max-wait 1000 ms; while disconnected poll board+projects+agents every 10 s;
+  while connected a safety reload every 60 s, plus on visibilitychange/online.
+- History tail: the single source for `task` messages, so changes written by the MCP processes (a
+  separate process writing the DB) reach browsers. It starts at max(task_history.id) at boot (no
+  replay of downtime) and wakes every KANBAN_EVENTS_INTERVAL=1 s or on a kick, reading new rows
+  only when `PRAGMA data_version` changed. Quiet actors (env KANBAN_EVENTS_QUIET_ACTORS, default
+  plan-import,maintenance) are counted but never trigger `maybe_auto_review`. For a `move` into
+  testing, and a `create` directly into testing, it calls `maybe_auto_review` (A.2.1). Action
+  `attach`/`detach` produce no review trigger.
+
+### B.2.6 `/mcp`
+- `/mcp` is a streamable HTTP MCP endpoint serving the same 16 `kanban_*` tools as stdio (B.3.4),
+  with the same envelopes, strict arguments and human-only rule. Actor: `X-Kanban-Actor`, else
+  `agent:mcp-http`. There is no `/sse` endpoint and no tool-per-REST-route bridge; MCP clients use
+  the stdio tools (B.3).
+
+## B.3 MCP (stdio; server name "agent-kanban")
+
+### B.3.1 Env
+KANBAN_DB (must exist; opened without creating; a missing file is reported as `{ok:false,error}`
+on use), KANBAN_PROJECT_ID (default scope), KANBAN_ACTOR (default "claude"), KANBAN_MCP_HUMAN_ONLY
+(default "done"; comma list; empty string allows all), KANBAN_URL (default http://localhost:7777;
+card url = `{base}/t/{task_id}`; also the target of the best-effort `POST /api/_kick`),
+KANBAN_DEFAULT_PROJECT_ID (via the store).
+
+### B.3.2 Conventions
+- Success: `{"ok":true,"data":<payload>}`; failure: `{"ok":false,"error":"<message>"}` (never
+  raises; unknown id → `task {id} not found`).
+- `_actor(explicit)` = explicit trimmed || env KANBAN_ACTOR || "claude". `_scope(project_id)`: "*"
+  or "all" → no filter (None); given slug; else env KANBAN_PROJECT_ID; else None.
+- Strict args: unknown argument names are rejected (JSON schema `additionalProperties:false`; error
+  text `unknown argument 'x' (did you mean 'y'?); <tool> accepts: a, b, c`). Hint map:
+  project→project_id; column→to_status/status; status→to_status; body→description/text;
+  content→text/description; message→text/comment; comment→text; id→task_id; task→task_id;
+  type→link_type; blockers→blocker_ids; limit→history_limit; else a close match by edit distance
+  (n=1).
+- `short task`: `{id,title,status,priority,size,assignee,external_blocker,moved_at,blockers,project_id,archived(bool),url}`.
+
+### B.3.3 Human-only statuses rule
+`check_agent_may_use(status)` (also in the HTTP guard and `/mcp`): if the normalized status ∈
+human_only() → error `'{status}' is reserved for a human (KANBAN_MCP_HUMAN_ONLY=<sorted,comma>).
+Move the card to 'testing' with a comment describing what was done and how it was verified; the
+human closes it after review.` Applied by kanban_move and kanban_create. Not applied to
+kanban_pull, kanban_update, assign, etc. Statuses are normalized before the check (aliases like
+"closed" → done are caught).
+
+### B.3.4 Tools (16, names must stay)
+| Tool | Args (defaults) | Answer `data` |
+|---|---|---|
+| kanban_columns | none | `{columns:[status_meta], statuses:[9 ids]}` |
+| kanban_projects | none | `{projects:[Project public]}` (non-archived; includes description/goal/task_counts/total_tasks/needs_me/priority/...) |
+| kanban_board | project_id?, per_column=5 | `{project:{id,name,path,description,goal},total,by_status:{status:{count,first_5:[short]}}}` (only non-empty statuses; first_5 sliced by per_column, negative→0). Error `project_id is required (or set KANBAN_PROJECT_ID)` if no scope; `project {id} not found` |
+| kanban_list | status?, assignee?, project_id?, include_archived=false | `{tasks:[short],count}`; status normalized (error on bad) |
+| kanban_search | query, project_id? | `{tasks,count,query}`; query trimmed ≥2 chars else error `query must be at least 2 characters`; case-insensitive substring over title+description; non-archived only |
+| kanban_my_active | assignee?, project_id? | `{tasks,count,assignee}`; assignee default = actor; statuses analyst, in_progress, testing |
+| kanban_get | task_id, history_limit=30 | full Task public (B.1.6); history newest N (negative→0) |
+| kanban_history | task_id, limit=50, before_id? | `{items,total,next_before_id}`; next_before_id = items[0].id when len(items)==clamp(limit,1..1000) (differs slightly from REST: no `id>0` check) |
+| kanban_pull | task_id, assignee? (default actor) | full Task (history_limit=10) after approved→analyst; errors from the pull rules (already assigned / not approved) |
+| kanban_move | task_id, to_status, comment?, expected_from?, actor? | short task; human-only check; StatusConflict message as error; no column_order arg (append to end) |
+| kanban_assign | task_id, assignee (required, null/"" clears), actor? | short task |
+| kanban_comment | task_id, text, actor? | `{task_id,comment_added:true}` |
+| kanban_create | title, description="", acceptance="", status="backlog", priority="normal", size="M", external_blocker?, actor?, project_id? | short task; project = arg \|\| env KANBAN_PROJECT_ID \|\| DEFAULT_PROJECT_ID; unknown project is an error; no assignee/links args |
+| kanban_link | task_id, link_type, value | `{task_id,link:{type,value},added}`; error `unknown link_type: x; valid: ['memory','file','pr','url','plan']` |
+| kanban_blockers | task_id, blocker_ids[], actor? | `{task_id,blockers:[..]}` |
+| kanban_update | task_id, title?, description?, acceptance?, priority?, size?, external_blocker?, actor? | short task; external_blocker "" clears |
+
+Tool descriptions are what agents read; they are carried over verbatim from existing clients'
+tool listings. Writes land in task_history; the history tail pushes them to browsers within about
+1 s, and `kanbot mcp` also sends the best-effort kick (needs the server running to take effect
+immediately).
+
+### B.3.5 connect (`kanbot connect <dir> --project SLUG [--alias] [--actor] [--db] [--no-claude-md] [--dry-run]`; REST /connect calls the same function)
+- Pre: dir must exist (`not a directory: ...`); opens the DB without creating; project must exist
+  (`unknown project: x (known: ...)`).
+- `.mcp.json` merge, `mcpServers.<alias>` (alias = --alias || an existing entry whose args mention
+  `kanban_mcp` or whose command is the `kanbot` binary || "agent-kanban"). Fresh entry:
+```
+{"type":"stdio","command":"<abs path of kanbot>","args":["mcp"],
+ "env":{"KANBAN_DB":"<abs db>","KANBAN_PROJECT_ID":"<slug>","KANBAN_ACTOR":"claude"}}
+```
+  Existing entry: rewrite only command, args, type (setdefault), env.KANBAN_DB/KANBAN_PROJECT_ID;
+  KANBAN_ACTOR only if --actor given or absent; every other key (KANBAN_MCP_HUMAN_ONLY,
+  KANBAN_URL, custom env) preserved. Entries written by agent-kanban (args mention `kanban_mcp`,
+  with `cwd` and `PYTHONPATH`) are rewritten to the entry above, dropping `cwd` and
+  `env.PYTHONPATH`. Other servers untouched. File written with indent 2 + newline, non-ASCII kept
+  as is.
+- `kanbot connect --all` reconnects every project with a path; `--user-config` also rewrites the
+  `agent-kanban` entry in `~/.claude.json`; it prints a dry run first and needs `--apply` to
+  write.
+- CLAUDE.md: block between `<!-- KANBAN-BOARD-BLOCK -->` and `<!-- KANBAN-BOARD-BLOCK --> end`
+  (marker + " end" + optional trailing "\n"), replaced if present, else appended (adds a blank line
+  separator); file created if missing; also written to a sibling AGENTS.md if it exists. Block
+  content is `templates/claude-md-block.md`, filled with `{project_name}`, `{board_url}` (from
+  `KANBAN_URL`, default http://localhost:7777, plus `/p/{project_id}`) and `{alias}`: heading `##
+  Kanban board ({project_name})`; line `Board: <url>/p/<id> · MCP server `<alias>` (tools
+  `mcp__<alias>__kanban_*`, configured in `.mcp.json`; project `<id>`).`; "Agent workflow rules
+  (strict)": six numbered rules (move to in_progress before editing; kanban_comment as you work;
+  attach the PR with kanban_link(pr) then move to testing with a comment, never move to done;
+  blocked with a comment; kanban_create for new work, read the goal via kanban_board; pass
+  expected_from) plus a closing paragraph; optional plan note "`PLAN.md` was imported into the
+  board once, when connected. Editing it does not update the board — create cards with
+  `kanban_create`."
+- Result JSON: `{mcp_json,alias,db,project_id,dry_run,claude_md:[paths]}`. CLI exit 2 on error;
+  prints "Next: restart Claude Code ..." on stderr.
+
+## B.4 Plan import
+
+### B.4.1 Plan parser (loose)
+- Headings: regex `^##+\s+(.+?)\s*$` (level 2+ only, `#` ignored). Normalization `_norm_heading`:
+  lower, strip non-word/space chars (emoji, punctuation), trim. Map (exact): backlog/бэклог→backlog;
+  approved/согласовано→approved; analyst/analytics/аналитика→analyst; "in
+  progress"/wip/in_progress/"в работе"→in_progress; testing/qa/тестирование→testing;
+  uat/acceptance/приёмка/приемка→uat; done/closed/закрыто→done; blocked/заблокировано→blocked;
+  cancelled/canceled/отменено→cancelled. Unmapped headings are "loose sections": tasks go to
+  backlog with `section_label` = the cleaned heading.
+- Task line: `^\s*-\s*\[([ xX])\]\s+(.+?)\s*$` (dash bullets only; nested indent is accepted). Lines
+  before the first `##` heading are ignored. Title cleaning: remove `**`, `__`, backticks; strip
+  leading/trailing `*`/`_`/spaces; collapse whitespace. Skip empty titles and placeholders `(new
+  tasks land here)`, `(новые задачи попадают сюда)`. ParsedTask: title, done, status,
+  section_label, raw_title (the original text kept for dedupe).
+- Import (`import_plan_md(store, project, file)`): MAX_TITLE=120: longer titles become
+  `title[:119].rstrip()+"…"` and the full text goes to the description; dedupe: skip when any of
+  {shortened, cleaned, raw_title} already equals a title of ANY task in the project (including
+  archived); `[x]` → status done unless the section status is cancelled; description prefix
+  `_From section:_ **<label>**\n\n` for loose sections; created via create_task actor
+  `plan-import`, priority normal, size M. Returns `{created,skipped}`. One-shot: no later sync.
+- Template (PLAN.md, `templates/plan.md`): `# {name} — Plan`, a blockquote with the board URL
+  (`KANBAN_URL`, default `http://localhost:7777`, plus `/p/{id}`) and the import note, `##
+  Backlog` + an html comment, `## In progress`, `## Done`.
+- NOT_PLAN_FILES = {claude.md, agents.md} (rejected by plan-local).
+
+## B.5 Browser
+
+### B.5.1 UI features and API calls
+| Area | Features | API |
+|---|---|---|
+| Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
+| Sidebar | project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle | GET /api/projects; (agents data) |
+| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chips with stale 5 min, CI icons, worker/working animation, queued/running chips, attachments count), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived= |
+| Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
+| Quick-add | per-column inline add | POST /api/tasks |
+| Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; blockers display; worker panel; Approve button; Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; POST …/archive; POST …/move (approve); POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
+| Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
+| Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card | GET /api/agents |
+| Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl | GET /api/stats?project=&tz= |
+| Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause |
+| Live | WebSocket /ws (B.2.5) | GET /ws |
+| Misc | middle-click horizontal pan, toast, error format `HTTP {status}: {body text}` (the UI string-matches "HTTP 404") | |
+- `api()` helper: `fetch(path,{method, headers:{Content-Type:application/json}, body: JSON})`; a
+  non-OK response throws `Error("HTTP <status>: <body text>")`; 204 → null. The UI never sends
+  `X-Kanban-Actor` (actor = server KANBAN_ACTOR = "user"). Error bodies stay readable as the
+  `{"detail": ...}` form.
+- localStorage keys: kb.sidebar, kb.collapsedCols, kb.expandedCols, kb.archiveOpen, kb.theme,
+  kb.profile, kb.lastProject, kb.statsPeriod.
+- index.html: one inline script (theme/profile pre-apply), modal ids: modal, new-modal,
+  stats-modal, agents-modal, settings-modal, proj-modal; loads Sortable from
+  `/static/vendor/Sortable.min.js` (global script) then the module entry (`<script
+  type="module">`).
+
+### B.5.2 ES-module split
+Modules under `/static/js/`, entry `main.js`; Sortable stays a global script before it.
+1. `core.js`: `$`, `$$`, `escapeHTML`, `api`, `toast`, constants (STATUS_TITLE, LS keys), the
+   `state` object, localStorage helpers (`_loadJSON`, `saveCollapsed`), time helpers (`localTime`,
+   `ageLabel`, `elapsed*`), `httpErrorMessage`, `safeUrl`, and a tiny event bus.
+2. `router.js`: `parseRoute`, `parseTaskRoute`, `navigateTo`, popstate wiring.
+3. `sidebar.js`: renderSidebar, project rows, needs-me and running badges, sidebar toggle,
+   `loadProjects`.
+4. `board.js`: render, cardEl, chips (agent/prio/queued), column collapse, scroll save/restore,
+   task counts, loadBoard/catchUpBoard, Sortable drag-drop (`handleDrop`), quick-add, archived
+   toggle.
+5. `filters.js`: search, filter chips, `matchesFilters`/`applyFilters`, keyboard shortcuts,
+   middle-click pan.
+6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
+   comment, history render, archive, approve, copy link, worker panel, field fit.
+7. `review.js`: review button, auto-merge toggle, queued chips, `refreshOpenReview`.
+8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
+9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).
+10. `project-modal.js`: project create/edit, source wizard (plan candidates, tabs), connect, folder
+    picker.
+11. `settings.js`: settings modal, agent limits, autopilot status and Run now, snapshot, profile,
+    theme toggle.
+12. `agents.js`: agents panel + `loadAgents`/elapsed clock, merged with `stats.js` (statistics modal
+    and SVG chart) and the header status bar (Claude auth indicator, automation pause banner,
+    theme/profile apply) where it fits; `live.js`: WebSocket, debounce schedulers
+    (`scheduleBoardReload`, `scheduleAgentsReload`, `scheduleStatsReload`), `onLiveMessage`, live
+    dot, fallback polling, visibility/online hooks.
+- Shared mutable `state` and the event bus (e.g. `emit("board:reload")`) live in `core.js`;
+  handlers are registered in `main.js` instead of cross-importing, to avoid circular imports
+  (board ↔ task-modal ↔ live).
+- CSS lives in area files under `/static/css/`, linked from `index.html` in a fixed order.
+- Serve index.html, CSS, JS modules and Sortable with the correct MIME types (`text/javascript`
+  for modules); `?v=` query strings are cache-busters; Google Fonts load from the CDN at runtime.
+
+## B.6 Compatibility checklist (must-keep)
+- DB file opened in place; migrations v2..v14 semantics; `meta.schema_version`, `meta.next_id`.
+- All REST paths above, status codes and `{"detail": ...}` error bodies, the 409 StatusConflict
+  contract, `X-Kanban-Actor`/`X-Kanban-Via` handling and the 403 human-only guard.
+- 16 MCP tool names with `{ok,data|error}` envelopes, strict argument checking and the human-only
+  rule, over stdio and `/mcp`.
+- WebSocket `/ws` hello + message types; the DB-tail loop so MCP-process writes reach the
+  browser.
+- `.mcp.json` / CLAUDE.md block generator (command/args point at the `kanbot` binary; entries that
+  mention `kanban_mcp` are still recognized for alias detection).
+- Attachment storage layout and magic-byte sniffing; plan parser rules; `doctor` and `vacuum`.
+- OS-specific bits ported or answered with 501: osascript/zenity pickers, `claude` binary
+  discovery, `ps -o lstart=` process identity.
