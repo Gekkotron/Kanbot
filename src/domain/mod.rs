@@ -5,6 +5,7 @@ pub mod actor;
 pub mod agent;
 pub mod ids;
 pub mod links;
+pub mod policy;
 pub mod priority;
 pub mod pyrepr;
 pub mod settings;

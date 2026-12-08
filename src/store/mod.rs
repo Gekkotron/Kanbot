@@ -12,10 +12,19 @@
 //! - [`StoreError`] is the one error type; the HTTP layer maps its variants to status
 //!   codes and `{"detail": ...}` bodies.
 
+pub mod agent_status;
+pub mod attachments;
+pub mod blockers;
+pub mod history;
 pub mod import;
+pub mod jobs;
 pub mod meta;
 mod migrate;
+pub mod projects;
 pub mod settings;
+pub mod snapshot;
+pub mod task_ops;
+pub mod tasks;
 pub mod worker_sync;
 pub mod workers;
 
@@ -48,6 +57,9 @@ pub enum StoreError {
     /// The card is not in the status the caller expected (HTTP 409).
     #[error("{0}")]
     Conflict(String),
+    /// An upload is over the size limit (HTTP 413).
+    #[error("{0}")]
+    TooLarge(String),
     /// [`OpenMode::Existing`] and no file at the path.
     #[error(
         "kanban database not found: {} — check KANBAN_DB (the web server creates the \
@@ -244,3 +256,8 @@ mod tests {
         assert_eq!(n, "50");
     }
 }
+
+#[cfg(test)]
+mod misc_tests;
+#[cfg(test)]
+mod task_ops_tests;
