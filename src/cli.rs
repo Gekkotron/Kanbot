@@ -16,7 +16,14 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run the board: web UI, REST API, live updates, /mcp and the autopilot.
-    Serve,
+    Serve {
+        /// Address to listen on (default: KANBAN_HOST, else 127.0.0.1).
+        #[arg(long)]
+        host: Option<String>,
+        /// Port to listen on (default: KANBAN_PORT, else 7777).
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// Run the MCP server on stdio (for Claude Code and other MCP clients).
     Mcp,
     /// Review a card's pull request and merge it when clean (started by the board).
@@ -86,7 +93,7 @@ impl Command {
     /// The subcommand's name as typed on the command line.
     pub fn name(&self) -> &'static str {
         match self {
-            Command::Serve => "serve",
+            Command::Serve { .. } => "serve",
             Command::Mcp => "mcp",
             Command::Review { .. } => "review",
             Command::Connect { .. } => "connect",

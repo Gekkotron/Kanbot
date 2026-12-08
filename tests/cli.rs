@@ -37,10 +37,10 @@ fn help_lists_every_subcommand() {
 #[test]
 fn unbuilt_subcommand_fails_loudly() {
     kanbot()
-        .arg("serve")
+        .arg("mcp")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("kanbot serve: not built yet"));
+        .stderr(predicate::str::contains("kanbot mcp: not built yet"));
 }
 
 /// A throwaway database created by the store, so doctor and vacuum have a file to read.

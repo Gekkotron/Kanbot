@@ -9,4 +9,5 @@ pub mod ext;
 pub mod hooks;
 pub mod live;
 pub mod maintenance;
+pub mod serve;
 pub mod store;
