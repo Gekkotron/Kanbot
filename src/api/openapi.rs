@@ -1,0 +1,49 @@
+//! `GET /openapi.json`: the OpenAPI document, generated from the handlers' annotations.
+
+use axum::Json;
+use utoipa::OpenApi;
+
+use super::{agents, attachments, autopilot, board, projects, settings, task_extras, tasks};
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Kanban", description = "The Kanbot board API"),
+    paths(
+        board::get_board,
+        board::post_snapshot,
+        board::kick,
+        agents::get_agents,
+        projects::list_projects,
+        projects::create_project,
+        projects::update_project,
+        projects::archive_project,
+        tasks::get_task,
+        tasks::get_history,
+        tasks::create_task,
+        tasks::update_task,
+        tasks::move_task,
+        tasks::assign_task,
+        tasks::archive_task,
+        tasks::add_comment,
+        task_extras::add_link,
+        task_extras::set_blockers,
+        task_extras::put_agent_status,
+        task_extras::delete_agent_status,
+        attachments::add_attachment,
+        attachments::get_attachment,
+        attachments::delete_attachment,
+        settings::get_settings,
+        settings::patch_settings,
+        settings::automation_status,
+        settings::automation_pause,
+        autopilot::status,
+        autopilot::run,
+    )
+)]
+struct ApiDoc;
+
+pub async fn document() -> Json<utoipa::openapi::OpenApi> {
+    let mut doc = ApiDoc::openapi();
+    doc.info.version = env!("CARGO_PKG_VERSION").to_string();
+    Json(doc)
+}

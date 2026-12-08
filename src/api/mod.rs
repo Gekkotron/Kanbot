@@ -1,0 +1,225 @@
+//! The HTTP API (docs/BEHAVIOR.md, B.2): one router file per area, assembled here around a
+//! shared [`AppState`]. Store calls block, so handlers run them through
+//! [`AppState::blocking`].
+
+// Handlers are `pub` so the OpenAPI document can list them; their request types stay private.
+#![allow(private_interfaces)]
+
+mod actor;
+mod agents;
+mod attachments;
+mod autopilot;
+mod board;
+mod errors;
+mod openapi;
+mod pages;
+mod projects;
+mod settings;
+mod stubs;
+mod task_extras;
+mod tasks;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{State, WebSocketUpgrade};
+use axum::http::{HeaderMap, header};
+use axum::response::Response;
+use axum::routing::{get, post};
+use serde_json::Value;
+use tokio::sync::Notify;
+use tower_http::cors::{Any, CorsLayer};
+
+pub use errors::{ApiError, ApiResult};
+
+use crate::config::{Config, env_var};
+use crate::hooks::{Hooks, NoHooks};
+use crate::live::ws::{self, Hub, origin_allowed};
+use crate::store::DefaultProject;
+use crate::store::Store;
+
+/// Settings the handlers read, resolved once at start-up.
+#[derive(Debug, Clone)]
+pub struct ApiConfig {
+    /// `KANBAN_ACTOR`, default `user`.
+    pub default_actor: String,
+    /// Raw `KANBAN_MCP_HUMAN_ONLY`.
+    pub human_only: Option<String>,
+    /// `KANBAN_CORS_ORIGINS`, split.
+    pub cors_origins: Vec<String>,
+    pub attachments_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub default_project_id: String,
+    pub version: &'static str,
+}
+
+impl ApiConfig {
+    /// Read the environment, with paths from `config`.
+    pub fn from_env(config: &Config) -> Self {
+        ApiConfig {
+            default_actor: env_var("KANBAN_ACTOR").unwrap_or_else(|| "user".into()),
+            human_only: std::env::var("KANBAN_MCP_HUMAN_ONLY").ok(),
+            cors_origins: env_var("KANBAN_CORS_ORIGINS")
+                .map(|raw| split_list(&raw))
+                .unwrap_or_default(),
+            attachments_dir: config.attachments_dir.clone(),
+            data_dir: config.data_dir.clone(),
+            db_path: config.db_path.clone(),
+            default_project_id: DefaultProject::from_env().id,
+            version: env!("CARGO_PKG_VERSION"),
+        }
+    }
+
+    /// Fixed settings for tests, with every directory under `dir`.
+    pub fn for_tests(dir: &std::path::Path) -> Self {
+        ApiConfig {
+            default_actor: "user".into(),
+            human_only: None,
+            cors_origins: Vec::new(),
+            attachments_dir: dir.join("attachments"),
+            data_dir: dir.to_path_buf(),
+            db_path: dir.join("tasks.db"),
+            default_project_id: "default".into(),
+            version: env!("CARGO_PKG_VERSION"),
+        }
+    }
+}
+
+/// A comma list, trimmed, without empty items.
+pub fn split_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+/// Everything a handler needs. Cheap to clone.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Store,
+    pub hub: Hub,
+    /// Wakes the history tail now instead of at its next poll.
+    pub kick: Arc<Notify>,
+    pub hooks: Arc<dyn Hooks>,
+    pub cfg: Arc<ApiConfig>,
+}
+
+impl AppState {
+    pub fn new(store: Store, cfg: ApiConfig) -> Self {
+        AppState {
+            store,
+            hub: Hub::new(),
+            kick: Arc::new(Notify::new()),
+            hooks: Arc::new(NoHooks),
+            cfg: Arc::new(cfg),
+        }
+    }
+
+    pub fn with_hooks(mut self, hooks: Arc<dyn Hooks>) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
+    /// Run blocking store work off the async threads.
+    pub async fn blocking<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&AppState) -> ApiResult<T> + Send + 'static,
+    {
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || f(&state))
+            .await
+            .map_err(|e| {
+                ApiError::status(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("handler failed: {e}"),
+                )
+            })?
+    }
+
+    /// Let the history tail look at the database right away.
+    pub fn kick(&self) {
+        self.kick.notify_one();
+    }
+
+    /// Push a data-free message to every connected page.
+    pub fn publish(&self, msg: Value) {
+        self.hub.publish(msg);
+    }
+
+    /// Push the `task` message for a card (after a REST change the tail cannot see, like
+    /// links or attachments).
+    pub fn publish_task(&self, task_id: &str, project_id: &str, action: &str) {
+        self.publish(serde_json::json!({
+            "type": "task", "id": task_id, "project_id": project_id, "action": action
+        }));
+    }
+}
+
+async fn ws_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let allowed = origin_allowed(
+        text(header::ORIGIN),
+        text(header::HOST),
+        &state.cfg.cors_origins,
+    );
+    upgrade.on_upgrade(move |socket| async move {
+        if allowed {
+            ws::serve_client(socket, state.hub).await;
+        } else {
+            ws::refuse(socket).await;
+        }
+    })
+}
+
+/// The whole application.
+pub fn router(state: AppState) -> Router {
+    let mut app = Router::new()
+        .merge(pages::routes())
+        .merge(board::routes())
+        .merge(projects::routes())
+        .merge(tasks::routes())
+        .merge(task_extras::routes())
+        .merge(attachments::routes())
+        .merge(settings::routes())
+        .merge(autopilot::routes())
+        .merge(stubs::routes())
+        .route("/openapi.json", get(openapi::document))
+        .route("/ws", get(ws_route))
+        .route("/api/_kick", post(board::kick));
+    if !state.cfg.cors_origins.is_empty() {
+        let origins: Vec<_> = state
+            .cfg
+            .cors_origins
+            .iter()
+            .filter_map(|o| o.trim_end_matches('/').parse().ok())
+            .collect();
+        app = app.layer(
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods(Any)
+                .allow_headers(Any),
+        );
+    }
+    app.with_state(state)
+}
+
+#[cfg(test)]
+mod tests_board;
+#[cfg(test)]
+mod tests_misc;
+#[cfg(test)]
+mod tests_projects;
+#[cfg(test)]
+mod tests_task_extras;
+#[cfg(test)]
+mod tests_tasks;
+#[cfg(test)]
+mod testutil;

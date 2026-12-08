@@ -7,8 +7,9 @@ use clap::Parser;
 use serde::Serialize;
 
 use cli::{Cli, Command};
-use kanbot::config::{Config, expand_home};
+use kanbot::config::{Config, env_var, expand_home};
 use kanbot::maintenance;
+use kanbot::serve::listen_addr;
 
 fn main() -> ExitCode {
     run(Cli::parse())
@@ -20,6 +21,7 @@ fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Doctor { db } => with_db(db, |path| maintenance::doctor(path, home().as_deref())),
         Command::Vacuum { db } => with_db(db, maintenance::vacuum),
+        Command::Serve { host, port } => serve(host, port),
         other => {
             eprintln!("kanbot {}: not built yet", other.name());
             ExitCode::from(2)
@@ -47,6 +49,29 @@ fn with_db<T: Serialize, E: std::fmt::Display>(
             }
             Err(e) => fail(e),
         },
+        Err(e) => fail(e),
+    }
+}
+
+/// Start the board on a multi-threaded runtime.
+fn serve(host: Option<String>, port: Option<u16>) -> ExitCode {
+    let addr = match listen_addr(host.as_deref(), port, env_var) {
+        Ok(a) => a,
+        Err(e) => return fail(e),
+    };
+    let config = match Config::from_env() {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => return fail(e),
+    };
+    match runtime.block_on(kanbot::serve::run(config, addr)) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(e),
     }
 }

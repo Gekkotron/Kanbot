@@ -1,0 +1,296 @@
+//! Board, agents, snapshot, kick, pages and the routes owned by later phases.
+
+use axum::http::StatusCode;
+use serde_json::json;
+
+use super::testutil::{Harness, keys};
+use crate::store::workers::{self, NewWorker};
+
+#[tokio::test]
+async fn board_shape_columns_and_cards() {
+    let h = Harness::new();
+    let a = h.card("first", "approved");
+    h.card("second", "approved");
+    let (code, body) = h.get("/api/board?project=default").await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(
+        keys(&body),
+        ["columns", "tasks", "project", "archived_count"]
+    );
+    assert_eq!(body["columns"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        body["columns"][3],
+        json!({"id": "in_progress", "title": "In progress", "owner": "agent"})
+    );
+    assert_eq!(keys(&body["tasks"]).len(), 9);
+    let cards = body["tasks"]["approved"].as_array().unwrap();
+    assert_eq!(cards.len(), 2);
+    assert_eq!(
+        keys(&cards[0]),
+        [
+            "id",
+            "title",
+            "status",
+            "priority",
+            "size",
+            "assignee",
+            "external_blocker",
+            "blockers",
+            "created_at",
+            "moved_at",
+            "archived_at",
+            "project_id",
+            "running",
+            "queued",
+            "agent",
+            "worker",
+            "attachments"
+        ]
+    );
+    assert_eq!(cards[0]["id"], a.as_str());
+    assert_eq!(cards[0]["attachments"], 0);
+    assert_eq!(cards[0]["agent"], json!(null));
+    assert_eq!(body["project"]["id"], "default");
+    assert_eq!(body["archived_count"], 0);
+}
+
+#[tokio::test]
+async fn board_defaults_to_the_default_project_and_accepts_the_alias() {
+    let h = Harness::new();
+    h.card("x", "backlog");
+    let (_, plain) = h.get("/api/board").await;
+    let (_, alias) = h.get("/api/board?project_id=default").await;
+    assert_eq!(plain["tasks"]["backlog"].as_array().unwrap().len(), 1);
+    assert_eq!(plain["tasks"], alias["tasks"]);
+    let (code, body) = h.get("/api/board?project=nope").await;
+    assert_eq!(
+        (code, body),
+        (
+            StatusCode::NOT_FOUND,
+            json!({"detail": "project nope not found"})
+        )
+    );
+}
+
+#[tokio::test]
+async fn board_hides_archived_cards_and_counts_them() {
+    let h = Harness::new();
+    let a = h.card("gone", "done");
+    h.card("kept", "done");
+    h.post(&format!("/api/tasks/{a}/archive"), json!({})).await;
+    let (_, body) = h.get("/api/board").await;
+    assert_eq!(body["tasks"]["done"].as_array().unwrap().len(), 1);
+    assert_eq!(body["archived_count"], 1);
+    let (_, all) = h.get("/api/board?include_archived=true").await;
+    assert_eq!(all["tasks"]["done"].as_array().unwrap().len(), 2);
+    assert_eq!(all["archived_count"], 0);
+    let (code, _) = h.get("/api/board?include_archived=maybe").await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn board_cards_carry_agent_worker_and_review_jobs() {
+    let h = Harness::new();
+    let a = h.card("busy", "analyst");
+    h.req(
+        "PUT",
+        &format!("/api/tasks/{a}/agent-status"),
+        Some(json!({"state": "working"})),
+    )
+    .await;
+    h.state
+        .store
+        .write(|tx| {
+            let mut w = NewWorker::claim(&a, "default", "2026-12-08T10:00:00+00:00");
+            w.worktree = Some("/some/place/wt-9".into());
+            w.branch = Some("feat/a".into());
+            workers::insert(tx, &w)?;
+            tx.execute("INSERT INTO command_jobs (rule_key, task_id, state, rule_name, ctx, queued_at) VALUES ('builtin:review', ?1, 'queued', 'review', '{}', '2026-12-08T10:00:00+00:00')", [&a])?;
+            Ok(())
+        })
+        .unwrap();
+    let (_, body) = h.get("/api/board").await;
+    let card = &body["tasks"]["analyst"][0];
+    assert_eq!(card["agent"]["state"], "working");
+    assert_eq!(
+        card["worker"],
+        json!({"started": "2026-12-08T10:00:00+00:00", "branch": "feat/a", "worktree": "wt-9"})
+    );
+    assert_eq!(card["queued"], json!([{"rule": "review", "position": 1}]));
+}
+
+#[tokio::test]
+async fn agents_lists_workers_jobs_and_counts() {
+    let h = Harness::new();
+    let a = h.card("asks", "in_progress");
+    let b = h.card("works", "in_progress");
+    h.req(
+        "PUT",
+        &format!("/api/tasks/{a}/agent-status"),
+        Some(json!({"state": "question", "detail": "which?"})),
+    )
+    .await;
+    h.state
+        .store
+        .write(|tx| {
+            for (id, at) in [
+                (&b, "2026-12-08T09:00:00+00:00"),
+                (&a, "2026-12-08T10:00:00+00:00"),
+            ] {
+                workers::insert(tx, &NewWorker::claim(id, "default", at))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let (code, body) = h.get("/api/agents").await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(keys(&body), ["workers", "jobs", "counts"]);
+    let ids: Vec<_> = body["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["task_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [a.as_str(), b.as_str()], "needs-me first");
+    assert_eq!(
+        keys(&body["workers"][0]),
+        [
+            "project_id",
+            "project_name",
+            "task_id",
+            "title",
+            "label",
+            "branch",
+            "worktree",
+            "started",
+            "agent",
+            "stale"
+        ]
+    );
+    assert_eq!(body["workers"][0]["stale"], false);
+    assert_eq!(
+        body["counts"],
+        json!({"workers": 2, "workers_by_project": {"default": 2}, "jobs_running": 0, "jobs_queued": 0, "needs_me": 1})
+    );
+    assert_eq!(body["jobs"], json!([]));
+}
+
+#[tokio::test]
+async fn snapshot_writes_a_file() {
+    let h = Harness::new();
+    h.card("x", "backlog");
+    let (code, body) = h.req("POST", "/api/snapshot", None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["ok"], true);
+    let path = body["path"].as_str().unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(saved["tasks"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn kick_wakes_the_tail() {
+    let h = Harness::new();
+    let (code, body) = h.req("POST", "/api/_kick", None).await;
+    assert_eq!((code, body), (StatusCode::OK, json!({"ok": true})));
+    tokio::time::timeout(std::time::Duration::from_secs(1), h.state.kick.notified())
+        .await
+        .expect("kick leaves a permit");
+}
+
+#[tokio::test]
+async fn pages_serve_the_embedded_index() {
+    let h = Harness::new();
+    for path in ["/", "/p/demo", "/p/demo/t/T-001", "/t/T-001"] {
+        let res = h.send("GET", path, &[], Vec::new()).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        let ct = res.headers()["content-type"].to_str().unwrap().to_string();
+        assert!(ct.starts_with("text/html"), "{ct}");
+        let body = super::testutil::parse(res).await;
+        assert!(body.as_str().unwrap().contains("<html"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn static_files_are_served_unchanged() {
+    let h = Harness::new();
+    for (path, ct, file) in [
+        ("/static/app.js", "text/javascript", "static/app.js"),
+        ("/static/styles.css", "text/css", "static/styles.css"),
+        (
+            "/static/vendor/Sortable.min.js",
+            "text/javascript",
+            "static/vendor/Sortable.min.js",
+        ),
+    ] {
+        let res = h.send("GET", path, &[], Vec::new()).await;
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        assert!(
+            res.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with(ct),
+            "{path}"
+        );
+        let want = std::fs::read(format!("{}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let got = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(got.as_ref(), want.as_slice(), "{path}");
+    }
+    let (code, body) = h.get("/static/nope.js").await;
+    assert_eq!(
+        (code, body),
+        (StatusCode::NOT_FOUND, json!({"detail": "Not Found"}))
+    );
+}
+
+#[tokio::test]
+async fn openapi_lists_the_routes() {
+    let h = Harness::new();
+    let (code, doc) = h.get("/openapi.json").await;
+    assert_eq!(code, StatusCode::OK);
+    assert!(doc["openapi"].as_str().unwrap().starts_with("3."));
+    assert_eq!(doc["info"]["title"], "Kanban");
+    let paths = doc["paths"].as_object().unwrap();
+    for p in [
+        "/api/board",
+        "/api/tasks/{id}/move",
+        "/api/projects",
+        "/api/settings",
+        "/api/_kick",
+    ] {
+        assert!(paths.contains_key(p), "{p}");
+    }
+}
+
+#[tokio::test]
+async fn routes_of_later_phases_answer_501() {
+    let h = Harness::new();
+    let cases = [
+        ("POST", "/api/tasks/T-001/review"),
+        ("GET", "/api/stats"),
+        ("POST", "/api/projects/default/connect"),
+        ("GET", "/api/projects/default/plan-candidates"),
+        ("GET", "/api/projects/default/source"),
+        ("DELETE", "/api/projects/default/source"),
+        ("POST", "/api/projects/default/source/plan-new"),
+        ("POST", "/api/projects/default/source/plan-local"),
+        ("GET", "/api/system/list-md-files?path=/x"),
+        ("GET", "/api/system/claude-auth-status"),
+        ("POST", "/api/system/claude-auth-login"),
+        ("POST", "/api/system/pick-folder"),
+        ("POST", "/api/system/pick-file"),
+        ("POST", "/api/autopilot/run"),
+        ("POST", "/mcp"),
+    ];
+    for (method, uri) in cases {
+        let (code, body) = h.req(method, uri, None).await;
+        assert_eq!(code, StatusCode::NOT_IMPLEMENTED, "{method} {uri}");
+        assert_eq!(
+            body,
+            json!({"detail": "not implemented yet"}),
+            "{method} {uri}"
+        );
+    }
+}
