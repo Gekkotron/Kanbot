@@ -17,4 +17,5 @@ pub mod review;
 pub mod plan;
 >>>>>>> b0e71e6 (feat(plan): parser, import, candidate scan and PLAN.md/CLAUDE.md setup)
 pub mod serve;
+pub mod stats;
 pub mod store;
