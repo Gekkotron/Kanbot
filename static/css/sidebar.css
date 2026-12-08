@@ -84,9 +84,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  /* The right padding permanently holds the "..." button (.proj__menu), so
-   * showing it on hover never changes the row's layout. */
-  padding: 7px 32px 7px 10px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   text-decoration: none;
   color: var(--fg-muted);
@@ -98,6 +96,8 @@
   text-align: left;
   width: 100%;
   font: inherit;
+  /* The count and badges move under the name rather than squeeze it. */
+  flex-wrap: wrap;
 }
 .proj:hover { background: var(--bg-panel-hover); color: var(--fg); }
 .proj--active {
@@ -133,6 +133,9 @@
 .proj__name {
   flex: 1 1 64px;
   min-width: 64px;
+  /* Never under the "..." button, even when the badges wrapped below:
+   * mark 26px + 2 gaps of 10px + button 22px. */
+  max-width: calc(100% - 68px);
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
@@ -140,16 +143,20 @@
   text-overflow: ellipsis;
 }
 
-/* Count and badges: one group on the name's line, or on its own line below it
- * when the name would otherwise shrink under its minimum width. */
+/* Count and badges: one group, always on one line. It sits on the name's line,
+ * or on its own line below it when the name would get under its minimum width.
+ * At least as wide as the "..." button, which takes its place on hover. */
 .proj__meta {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 6px;
   margin-left: auto;
-  min-width: 0;
+  min-width: 22px;
+  white-space: nowrap;
+  transition: opacity 0.12s;
 }
 .sidebar.is-collapsed .proj__meta { display: contents; }
 
@@ -212,10 +219,12 @@
 }
 .sidebar.is-collapsed .proj__running-dot { display: none; }
 
+/* The "..." button overlays the count and badges, which fade out while it
+ * shows (hover or keyboard focus): they keep their width, so nothing moves. */
 .proj__menu {
   position: absolute;
-  top: 7px;
-  right: 6px;
+  top: 9px;            /* centred on the 26px mark: 7px row padding + 2px */
+  right: 10px;         /* the row's right padding: over the meta group */
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -231,10 +240,13 @@
   display: inline-flex;
   opacity: 0;
   pointer-events: none;
+  transition: opacity 0.12s;
 }
 .proj:hover .proj__menu,
 .proj:focus-within .proj__menu,
 .proj__menu:focus-visible { opacity: 1; pointer-events: auto; }
+.sidebar:not(.is-collapsed) .proj:hover .proj__meta,
+.sidebar:not(.is-collapsed) .proj:focus-within .proj__meta { opacity: 0; }
 .proj__menu:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
 .proj__menu:hover { background: var(--line); color: var(--fg-strong); }
 

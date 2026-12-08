@@ -16,7 +16,7 @@
   --radius-sm:6px;
   --col-w:    300px;
   --col-w-collapsed: 44px;
-  --sidebar-w: 220px;
+  --sidebar-w: 240px;            /* room for a 16-letter project name + count */
   --sidebar-w-collapsed: 56px;
   --topbar-h: 60px;
 

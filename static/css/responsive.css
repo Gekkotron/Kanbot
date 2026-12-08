@@ -34,6 +34,8 @@
   .sidebar .proj__name,
   .sidebar .proj__count,
   .sidebar .proj__needs,
+  .sidebar .proj__prio,
+  .sidebar .proj__auto,
   .sidebar .proj__menu,
   .sidebar .proj-add,
   .sidebar .proj-archive { display: none; }
@@ -44,6 +46,9 @@
     position: absolute; top: 1px; right: 1px; padding: 1px 4px; font-size: 10px; background: var(--bg-panel);
   }
   .sidebar .proj__running-dot { display: none; }
+  /* No "..." button here, so hovering keeps the running badge. */
+  .sidebar:not(.is-collapsed) .proj:hover .proj__meta,
+  .sidebar:not(.is-collapsed) .proj:focus-within .proj__meta { opacity: 1; }
   /* Always narrow here, so the expand toggle would do nothing: show the mark. */
   .sidebar .sidebar__head { padding: 0; justify-content: center; }
   .sidebar .brand__mark,
