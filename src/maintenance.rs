@@ -345,6 +345,8 @@ fn round1(x: f64) -> f64 {
 }
 
 /// `1234567` -> `1,234,567`.
+// `is_multiple_of` needs a newer Rust than the 1.88 minimum.
+#[allow(clippy::manual_is_multiple_of)]
 fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();

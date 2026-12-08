@@ -99,6 +99,8 @@ pub(super) fn not_found(id: &str) -> StoreError {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ListQuery<'a> {
     pub status: Option<&'a str>,
+    /// Only cards assigned to exactly this name.
+    pub assignee: Option<&'a str>,
     pub project_id: Option<&'a str>,
     pub include_archived: bool,
 }
@@ -107,17 +109,42 @@ pub struct ListQuery<'a> {
 /// history.
 pub fn list(conn: &Connection, att_dir: &Path, q: &ListQuery) -> Result<Vec<Task>> {
     let mut sql = format!("SELECT {COLUMNS} FROM tasks WHERE (?1 IS NULL OR status = ?1) ");
-    sql.push_str("AND (?2 IS NULL OR project_id = ?2) ");
+    sql.push_str("AND (?2 IS NULL OR project_id = ?2) AND (?3 IS NULL OR assignee = ?3) ");
     if !q.include_archived {
         sql.push_str("AND archived_at IS NULL ");
     }
     sql.push_str("ORDER BY status, column_order, id");
     let mut st = conn.prepare(&sql)?;
     let mut tasks: Vec<Task> = st
-        .query_map(rusqlite::params![q.status, q.project_id], from_row)?
+        .query_map(
+            rusqlite::params![q.status, q.project_id, q.assignee],
+            from_row,
+        )?
         .collect::<rusqlite::Result<_>>()?;
     attach_related(conn, att_dir, &mut tasks)?;
     Ok(tasks)
+}
+
+/// Non-archived cards whose title or description contains `query` (case-insensitive,
+/// already trimmed by the caller), in list order.
+pub fn search(
+    conn: &Connection,
+    att_dir: &Path,
+    query: &str,
+    project_id: Option<&str>,
+) -> Result<Vec<Task>> {
+    let needle = query.to_lowercase();
+    let q = ListQuery {
+        project_id,
+        ..ListQuery::default()
+    };
+    Ok(list(conn, att_dir, &q)?
+        .into_iter()
+        .filter(|t| {
+            t.title.to_lowercase().contains(&needle)
+                || t.description.to_lowercase().contains(&needle)
+        })
+        .collect())
 }
 
 /// How many archived cards a project has.

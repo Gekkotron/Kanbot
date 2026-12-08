@@ -15,6 +15,7 @@
 pub mod agent_status;
 pub mod attachments;
 pub mod blockers;
+pub mod claim;
 pub mod history;
 pub mod import;
 pub mod jobs;
@@ -24,6 +25,7 @@ pub mod projects;
 pub mod settings;
 pub mod slots;
 pub mod snapshot;
+pub mod sources;
 pub mod task_ops;
 pub mod tasks;
 pub mod worker_sync;
@@ -258,6 +260,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod claim_tests;
 #[cfg(test)]
 mod misc_tests;
 #[cfg(test)]
