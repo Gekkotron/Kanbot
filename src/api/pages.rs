@@ -63,8 +63,8 @@ mod tests {
 
     #[test]
     fn content_types() {
-        assert_eq!(content_type("js/app.js"), "text/javascript; charset=utf-8");
-        assert_eq!(content_type("styles.css"), "text/css; charset=utf-8");
+        assert_eq!(content_type("js/main.js"), "text/javascript; charset=utf-8");
+        assert_eq!(content_type("css/base.css"), "text/css; charset=utf-8");
         assert_eq!(content_type("logo.png"), "image/png");
         assert_eq!(content_type("blob.zzz"), "application/octet-stream");
     }

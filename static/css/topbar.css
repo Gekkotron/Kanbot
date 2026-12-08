@@ -1,0 +1,259 @@
+/* ============ Workspace ============ */
+
+.workspace {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  /* The topbar lays itself out from the room it actually has, which
+   * depends on the sidebar being open or collapsed (Responsive below). */
+  container: workspace / inline-size;
+}
+
+/* ============ Topbar ============ */
+
+/* The bar may wrap: a narrow window moves controls onto another row instead
+ * of pushing them past the right edge (see Responsive below). One row is still
+ * exactly --topbar-h tall: 14px + 32px controls + 13px + 1px border. */
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 14px 18px 13px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--line);
+  min-height: var(--topbar-h);
+  flex-shrink: 0;
+}
+
+/* Both end groups only shrink when alone on a row that is still too narrow:
+ * then the title ellipsises and the action buttons wrap. */
+.topbar__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Search, filter chips and the Auto-merge switch: one group, so it can move
+ * to its own row as a whole. */
+.topbar__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.topbar__mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--red);
+  flex-shrink: 0;
+}
+
+.topbar__title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--fg-strong);
+  margin: 0;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar__count {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-muted);
+  font-feature-settings: "tnum";
+  padding: 3px 8px;
+  background: var(--bg-panel-2);
+  border-radius: 10px;
+}
+
+.topbar__search {
+  position: relative;
+  flex: 1 1 280px;
+  max-width: 380px;
+}
+.topbar__search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 32px 0 12px;
+  background: var(--bg-app);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color 0.12s, background 0.12s;
+}
+.topbar__search input::placeholder { color: var(--fg-muted); }
+.topbar__search input:focus {
+  outline: none;
+  border-color: var(--red);
+  background: var(--bg-panel-2);
+}
+.search__clear {
+  position: absolute;
+  right: 4px; top: 50%;
+  transform: translateY(-50%);
+  width: 24px; height: 24px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  color: var(--fg-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.search__clear:hover { color: var(--fg-strong); background: var(--bg-panel-2); }
+
+.topbar__filters {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.filter-chip {
+  flex-shrink: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: transparent;
+  color: var(--fg-muted);
+  border: 1px solid var(--line);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.12s;
+  white-space: nowrap;
+}
+.filter-chip__count {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #d97706;
+  color: #fff;
+  font-weight: 700;
+  font-size: 11px;
+}
+.filter-chip:hover { color: var(--fg); border-color: var(--line-strong); }
+.filter-chip.is-on {
+  background: var(--accent-soft);
+  color: var(--fg-strong);
+  border-color: var(--red);
+}
+
+.topbar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+}
+.topbar__actions .btn { flex-shrink: 0; white-space: nowrap; }
+
+.live-dot {
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8b949e;
+  flex-shrink: 0;
+}
+.live-dot[data-live="on"] { background: #2ea043; }
+
+/* ============ Buttons ============ */
+
+.btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.btn--primary {
+  background: var(--red);
+  color: #FFFFFF;
+  font-weight: 500;
+}
+.btn--primary:hover { background: #D70B2A; }
+
+.btn--ghost {
+  background: transparent;
+  color: var(--fg);
+  border-color: var(--line);
+}
+.btn--ghost:hover {
+  background: var(--bg-hover-overlay);
+  border-color: var(--line-strong);
+}
+
+.btn--icon {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  border: 1px solid var(--line);
+  font-size: 16px;
+  line-height: 1;
+}
+.btn--icon:hover { color: var(--fg-strong); border-color: var(--line-strong); background: var(--bg-hover-overlay); }
+
+/* Claude auth indicator — letter C in a square; color depends on auth state */
+.claude-auth { padding: 0; overflow: hidden; }
+.btn[hidden] { display: none; }
+.claude-auth__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0;
+  color: #FFFFFF;
+  background: var(--fg-muted);     /* default: grey = unknown */
+  transition: background 0.15s;
+}
+.claude-auth__mark { width: auto; min-width: 22px; padding: 0 4px; }
+/* Only shown when the CLI needs attention (signed out, missing, check failed). */
+.claude-auth--no .claude-auth__mark   { background: #DC2626; }
+.claude-auth--no:hover .claude-auth__mark { background: #EF4444; }
+.claude-auth--unknown .claude-auth__mark { background: var(--fg-muted); opacity: 0.4; }
+.claude-auth.is-busy .claude-auth__mark {
+  animation: claude-auth-pulse 1.2s ease-in-out infinite;
+}
+@keyframes claude-auth-pulse {
+  0%, 100% { opacity: 0.5; }
+  50%      { opacity: 1; }
+}
+
+/* On white backgrounds (modal) */
+.modal__panel .btn--icon {
+  border-color: transparent;
+  color: var(--muted);
+}
+.modal__panel .btn--icon:hover { color: var(--text); background: var(--card-bg-2); }

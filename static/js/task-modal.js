@@ -1,0 +1,241 @@
+/* The card dialog: opening, live refresh, saving, links, comments, approve, archive. */
+
+import { catchUpBoard, loadBoard } from "./board.js";
+import { $, $$, STATUS_TITLE, state, api, toast } from "./core.js";
+import { parseTaskRoute } from "./router.js";
+import { loadProjects } from "./sidebar.js";
+import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
+
+export const HISTORY_LIMIT = 200;
+
+// Every dialog fetch is numbered. Live updates close together start fetches
+// whose answers can land out of order: an answer older than the one on screen,
+// or older than a later open, is dropped instead of drawing a stale card.
+let taskFetchSeq = 0;
+let taskOpenSeq = 0;   // the latest openTaskModal
+let taskShownSeq = 0;  // the fetch whose answer the dialog shows
+
+
+export async function openTaskModal(taskId) {
+  const seq = ++taskFetchSeq;
+  taskOpenSeq = seq;
+  let t;
+  try {
+    t = await api("GET", `/api/tasks/${encodeURIComponent(taskId)}?history_limit=${HISTORY_LIMIT}`);
+  } catch (e) {
+    if (seq === taskOpenSeq) toast(`Failed to load ${taskId}`, "err");
+    return;
+  }
+  if (seq !== taskOpenSeq) return;
+  taskShownSeq = seq;
+  state.modalTask = t;
+  $("#modal").dataset.taskId = t.id;
+  $("#m-id").textContent = t.id;
+  $("#m-id").title = "Copy link to this card";
+  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
+  $("#m-status").dataset.status = t.status;
+  $("#m-archived").hidden = !t.archived_at;
+  $("#m-title").value = t.title || "";
+  $("#m-priority").value = t.priority || "normal";
+  $("#m-size").value = t.size || "M";
+  $("#m-assignee").value = t.assignee || "";
+  $("#m-description").value = t.description || "";
+  $("#m-acceptance").value = t.acceptance || "";
+  $("#m-blocker").value = t.external_blocker || "";
+  $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
+  resetPainted();
+  paintTaskSections(t);
+  $("#m-comment").value = "";
+  syncModalPriority();
+  $("#modal").hidden = false;
+  $(".td__body").scrollTop = 0;
+  fitTitle();
+  history.replaceState(history.state, "", `/p/${t.project_id}/t/${encodeURIComponent(t.id)}`);
+}
+
+// Re-fetch the open card and refresh its live sections (status, links, worker,
+// review, history) without closing the modal. Form fields the user may be
+// editing (title, description, ..., the comment box) are left untouched, and the
+// panel's scroll position is kept. A failed fetch (e.g. 404) leaves the modal as is.
+export async function reloadOpenTask(id) {
+  const seq = ++taskFetchSeq;
+  let t;
+  try {
+    t = await api("GET", `/api/tasks/${encodeURIComponent(id)}?history_limit=${HISTORY_LIMIT}`);
+  } catch {
+    return;
+  }
+  if (seq < taskOpenSeq || seq < taskShownSeq) return;
+  if (!state.modalTask || state.modalTask.id !== id) return;
+  taskShownSeq = seq;
+  const body = $(".td__body");
+  const top = body.scrollTop;
+  const active = document.activeElement;
+  const sel = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  // Keep the editable-field baseline (assignee) so saveModal's diff stays correct.
+  state.modalTask = { ...t, assignee: state.modalTask.assignee };
+  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
+  $("#m-status").dataset.status = t.status;
+  $("#m-archived").hidden = !t.archived_at;
+  $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
+  paintTaskSections(t);
+  body.scrollTop = top;
+  if (active && active !== document.activeElement && document.contains(active)) {
+    active.focus({ preventScroll: true });
+    if (sel) { try { active.setSelectionRange(sel[0], sel[1]); } catch {} }
+  }
+}
+
+export async function copyTaskLink() {
+  const t = state.modalTask;
+  if (!t) return;
+  const url = `${location.origin}/p/${t.project_id}/t/${encodeURIComponent(t.id)}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Link copied");
+  } catch {
+    toast(url);
+  }
+}
+
+export async function toggleArchiveTask() {
+  const t = state.modalTask;
+  if (!t) return;
+  try {
+    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/archive`, { archived: !t.archived_at });
+    toast(t.archived_at ? `${t.id} restored to the board` : `${t.id} archived`);
+    closeModal();
+    await loadBoard();
+    await loadProjects();
+  } catch (e) {
+    toast(`Error: ${e.message}`, "err");
+  }
+}
+
+// Grow the title and prose fields to fit their text, so the sheet scrolls, not each field.
+export const FIT_FIELDS = ["#m-title", "#m-description", "#m-acceptance", "#m-blocker"];
+export function fitField(el) {
+  const border = el.offsetHeight - el.clientHeight;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight + border}px`;
+}
+export function fitTitle() {
+  FIT_FIELDS.forEach((sel) => fitField($(sel)));
+}
+
+export function syncModalPriority() {
+  $("#m-panel").dataset.priority = $("#m-priority").value;
+}
+
+// The human's own Backlog → Approved, sent without an actor header so it is
+// recorded as the user, like a drag. The dialog stays open with unsaved edits kept.
+export async function approveTask() {
+  const t = state.modalTask;
+  if (!t) return;
+  $("#btn-approve").disabled = true;
+  try {
+    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, {
+      to_status: "approved",
+      expected_from: "backlog",
+    });
+    toast(`${t.id} → ${STATUS_TITLE.approved}`);
+  } catch (e) {
+    toast(e.message.startsWith("HTTP 409") ? `${t.id} was moved meanwhile, not approved` : `Error: ${e.message}`, "err");
+  }
+  await reloadOpenTask(t.id);
+  await loadBoard();
+  await loadProjects();
+}
+
+export function closeModal() {
+  const wasOpen = !$("#modal").hidden;
+  $("#modal").hidden = true;
+  delete $("#modal").dataset.taskId;
+  state.modalTask = null;
+  catchUpBoard();
+  if (wasOpen && state.projectId && parseTaskRoute()) {
+    history.replaceState(history.state, "", `/p/${state.projectId}`);
+  }
+}
+
+export async function saveModal() {
+  const taskId = $("#modal").dataset.taskId;
+  if (!taskId) return;
+  const payload = {
+    title: $("#m-title").value.replace(/\s*\n\s*/g, " ").trim(),
+    description: $("#m-description").value,
+    acceptance: $("#m-acceptance").value,
+    priority: $("#m-priority").value,
+    size: $("#m-size").value,
+    // "" clears the blocker (null would mean "leave unchanged")
+    external_blocker: $("#m-blocker").value.replace(/\s*\n\s*/g, " ").trim(),
+  };
+  const assignee = $("#m-assignee").value.trim();
+  try {
+    await api("PATCH", `/api/tasks/${taskId}`, payload);
+    if (state.modalTask && (state.modalTask.assignee || "") !== assignee) {
+      await api("POST", `/api/tasks/${taskId}/assign`, { assignee: assignee || null });
+    }
+    toast(`${taskId} saved`);
+    closeModal();
+    await loadBoard();
+  } catch (e) {
+    toast(`Error: ${e.message}`, "err");
+  }
+}
+
+export async function addLink() {
+  const taskId = $("#modal").dataset.taskId;
+  if (!taskId) return;
+  const type = $("#m-link-type").value;
+  const value = $("#m-link-value").value.trim();
+  if (!value) return;
+  try {
+    await api("POST", `/api/tasks/${taskId}/links`, { type, value });
+    $("#m-link-value").value = "";
+    const t = await api("GET", `/api/tasks/${taskId}?history_limit=0`);
+    renderLinks(t.links);
+  } catch (e) {
+    toast(`Error: ${e.message}`, "err");
+  }
+}
+
+export async function addComment() {
+  const taskId = $("#modal").dataset.taskId;
+  if (!taskId) return;
+  const text = $("#m-comment").value.trim();
+  if (!text) return;
+  try {
+    await api("POST", `/api/tasks/${taskId}/comment`, { text });
+    $("#m-comment").value = "";
+    const t = await api("GET", `/api/tasks/${taskId}?history_limit=${HISTORY_LIMIT}`);
+    renderHistory(t.history, t.history_total);
+  } catch (e) {
+    toast(`Error: ${e.message}`, "err");
+  }
+}
+
+export function initTaskModal() {
+  $$("[data-close]").forEach((el) => el.addEventListener("click", closeModal));
+  $("#btn-save").addEventListener("click", saveModal);
+  $("#btn-add-link").addEventListener("click", addLink);
+  $("#btn-add-comment").addEventListener("click", addComment);
+  $("#btn-approve").addEventListener("click", approveTask);
+  $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
+  $("#m-id").addEventListener("click", copyTaskLink);
+  $("#m-priority").addEventListener("change", syncModalPriority);
+  FIT_FIELDS.forEach((sel) => $(sel).addEventListener("input", (e) => fitField(e.target)));
+  // Re-fit once web fonts land (glyph widths change line breaks) and on resize.
+  const refit = () => { if (!$("#modal").hidden) fitTitle(); };
+  if (document.fonts) document.fonts.ready.then(refit);
+  window.addEventListener("resize", refit);
+  ["#m-title", "#m-blocker"].forEach((sel) => $(sel).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") e.preventDefault();   // one-line values; the field only wraps
+  }));
+  $("#m-comment").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addComment(); }
+  });
+  $("#m-link-value").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); addLink(); }
+  });
+}
