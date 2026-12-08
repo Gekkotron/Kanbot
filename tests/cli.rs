@@ -34,13 +34,18 @@ fn help_lists_every_subcommand() {
     }
 }
 
+/// `service status` reads the service file under HOME; with an empty HOME nothing is
+/// installed and no service manager is called.
 #[test]
-fn unbuilt_subcommand_fails_loudly() {
+fn service_status_reports_not_installed() {
+    let home = tempfile::tempdir().expect("temp dir");
     kanbot()
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
         .args(["service", "status"])
         .assert()
-        .code(2)
-        .stderr(predicate::str::contains("kanbot service: not built yet"));
+        .success()
+        .stdout(predicate::str::contains("not installed"));
 }
 
 /// The review refuses to start without a GitHub user, before it runs `gh` or `git`. The
@@ -134,13 +139,16 @@ fn review_rejects_unknown_mode() {
         .stderr(predicate::str::contains("button"));
 }
 
+/// A malformed `--env` is refused before any service file is written or manager called.
 #[test]
-fn service_install_accepts_repeated_env() {
+fn service_install_rejects_a_malformed_env() {
+    let home = tempfile::tempdir().expect("temp dir");
     kanbot()
-        .args(["service", "install", "--env", "A=1", "--env", "B=2"])
+        .env("HOME", home.path())
+        .args(["service", "install", "--env", "A=1", "--env", "oops"])
         .assert()
-        .code(2)
-        .stderr(predicate::str::contains("kanbot service: not built yet"));
+        .failure()
+        .stderr(predicate::str::contains("expected KEY=VALUE"));
 }
 
 /// One JSON-RPC message per line, as an MCP client sends them over stdio.

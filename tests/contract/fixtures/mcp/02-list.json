@@ -1,0 +1,173 @@
+{
+  "tool": "kanban_list",
+  "args": {
+    "project_id": "*"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "tasks": [
+        {
+          "id": "T-006",
+          "title": "Ask the owner about scope",
+          "status": "analyst",
+          "priority": "normal",
+          "size": "M",
+          "assignee": "agent:analyst",
+          "external_blocker": null,
+          "moved_at": "2026-02-04T10:00:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-006"
+        },
+        {
+          "id": "T-003",
+          "title": "Write the API",
+          "status": "approved",
+          "priority": "high",
+          "size": "M",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-03T10:00:00+00:00",
+          "blockers": [
+            "T-002"
+          ],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-003"
+        },
+        {
+          "id": "T-005",
+          "title": "Plan the release",
+          "status": "backlog",
+          "priority": "low",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-01T09:40:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-005"
+        },
+        {
+          "id": "T-011",
+          "title": "Triage inbox",
+          "status": "backlog",
+          "priority": "normal",
+          "size": "M",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-01T10:40:00+00:00",
+          "blockers": [],
+          "project_id": "default",
+          "archived": false,
+          "url": "http://board.test/t/T-011"
+        },
+        {
+          "id": "T-012",
+          "title": "Second backlog card",
+          "status": "backlog",
+          "priority": "high",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-01T10:50:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-012"
+        },
+        {
+          "id": "T-007",
+          "title": "Wait for credentials",
+          "status": "blocked",
+          "priority": "high",
+          "size": "S",
+          "assignee": "user",
+          "external_blocker": "Ops: grant example access",
+          "moved_at": "2026-02-05T09:00:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-007"
+        },
+        {
+          "id": "T-009",
+          "title": "Drop the old importer",
+          "status": "cancelled",
+          "priority": "low",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "moved_at": "2026-02-06T09:00:00+00:00",
+          "blockers": [],
+          "project_id": "beta",
+          "archived": false,
+          "url": "http://board.test/t/T-009"
+        },
+        {
+          "id": "T-001",
+          "title": "Set up the repository",
+          "status": "done",
+          "priority": "normal",
+          "size": "S",
+          "assignee": "user",
+          "external_blocker": null,
+          "moved_at": "2026-02-02T09:00:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-001"
+        },
+        {
+          "id": "T-002",
+          "title": "Design the data model",
+          "status": "in_progress",
+          "priority": "high",
+          "size": "L",
+          "assignee": "agent:dev",
+          "external_blocker": null,
+          "moved_at": "2026-02-03T09:00:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-002"
+        },
+        {
+          "id": "T-004",
+          "title": "Build the UI",
+          "status": "testing",
+          "priority": "normal",
+          "size": "L",
+          "assignee": "agent:dev",
+          "external_blocker": null,
+          "moved_at": "2026-02-04T09:00:00+00:00",
+          "blockers": [
+            "T-001"
+          ],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-004"
+        },
+        {
+          "id": "T-008",
+          "title": "Acceptance run",
+          "status": "uat",
+          "priority": "normal",
+          "size": "M",
+          "assignee": "user",
+          "external_blocker": null,
+          "moved_at": "2026-02-05T10:00:00+00:00",
+          "blockers": [],
+          "project_id": "beta",
+          "archived": false,
+          "url": "http://board.test/t/T-008"
+        }
+      ],
+      "count": 11
+    }
+  }
+}

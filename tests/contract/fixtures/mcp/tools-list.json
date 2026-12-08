@@ -1,0 +1,622 @@
+[
+  {
+    "name": "kanban_columns",
+    "inputSchema": {
+      "properties": {},
+      "title": "kanban_columnsArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_list",
+    "inputSchema": {
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assignee"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        },
+        "include_archived": {
+          "default": false,
+          "title": "Include Archived",
+          "type": "boolean"
+        }
+      },
+      "title": "kanban_listArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_projects",
+    "inputSchema": {
+      "properties": {},
+      "title": "kanban_projectsArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_board",
+    "inputSchema": {
+      "properties": {
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        },
+        "per_column": {
+          "default": 5,
+          "title": "Per Column",
+          "type": "integer"
+        }
+      },
+      "title": "kanban_boardArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_search",
+    "inputSchema": {
+      "properties": {
+        "query": {
+          "title": "Query",
+          "type": "string"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "title": "kanban_searchArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_my_active",
+    "inputSchema": {
+      "properties": {
+        "assignee": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assignee"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        }
+      },
+      "title": "kanban_my_activeArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_get",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "history_limit": {
+          "default": 30,
+          "title": "History Limit",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "kanban_getArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_history",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "before_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Id"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "kanban_historyArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_pull",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Assignee"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "kanban_pullArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_move",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "to_status": {
+          "title": "To Status",
+          "type": "string"
+        },
+        "comment": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Comment"
+        },
+        "expected_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected From"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actor"
+        }
+      },
+      "required": [
+        "task_id",
+        "to_status"
+      ],
+      "title": "kanban_moveArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_assign",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Assignee"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actor"
+        }
+      },
+      "required": [
+        "task_id",
+        "assignee"
+      ],
+      "title": "kanban_assignArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_comment",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actor"
+        }
+      },
+      "required": [
+        "task_id",
+        "text"
+      ],
+      "title": "kanban_commentArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_create",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "acceptance": {
+          "default": "",
+          "title": "Acceptance",
+          "type": "string"
+        },
+        "status": {
+          "default": "backlog",
+          "title": "Status",
+          "type": "string"
+        },
+        "priority": {
+          "default": "normal",
+          "title": "Priority",
+          "type": "string"
+        },
+        "size": {
+          "default": "M",
+          "title": "Size",
+          "type": "string"
+        },
+        "external_blocker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "External Blocker"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actor"
+        },
+        "project_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Project Id"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "title": "kanban_createArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_link",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "link_type": {
+          "title": "Link Type",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "link_type",
+        "value"
+      ],
+      "title": "kanban_linkArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_blockers",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "blocker_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Blocker Ids",
+          "type": "array"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actor"
+        }
+      },
+      "required": [
+        "task_id",
+        "blocker_ids"
+      ],
+      "title": "kanban_blockersArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "kanban_update",
+    "inputSchema": {
+      "properties": {
+        "task_id": {
+          "title": "Task Id",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "acceptance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Acceptance"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Priority"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "external_blocker": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "External Blocker"
+        },
+        "actor": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Actor"
+        }
+      },
+      "required": [
+        "task_id"
+      ],
+      "title": "kanban_updateArguments",
+      "type": "object",
+      "additionalProperties": false
+    }
+  }
+]

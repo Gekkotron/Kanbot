@@ -1,0 +1,54 @@
+{
+  "path": "/api/automation/status",
+  "status": 200,
+  "body": {
+    "version": "0.2.0",
+    "db": "/srv/example/scratch/fixture.db",
+    "inbox": {
+      "running": true,
+      "watch_dir": "/srv/example/scratch/data/inbox",
+      "interval_sec": 5.0,
+      "last_scan_at": "2026-12-08T15:41:50+00:00",
+      "imported_total": 0,
+      "failed_total": 0,
+      "last_imports": [],
+      "last_errors": []
+    },
+    "rules": {
+      "running": true,
+      "paused": true,
+      "rules_file": "/srv/example/scratch/data/rules.json",
+      "interval_sec": 60.0,
+      "rules_loaded": 0,
+      "last_run_at": "2026-12-08T15:41:50+00:00",
+      "last_run_actions": [],
+      "last_reactive": [],
+      "last_errors": [],
+      "config_mtime": "2026-12-08T15:41:50+00:00",
+      "commands": {
+        "running": [],
+        "queued": [],
+        "orphaned": [],
+        "finished": []
+      }
+    },
+    "events": {
+      "running": true,
+      "cursor": 14,
+      "dispatched_total": 0,
+      "last_event_at": null,
+      "last_errors": []
+    },
+    "webhooks": {
+      "running": true,
+      "config_file": "/srv/example/scratch/data/webhooks.json",
+      "webhooks_loaded": 0,
+      "last_emit_at": null,
+      "delivered_total": 0,
+      "failed_total": 0,
+      "last_deliveries": [],
+      "last_errors": [],
+      "config_mtime": null
+    }
+  }
+}

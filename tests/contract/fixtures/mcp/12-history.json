@@ -1,0 +1,37 @@
+{
+  "tool": "kanban_history",
+  "args": {
+    "task_id": "T-002",
+    "limit": 2
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "items": [
+        {
+          "id": 5,
+          "task_id": "T-002",
+          "ts": "2026-02-03T09:00:00+00:00",
+          "actor": "agent:dev",
+          "action": "move",
+          "from_status": "approved",
+          "to_status": "in_progress",
+          "comment": "Starting."
+        },
+        {
+          "id": 6,
+          "task_id": "T-002",
+          "ts": "2026-02-03T09:30:00+00:00",
+          "actor": "agent:dev",
+          "action": "comment",
+          "from_status": null,
+          "to_status": null,
+          "comment": "Draft schema ready."
+        }
+      ],
+      "total": 4,
+      "next_before_id": 5
+    }
+  }
+}

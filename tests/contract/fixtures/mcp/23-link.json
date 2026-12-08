@@ -1,0 +1,20 @@
+{
+  "tool": "kanban_link",
+  "args": {
+    "task_id": "T-005",
+    "link_type": "url",
+    "value": "https://example.com/release"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "task_id": "T-005",
+      "link": {
+        "type": "url",
+        "value": "https://example.com/release"
+      },
+      "added": true
+    }
+  }
+}

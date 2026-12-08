@@ -1,0 +1,266 @@
+{
+  "path": "/api/board?project_id=alpha",
+  "status": 200,
+  "body": {
+    "columns": [
+      {
+        "id": "backlog",
+        "title": "Backlog",
+        "owner": "user"
+      },
+      {
+        "id": "approved",
+        "title": "Approved",
+        "owner": "agent"
+      },
+      {
+        "id": "analyst",
+        "title": "Analyst",
+        "owner": "agent"
+      },
+      {
+        "id": "in_progress",
+        "title": "In progress",
+        "owner": "agent"
+      },
+      {
+        "id": "testing",
+        "title": "Testing",
+        "owner": "agent"
+      },
+      {
+        "id": "uat",
+        "title": "UAT",
+        "owner": "user"
+      },
+      {
+        "id": "done",
+        "title": "Done",
+        "owner": "user"
+      },
+      {
+        "id": "blocked",
+        "title": "Blocked",
+        "owner": "any"
+      },
+      {
+        "id": "cancelled",
+        "title": "Cancelled",
+        "owner": "user"
+      }
+    ],
+    "tasks": {
+      "backlog": [
+        {
+          "id": "T-005",
+          "title": "Plan the release",
+          "status": "backlog",
+          "priority": "low",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "blockers": [],
+          "created_at": "2026-02-01T09:40:00+00:00",
+          "moved_at": "2026-02-01T09:40:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": null,
+          "worker": null,
+          "attachments": 0
+        },
+        {
+          "id": "T-012",
+          "title": "Second backlog card",
+          "status": "backlog",
+          "priority": "high",
+          "size": "S",
+          "assignee": null,
+          "external_blocker": null,
+          "blockers": [],
+          "created_at": "2026-02-01T10:50:00+00:00",
+          "moved_at": "2026-02-01T10:50:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": null,
+          "worker": null,
+          "attachments": 0
+        }
+      ],
+      "approved": [
+        {
+          "id": "T-003",
+          "title": "Write the API",
+          "status": "approved",
+          "priority": "high",
+          "size": "M",
+          "assignee": null,
+          "external_blocker": null,
+          "blockers": [
+            "T-002"
+          ],
+          "created_at": "2026-02-01T09:20:00+00:00",
+          "moved_at": "2026-02-03T10:00:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": null,
+          "worker": null,
+          "attachments": 1
+        }
+      ],
+      "analyst": [
+        {
+          "id": "T-006",
+          "title": "Ask the owner about scope",
+          "status": "analyst",
+          "priority": "normal",
+          "size": "M",
+          "assignee": "agent:analyst",
+          "external_blocker": null,
+          "blockers": [],
+          "created_at": "2026-02-01T09:50:00+00:00",
+          "moved_at": "2026-02-04T10:00:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": {
+            "task_id": "T-006",
+            "state": "question",
+            "detail": "Which scope do you want?",
+            "worktree": null,
+            "pr_url": null,
+            "pr_number": null,
+            "ci": "none",
+            "source": "agent:kanban-sync",
+            "updated_at": "2026-02-04T10:10:00+00:00"
+          },
+          "worker": null,
+          "attachments": 0
+        }
+      ],
+      "in_progress": [
+        {
+          "id": "T-002",
+          "title": "Design the data model",
+          "status": "in_progress",
+          "priority": "high",
+          "size": "L",
+          "assignee": "agent:dev",
+          "external_blocker": null,
+          "blockers": [],
+          "created_at": "2026-02-01T09:10:00+00:00",
+          "moved_at": "2026-02-03T09:00:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": null,
+          "worker": null,
+          "attachments": 0
+        }
+      ],
+      "testing": [
+        {
+          "id": "T-004",
+          "title": "Build the UI",
+          "status": "testing",
+          "priority": "normal",
+          "size": "L",
+          "assignee": "agent:dev",
+          "external_blocker": null,
+          "blockers": [
+            "T-001"
+          ],
+          "created_at": "2026-02-01T09:30:00+00:00",
+          "moved_at": "2026-02-04T09:00:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": {
+            "task_id": "T-004",
+            "state": "working",
+            "detail": "Running the test suite",
+            "worktree": "alpha-ui",
+            "pr_url": "https://github.com/example/alpha/pull/7",
+            "pr_number": 7,
+            "ci": "pending",
+            "source": "agent:kanban-sync",
+            "updated_at": "2026-02-04T09:10:00+00:00"
+          },
+          "worker": null,
+          "attachments": 0
+        }
+      ],
+      "uat": [],
+      "done": [
+        {
+          "id": "T-001",
+          "title": "Set up the repository",
+          "status": "done",
+          "priority": "normal",
+          "size": "S",
+          "assignee": "user",
+          "external_blocker": null,
+          "blockers": [],
+          "created_at": "2026-02-01T09:00:00+00:00",
+          "moved_at": "2026-02-02T09:00:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": null,
+          "worker": null,
+          "attachments": 0
+        }
+      ],
+      "blocked": [
+        {
+          "id": "T-007",
+          "title": "Wait for credentials",
+          "status": "blocked",
+          "priority": "high",
+          "size": "S",
+          "assignee": "user",
+          "external_blocker": "Ops: grant example access",
+          "blockers": [],
+          "created_at": "2026-02-01T10:00:00+00:00",
+          "moved_at": "2026-02-05T09:00:00+00:00",
+          "archived_at": null,
+          "project_id": "alpha",
+          "running": [],
+          "queued": [],
+          "agent": null,
+          "worker": null,
+          "attachments": 0
+        }
+      ],
+      "cancelled": []
+    },
+    "project": {
+      "id": "alpha",
+      "name": "Alpha",
+      "color": "#3366FF",
+      "icon": "AL",
+      "sort_order": 1,
+      "archived": false,
+      "created_at": "2026-01-02T00:00:00+00:00",
+      "path": "/srv/example/alpha",
+      "task_counts": {},
+      "total_tasks": 0,
+      "needs_me": 0,
+      "auto_merge": false,
+      "max_workers": 2,
+      "priority": "high",
+      "description": "Example project with a repository path",
+      "goal": "Ship the example feature set"
+    },
+    "archived_count": 1
+  }
+}

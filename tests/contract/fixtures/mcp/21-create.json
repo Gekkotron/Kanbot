@@ -1,0 +1,29 @@
+{
+  "tool": "kanban_create",
+  "args": {
+    "title": "Contract card",
+    "description": "Made by the contract run.",
+    "acceptance": "Exists.",
+    "priority": "high",
+    "size": "S",
+    "project_id": "alpha"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-013",
+      "title": "Contract card",
+      "status": "backlog",
+      "priority": "high",
+      "size": "S",
+      "assignee": null,
+      "external_blocker": null,
+      "moved_at": "2026-12-08T15:41:51+00:00",
+      "blockers": [],
+      "project_id": "alpha",
+      "archived": false,
+      "url": "http://board.test/t/T-013"
+    }
+  }
+}

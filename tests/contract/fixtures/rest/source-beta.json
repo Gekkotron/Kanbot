@@ -1,0 +1,7 @@
+{
+  "path": "/api/projects/beta/source",
+  "status": 404,
+  "body": {
+    "detail": "no source configured for beta"
+  }
+}

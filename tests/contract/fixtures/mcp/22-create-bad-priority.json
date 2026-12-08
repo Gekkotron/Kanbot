@@ -1,0 +1,13 @@
+{
+  "tool": "kanban_create",
+  "args": {
+    "title": "Bad",
+    "priority": "urgent",
+    "project_id": "alpha"
+  },
+  "is_error": false,
+  "response": {
+    "ok": false,
+    "error": "unknown priority: 'urgent'; valid: critical, high, normal, low"
+  }
+}

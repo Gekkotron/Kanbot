@@ -1,0 +1,29 @@
+{
+  "path": "/api/autopilot/status",
+  "status": 200,
+  "body": {
+    "enabled": false,
+    "tick": {
+      "last_at": null,
+      "last_result": null,
+      "last_error": null,
+      "running": false
+    },
+    "sync": {
+      "last_at": null,
+      "last_result": null,
+      "last_error": null,
+      "running": false
+    },
+    "check": {
+      "last_at": null,
+      "last_result": null,
+      "last_error": null,
+      "running": false
+    },
+    "main": {
+      "state": null,
+      "at": null
+    }
+  }
+}

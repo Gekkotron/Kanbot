@@ -14,5 +14,9 @@ pub mod mcp;
 pub mod plan;
 pub mod review;
 pub mod serve;
+pub mod service;
 pub mod stats;
 pub mod store;
+
+#[cfg(test)]
+mod contract_tests;

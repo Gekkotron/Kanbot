@@ -1,0 +1,38 @@
+{
+  "tool": "kanban_history",
+  "args": {
+    "task_id": "T-002",
+    "limit": 2,
+    "before_id": 5
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "items": [
+        {
+          "id": 3,
+          "task_id": "T-002",
+          "ts": "2026-02-01T09:10:00+00:00",
+          "actor": "user",
+          "action": "create",
+          "from_status": null,
+          "to_status": "backlog",
+          "comment": null
+        },
+        {
+          "id": 4,
+          "task_id": "T-002",
+          "ts": "2026-02-02T09:10:00+00:00",
+          "actor": "user",
+          "action": "move",
+          "from_status": "backlog",
+          "to_status": "approved",
+          "comment": null
+        }
+      ],
+      "total": 4,
+      "next_before_id": 3
+    }
+  }
+}

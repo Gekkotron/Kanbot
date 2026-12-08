@@ -13,6 +13,15 @@ cargo test
 Browser code (once it lands under `static/js/`) is tested with `node --test static/js`.
 Node is a development tool only: users never need it.
 
+Contract tests compare Kanbot with answers recorded from the Python board
+(`tests/contract/`); `scripts/record_contract.py` re-records them. `scripts/memcheck.sh`
+checks the memory targets (idle board under 20 MB, `kanbot mcp` under 8 MB).
+
+## Releasing
+
+Push a tag `vX.Y.Z` (a pre-release when it contains `-`, e.g. `v0.1.0-rc.1`): the release
+workflow builds the four targets and publishes the archives and their `.sha256` files.
+
 ## Conventions
 
 - **Tests first.** Write the failing test, then the code. Every module with logic has

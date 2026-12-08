@@ -1,0 +1,8 @@
+{
+  "path": "/api/projects/alpha/plan-candidates",
+  "status": 200,
+  "body": {
+    "items": [],
+    "reason": "path does not exist: /srv/example/alpha"
+  }
+}

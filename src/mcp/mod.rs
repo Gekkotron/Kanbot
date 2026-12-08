@@ -165,4 +165,4 @@ mod tests_tools;
 #[cfg(test)]
 mod tests_tools_write;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;

@@ -1,0 +1,8 @@
+{
+  "path": "/api/projects/beta/plan-candidates",
+  "status": 200,
+  "body": {
+    "items": [],
+    "reason": "project has no path"
+  }
+}

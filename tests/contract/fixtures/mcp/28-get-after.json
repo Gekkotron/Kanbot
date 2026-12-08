@@ -1,0 +1,80 @@
+{
+  "tool": "kanban_get",
+  "args": {
+    "task_id": "T-005"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "id": "T-005",
+      "title": "Plan the first release",
+      "status": "backlog",
+      "priority": "low",
+      "size": "M",
+      "assignee": "agent:dev",
+      "description": "",
+      "acceptance": "",
+      "external_blocker": null,
+      "created_at": "2026-02-01T09:40:00+00:00",
+      "moved_at": "2026-02-01T09:40:00+00:00",
+      "column_order": 0,
+      "project_id": "alpha",
+      "archived_at": null,
+      "links": [
+        {
+          "type": "url",
+          "value": "https://example.com/release"
+        }
+      ],
+      "history": [
+        {
+          "id": 17,
+          "task_id": "T-005",
+          "ts": "2026-12-08T15:41:51+00:00",
+          "actor": "claude",
+          "action": "assign",
+          "from_status": null,
+          "to_status": null,
+          "comment": "assignee \u2192 agent:dev"
+        },
+        {
+          "id": 18,
+          "task_id": "T-005",
+          "ts": "2026-12-08T15:41:51+00:00",
+          "actor": "claude",
+          "action": "comment",
+          "from_status": null,
+          "to_status": null,
+          "comment": "A note."
+        },
+        {
+          "id": 20,
+          "task_id": "T-005",
+          "ts": "2026-12-08T15:41:51+00:00",
+          "actor": "claude",
+          "action": "update",
+          "from_status": null,
+          "to_status": null,
+          "comment": "blockers: T-002"
+        },
+        {
+          "id": 21,
+          "task_id": "T-005",
+          "ts": "2026-12-08T15:41:51+00:00",
+          "actor": "claude",
+          "action": "update",
+          "from_status": null,
+          "to_status": null,
+          "comment": "title; size: S \u2192 M"
+        }
+      ],
+      "history_total": 4,
+      "blockers": [
+        "T-002"
+      ],
+      "agent": null,
+      "attachments": []
+    }
+  }
+}

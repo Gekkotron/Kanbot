@@ -1,0 +1,7 @@
+{
+  "path": "/api/tasks/T-999",
+  "status": 404,
+  "body": {
+    "detail": "task T-999 not found"
+  }
+}

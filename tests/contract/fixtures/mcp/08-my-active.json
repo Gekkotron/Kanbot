@@ -1,0 +1,47 @@
+{
+  "tool": "kanban_my_active",
+  "args": {
+    "assignee": "agent:dev",
+    "project_id": "alpha"
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "tasks": [
+        {
+          "id": "T-002",
+          "title": "Design the data model",
+          "status": "in_progress",
+          "priority": "high",
+          "size": "L",
+          "assignee": "agent:dev",
+          "external_blocker": null,
+          "moved_at": "2026-02-03T09:00:00+00:00",
+          "blockers": [],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-002"
+        },
+        {
+          "id": "T-004",
+          "title": "Build the UI",
+          "status": "testing",
+          "priority": "normal",
+          "size": "L",
+          "assignee": "agent:dev",
+          "external_blocker": null,
+          "moved_at": "2026-02-04T09:00:00+00:00",
+          "blockers": [
+            "T-001"
+          ],
+          "project_id": "alpha",
+          "archived": false,
+          "url": "http://board.test/t/T-004"
+        }
+      ],
+      "count": 2,
+      "assignee": "agent:dev"
+    }
+  }
+}

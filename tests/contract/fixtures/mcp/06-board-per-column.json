@@ -1,0 +1,160 @@
+{
+  "tool": "kanban_board",
+  "args": {
+    "project_id": "alpha",
+    "per_column": 1
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "project": {
+        "id": "alpha",
+        "name": "Alpha",
+        "path": "/srv/example/alpha",
+        "description": "Example project with a repository path",
+        "goal": "Ship the example feature set"
+      },
+      "total": 8,
+      "by_status": {
+        "backlog": {
+          "count": 2,
+          "first_5": [
+            {
+              "id": "T-005",
+              "title": "Plan the release",
+              "status": "backlog",
+              "priority": "low",
+              "size": "S",
+              "assignee": null,
+              "external_blocker": null,
+              "moved_at": "2026-02-01T09:40:00+00:00",
+              "blockers": [],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-005"
+            }
+          ]
+        },
+        "approved": {
+          "count": 1,
+          "first_5": [
+            {
+              "id": "T-003",
+              "title": "Write the API",
+              "status": "approved",
+              "priority": "high",
+              "size": "M",
+              "assignee": null,
+              "external_blocker": null,
+              "moved_at": "2026-02-03T10:00:00+00:00",
+              "blockers": [
+                "T-002"
+              ],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-003"
+            }
+          ]
+        },
+        "analyst": {
+          "count": 1,
+          "first_5": [
+            {
+              "id": "T-006",
+              "title": "Ask the owner about scope",
+              "status": "analyst",
+              "priority": "normal",
+              "size": "M",
+              "assignee": "agent:analyst",
+              "external_blocker": null,
+              "moved_at": "2026-02-04T10:00:00+00:00",
+              "blockers": [],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-006"
+            }
+          ]
+        },
+        "in_progress": {
+          "count": 1,
+          "first_5": [
+            {
+              "id": "T-002",
+              "title": "Design the data model",
+              "status": "in_progress",
+              "priority": "high",
+              "size": "L",
+              "assignee": "agent:dev",
+              "external_blocker": null,
+              "moved_at": "2026-02-03T09:00:00+00:00",
+              "blockers": [],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-002"
+            }
+          ]
+        },
+        "testing": {
+          "count": 1,
+          "first_5": [
+            {
+              "id": "T-004",
+              "title": "Build the UI",
+              "status": "testing",
+              "priority": "normal",
+              "size": "L",
+              "assignee": "agent:dev",
+              "external_blocker": null,
+              "moved_at": "2026-02-04T09:00:00+00:00",
+              "blockers": [
+                "T-001"
+              ],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-004"
+            }
+          ]
+        },
+        "done": {
+          "count": 1,
+          "first_5": [
+            {
+              "id": "T-001",
+              "title": "Set up the repository",
+              "status": "done",
+              "priority": "normal",
+              "size": "S",
+              "assignee": "user",
+              "external_blocker": null,
+              "moved_at": "2026-02-02T09:00:00+00:00",
+              "blockers": [],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-001"
+            }
+          ]
+        },
+        "blocked": {
+          "count": 1,
+          "first_5": [
+            {
+              "id": "T-007",
+              "title": "Wait for credentials",
+              "status": "blocked",
+              "priority": "high",
+              "size": "S",
+              "assignee": "user",
+              "external_blocker": "Ops: grant example access",
+              "moved_at": "2026-02-05T09:00:00+00:00",
+              "blockers": [],
+              "project_id": "alpha",
+              "archived": false,
+              "url": "http://board.test/t/T-007"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "tool": "kanban_comment",
+  "args": {
+    "task_id": "T-005",
+    "text": "A note."
+  },
+  "is_error": false,
+  "response": {
+    "ok": true,
+    "data": {
+      "task_id": "T-005",
+      "comment_added": true
+    }
+  }
+}

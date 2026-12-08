@@ -1,5 +1,4 @@
-//! Command-line interface. Each subcommand is filled in by a later delivery phase
-//! (see docs/ARCHITECTURE.md, "Delivery").
+//! Command-line interface.
 
 use std::path::PathBuf;
 
@@ -106,19 +105,4 @@ pub enum ServiceAction {
     Uninstall,
     /// Show whether the service is installed and running.
     Status,
-}
-
-impl Command {
-    /// The subcommand's name as typed on the command line.
-    pub fn name(&self) -> &'static str {
-        match self {
-            Command::Serve { .. } => "serve",
-            Command::Mcp => "mcp",
-            Command::Review { .. } => "review",
-            Command::Connect { .. } => "connect",
-            Command::Doctor { .. } => "doctor",
-            Command::Vacuum { .. } => "vacuum",
-            Command::Service { .. } => "service",
-        }
-    }
 }

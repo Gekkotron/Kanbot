@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use serde::Serialize;
 
-use cli::{Cli, Command};
+use cli::{Cli, Command, ServiceAction};
 use kanbot::config::{Config, env_var, expand_home};
 use kanbot::maintenance;
 use kanbot::mcp::connect::ConnectEnv;
@@ -18,8 +18,7 @@ fn main() -> ExitCode {
     run(Cli::parse())
 }
 
-/// Dispatch a parsed command line. Subcommands not built yet exit with code 2, so no
-/// script mistakes them for success.
+/// Dispatch a parsed command line.
 fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Doctor { db } => with_db(db, |path| maintenance::doctor(path, home().as_deref())),
@@ -60,10 +59,7 @@ fn run(cli: Cli) -> ExitCode {
             },
             db,
         ),
-        other => {
-            eprintln!("kanbot {}: not built yet", other.name());
-            ExitCode::from(2)
-        }
+        Command::Service { action } => service(action),
     }
 }
 
@@ -141,6 +137,28 @@ fn mcp() -> ExitCode {
     };
     match runtime.block_on(kanbot::mcp::stdio::run()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(e),
+    }
+}
+
+/// `kanbot service install|uninstall|status`.
+fn service(action: ServiceAction) -> ExitCode {
+    use kanbot::ext::SystemCmd;
+    use kanbot::service;
+    let ctx = match service::ServiceCtx::from_process() {
+        Ok(c) => c,
+        Err(e) => return fail(e),
+    };
+    let result = match action {
+        ServiceAction::Install { env } => service::install(&ctx, &env, &SystemCmd),
+        ServiceAction::Uninstall => service::uninstall(&ctx, &SystemCmd),
+        ServiceAction::Status => service::status(&ctx, &SystemCmd).map(|s| s.describe()),
+    };
+    match result {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
         Err(e) => fail(e),
     }
 }
