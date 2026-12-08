@@ -3,7 +3,9 @@
 use axum::Json;
 use utoipa::OpenApi;
 
-use super::{agents, attachments, autopilot, board, projects, settings, task_extras, tasks};
+use super::{
+    agents, attachments, autopilot, board, connect, projects, settings, task_extras, tasks,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -17,6 +19,7 @@ use super::{agents, attachments, autopilot, board, projects, settings, task_extr
         projects::create_project,
         projects::update_project,
         projects::archive_project,
+        connect::connect_project,
         tasks::get_task,
         tasks::get_history,
         tasks::create_task,

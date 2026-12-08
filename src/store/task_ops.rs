@@ -63,7 +63,7 @@ pub struct TaskPatch {
     pub external_blocker: Option<String>,
 }
 
-fn next_column_order(
+pub(super) fn next_column_order(
     conn: &Connection,
     project_id: &str,
     status: &str,

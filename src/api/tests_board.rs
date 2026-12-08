@@ -294,7 +294,6 @@ async fn routes_of_later_phases_answer_501() {
     let cases = [
         ("POST", "/api/tasks/T-001/review"),
         ("GET", "/api/stats"),
-        ("POST", "/api/projects/default/connect"),
         ("GET", "/api/projects/default/plan-candidates"),
         ("GET", "/api/projects/default/source"),
         ("DELETE", "/api/projects/default/source"),
@@ -306,7 +305,6 @@ async fn routes_of_later_phases_answer_501() {
         ("POST", "/api/system/pick-folder"),
         ("POST", "/api/system/pick-file"),
         ("POST", "/api/autopilot/run"),
-        ("POST", "/mcp"),
     ];
     for (method, uri) in cases {
         let (code, body) = h.req(method, uri, None).await;

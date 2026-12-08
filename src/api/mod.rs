@@ -10,6 +10,7 @@ mod agents;
 mod attachments;
 mod autopilot;
 mod board;
+mod connect;
 mod errors;
 mod openapi;
 mod pages;
@@ -31,11 +32,13 @@ use serde_json::Value;
 use tokio::sync::Notify;
 use tower_http::cors::{Any, CorsLayer};
 
+pub use actor::{ACTOR_HEADER, valid_actor};
 pub use errors::{ApiError, ApiResult};
 
 use crate::config::{Config, env_var};
 use crate::hooks::{Hooks, NoHooks};
 use crate::live::ws::{self, Hub, origin_allowed};
+use crate::mcp::connect::ConnectEnv;
 use crate::store::DefaultProject;
 use crate::store::Store;
 
@@ -53,6 +56,8 @@ pub struct ApiConfig {
     pub db_path: PathBuf,
     pub default_project_id: String,
     pub version: &'static str,
+    /// How `POST /api/projects/{id}/connect` writes entries: this binary, the board's URL.
+    pub connect_env: ConnectEnv,
 }
 
 impl ApiConfig {
@@ -69,6 +74,7 @@ impl ApiConfig {
             db_path: config.db_path.clone(),
             default_project_id: DefaultProject::from_env().id,
             version: env!("CARGO_PKG_VERSION"),
+            connect_env: ConnectEnv::from_process(),
         }
     }
 
@@ -83,6 +89,11 @@ impl ApiConfig {
             db_path: dir.join("tasks.db"),
             default_project_id: "default".into(),
             version: env!("CARGO_PKG_VERSION"),
+            connect_env: ConnectEnv {
+                command: "/test/bin/kanbot".into(),
+                board_url: "http://board.test".into(),
+                home: None,
+            },
         }
     }
 }
@@ -190,7 +201,9 @@ pub fn router(state: AppState) -> Router {
         .merge(attachments::routes())
         .merge(settings::routes())
         .merge(autopilot::routes())
+        .merge(connect::routes())
         .merge(stubs::routes())
+        .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
         .route("/ws", get(ws_route))
         .route("/api/_kick", post(board::kick));
@@ -214,6 +227,8 @@ pub fn router(state: AppState) -> Router {
 #[cfg(test)]
 mod tests_board;
 #[cfg(test)]
+mod tests_connect;
+#[cfg(test)]
 mod tests_misc;
 #[cfg(test)]
 mod tests_projects;
@@ -222,4 +237,4 @@ mod tests_task_extras;
 #[cfg(test)]
 mod tests_tasks;
 #[cfg(test)]
-mod testutil;
+pub(crate) mod testutil;

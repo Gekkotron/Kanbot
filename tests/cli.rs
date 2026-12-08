@@ -37,10 +37,10 @@ fn help_lists_every_subcommand() {
 #[test]
 fn unbuilt_subcommand_fails_loudly() {
     kanbot()
-        .arg("mcp")
+        .args(["review", "T-001", "button"])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("kanbot mcp: not built yet"));
+        .stderr(predicate::str::contains("kanbot review: not built yet"));
 }
 
 /// A throwaway database created by the store, so doctor and vacuum have a file to read.
@@ -126,4 +126,172 @@ fn service_install_accepts_repeated_env() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("kanbot service: not built yet"));
+}
+
+/// One JSON-RPC message per line, as an MCP client sends them over stdio.
+fn rpc_lines(messages: &[serde_json::Value]) -> String {
+    messages.iter().map(|m| format!("{m}\n")).collect()
+}
+
+fn replies(out: &[u8]) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(out)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+#[test]
+fn mcp_answers_initialize_tools_list_and_a_tool_call_on_stdin() {
+    use serde_json::json;
+    let (_dir, db) = temp_db();
+    let input = rpc_lines(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "cli-test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+            "name": "kanban_board", "arguments": {}}}),
+    ]);
+    let out = kanbot()
+        .arg("mcp")
+        .env("KANBAN_DB", &db)
+        .env("KANBAN_PROJECT_ID", "default")
+        .env("KANBAN_URL", "http://127.0.0.1:1")
+        .write_stdin(input)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let all = replies(&out);
+    let by_id = |id: i64| {
+        all.iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("no reply {id}: {all:?}"))
+    };
+    assert_eq!(by_id(1)["result"]["serverInfo"]["name"], "agent-kanban");
+    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 16);
+    let text = by_id(3)["result"]["content"][0]["text"].as_str().unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(envelope["ok"], true);
+    assert_eq!(envelope["data"]["project"]["id"], "default");
+}
+
+#[test]
+fn mcp_starts_without_a_database_and_reports_it_on_use() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("missing.db");
+    let input = rpc_lines(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "cli-test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "kanban_columns", "arguments": {}}}),
+    ]);
+    let out = kanbot()
+        .arg("mcp")
+        .env("KANBAN_DB", &db)
+        .write_stdin(input)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let all = replies(&out);
+    let call = all.iter().find(|r| r["id"] == 2).expect("tool reply");
+    let text = call["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("kanban database not found"), "{text}");
+    assert!(!db.exists());
+}
+
+#[test]
+fn connect_dry_run_prints_the_result_and_writes_nothing() {
+    let (dir, db) = temp_db();
+    let project_dir = dir.path().join("app");
+    std::fs::create_dir(&project_dir).unwrap();
+    let out = kanbot()
+        .arg("connect")
+        .arg(&project_dir)
+        .args(["--project", "default", "--dry-run", "--db"])
+        .arg(&db)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("connect prints JSON");
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["alias"], "agent-kanban");
+    assert_eq!(v["project_id"], "default");
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with("{\n  \"mcp_json\": ")
+    );
+    assert!(!project_dir.join(".mcp.json").exists());
+    assert!(!project_dir.join("CLAUDE.md").exists());
+}
+
+#[test]
+fn connect_writes_a_directory_and_says_what_to_do_next() {
+    let (dir, db) = temp_db();
+    let project_dir = dir.path().join("app");
+    std::fs::create_dir(&project_dir).unwrap();
+    kanbot()
+        .arg("connect")
+        .arg(&project_dir)
+        .args(["--project", "default", "--db"])
+        .arg(&db)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Next: restart Claude Code in "));
+    let mcp = std::fs::read_to_string(project_dir.join(".mcp.json")).unwrap();
+    let mcp: serde_json::Value = serde_json::from_str(&mcp).unwrap();
+    assert_eq!(
+        mcp["mcpServers"]["agent-kanban"]["args"],
+        serde_json::json!(["mcp"])
+    );
+    assert!(project_dir.join("CLAUDE.md").exists());
+}
+
+#[test]
+fn connect_to_an_unknown_project_exits_2() {
+    let (dir, db) = temp_db();
+    kanbot()
+        .arg("connect")
+        .arg(dir.path())
+        .args(["--project", "nope", "--db"])
+        .arg(&db)
+        .assert()
+        .code(2)
+        .stderr(predicate::str::starts_with(
+            "error: unknown project: nope (known: default)",
+        ));
+}
+
+#[test]
+fn connect_user_config_is_a_dry_run_without_apply() {
+    let (dir, db) = temp_db();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let file = home.join(".claude.json");
+    let original =
+        r#"{"mcpServers": {"agent-kanban": {"command": "python", "args": ["-m", "kanban_mcp"]}}}"#;
+    std::fs::write(&file, original).unwrap();
+    let out = kanbot()
+        .args(["connect", "--user-config", "--db"])
+        .arg(&db)
+        .env("HOME", &home)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Dry run"))
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["user_config"]["changed"], true);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }

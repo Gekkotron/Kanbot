@@ -207,7 +207,7 @@ pub async fn update_project(
                 let query = ListQuery {
                     status: Some("testing"),
                     project_id: Some(&after.id),
-                    include_archived: false,
+                    ..ListQuery::default()
                 };
                 let cards = st
                     .store

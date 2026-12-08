@@ -1,0 +1,718 @@
+[
+ {
+  "name": "kanban_columns",
+  "description": "Describe every kanban column and who moves cards in/out of it.\n\n    Call this at the start of a session to understand the current status model.\n    ",
+  "inputSchema": {
+   "properties": {},
+   "title": "kanban_columnsArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_columnsDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_list",
+  "description": "List tasks with optional filters.\n\n    Args:\n        status: one of backlog/approved/analyst/in_progress/testing/uat/done/blocked/cancelled,\n                or None for all.\n        assignee: claude / agent:<name> / user, or None for all.\n        project_id: project slug (see kanban_projects); default = this agent's\n                    project (KANBAN_PROJECT_ID), \"*\" = all projects.\n        include_archived: also list archived tasks (hidden from the board).\n\n    Returns:\n        {\"ok\": true, \"data\": {\"tasks\": [{...short fields}], \"count\": N}}\n    ",
+  "inputSchema": {
+   "properties": {
+    "status": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Status"
+    },
+    "assignee": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Assignee"
+    },
+    "project_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Project Id"
+    },
+    "include_archived": {
+     "default": false,
+     "title": "Include Archived",
+     "type": "boolean"
+    }
+   },
+   "title": "kanban_listArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_listDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_projects",
+  "description": "List projects with task counts per column, description and goal.\n\n    Call this at the start of a session to learn which projects exist and\n    what each one is for: ``goal`` is the outcome the human wants the\n    project's cards to move it toward (\"\" = not set).\n\n    Returns:\n        {\"ok\": true, \"data\": {\"projects\": [\n            {\"id\": \"myproj\", \"name\": \"My project\", \"color\": \"#F10D30\",\n             \"path\": \"/abs/path\", \"description\": \"What it is\",\n             \"goal\": \"What it should reach\", \"task_counts\": {\"backlog\": 5, ...},\n             \"total_tasks\": 33, \"archived\": false}\n        ]}}\n    ",
+  "inputSchema": {
+   "properties": {},
+   "title": "kanban_projectsArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_projectsDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_board",
+  "description": "Compact overview of a project board: the project's description and goal,\n    counts and the first tasks of each column.\n\n    Perfect for a quick \"what's in progress?\" answer without enumerating\n    all 100+ tasks. Read the goal here before filing new cards.\n\n    Args:\n        project_id: project slug (see kanban_projects); default = KANBAN_PROJECT_ID.\n        per_column: how many tasks to show per column (default 5).\n    ",
+  "inputSchema": {
+   "properties": {
+    "project_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Project Id"
+    },
+    "per_column": {
+     "default": 5,
+     "title": "Per Column",
+     "type": "integer"
+    }
+   },
+   "title": "kanban_boardArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_boardDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_search",
+  "description": "Search tasks by substring in title/description (case-insensitive).\n\n    Args:\n        query: search term; rejected if shorter than 2 characters.\n        project_id: default = KANBAN_PROJECT_ID; \"*\" = all projects.\n    ",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "title": "Query",
+     "type": "string"
+    },
+    "project_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Project Id"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "title": "kanban_searchArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_searchDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_my_active",
+  "description": "Active tasks for the given assignee — in analyst/in_progress/testing.\n\n    Perfect as the first query of a session: \"what am I working on right now?\"\n\n    Args:\n        assignee: defaults to this agent (KANBAN_ACTOR, else \"claude\");\n                  or agent:<name>, user, ...\n        project_id: default = KANBAN_PROJECT_ID; \"*\" = all projects.\n    ",
+  "inputSchema": {
+   "properties": {
+    "assignee": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Assignee"
+    },
+    "project_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Project Id"
+    }
+   },
+   "title": "kanban_my_activeArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_my_activeDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_get",
+  "description": "Full task card: description, acceptance, links, blockers, attached\n    images (``attachments[].path`` is the image file on this machine: open it\n    to see the screenshot) and the newest ``history_limit`` history rows\n    (``history_total`` tells how many exist; use kanban_history for older ones).",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "history_limit": {
+     "default": 30,
+     "title": "History Limit",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "task_id"
+   ],
+   "title": "kanban_getArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_getDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_history",
+  "description": "One page of a task's history, oldest→newest within the page.\n\n    Args:\n        limit: rows per page (max 1000).\n        before_id: pass ``next_before_id`` from the previous page to go further back.\n    ",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "limit": {
+     "default": 50,
+     "title": "Limit",
+     "type": "integer"
+    },
+    "before_id": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Before Id"
+    }
+   },
+   "required": [
+    "task_id"
+   ],
+   "title": "kanban_historyArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_historyDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_pull",
+  "description": "Atomically \"claim a task\" from Approved → Analyst.\n\n    Conditions: the task must be in status ``approved`` AND its assignee\n    must be either None or equal to ``assignee`` (default: this agent,\n    KANBAN_ACTOR or \"claude\"). If another agent has already taken it, you\n    get an error — try a different task. project_id is taken from the task\n    itself, so you do not need to provide it.\n    ",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "assignee": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Assignee"
+    }
+   },
+   "required": [
+    "task_id"
+   ],
+   "title": "kanban_pullArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_pullDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_move",
+  "description": "Move a task to a new status.\n\n    Args:\n        task_id: T-XXX\n        to_status: backlog / approved / analyst / in_progress / testing / uat /\n                   done / blocked / cancelled (see kanban_columns).\n        comment: optional comment, recorded in history.\n        expected_from: only move if the task is still in this status — protects\n                       against acting on a card a human or another agent has\n                       just moved.\n        actor: defaults to KANBAN_ACTOR or \"claude\".\n    ",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "to_status": {
+     "title": "To Status",
+     "type": "string"
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Comment"
+    },
+    "expected_from": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Expected From"
+    },
+    "actor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Actor"
+    }
+   },
+   "required": [
+    "task_id",
+    "to_status"
+   ],
+   "title": "kanban_moveArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_moveDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_assign",
+  "description": "Set the task's assignee (e.g. \"claude\", \"agent:reviewer\", \"user\");\n    null or \"\" clears it. Use this to hand a card to another agent or lane.",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "assignee": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Assignee"
+    },
+    "actor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Actor"
+    }
+   },
+   "required": [
+    "task_id",
+    "assignee"
+   ],
+   "title": "kanban_assignArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_assignDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_comment",
+  "description": "Add a comment to the task's history.\n\n    Useful for recording the plan once the task lands in Analyst, or for\n    capturing a test result.\n    ",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "actor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Actor"
+    }
+   },
+   "required": [
+    "task_id",
+    "text"
+   ],
+   "title": "kanban_commentArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_commentDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_create",
+  "description": "Create a new card. Defaults to Backlog; for immediate work pass status='in_progress'.\n\n    Read the project's goal first (kanban_board): file cards that move the\n    project toward it, and say how in the description.\n\n    Args:\n        title: a short single-line title.\n        description: markdown with the details.\n        acceptance: acceptance criteria (what counts as \"done\").\n        status: backlog (default) / approved / in_progress / ... (see kanban_columns).\n        priority: critical / high / normal / low.\n        size: S (<30 min) / M (<2 h) / L (>2 h) / XL.\n        project_id: project slug; None = default (KANBAN_PROJECT_ID env,\n                    else KANBAN_DEFAULT_PROJECT_ID). An unknown slug is an error.\n    ",
+  "inputSchema": {
+   "properties": {
+    "title": {
+     "title": "Title",
+     "type": "string"
+    },
+    "description": {
+     "default": "",
+     "title": "Description",
+     "type": "string"
+    },
+    "acceptance": {
+     "default": "",
+     "title": "Acceptance",
+     "type": "string"
+    },
+    "status": {
+     "default": "backlog",
+     "title": "Status",
+     "type": "string"
+    },
+    "priority": {
+     "default": "normal",
+     "title": "Priority",
+     "type": "string"
+    },
+    "size": {
+     "default": "M",
+     "title": "Size",
+     "type": "string"
+    },
+    "external_blocker": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "External Blocker"
+    },
+    "actor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Actor"
+    },
+    "project_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Project Id"
+    }
+   },
+   "required": [
+    "title"
+   ],
+   "title": "kanban_createArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_createDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_link",
+  "description": "Attach a link to a task.\n\n    Args:\n        link_type: memory | file | pr | url | plan\n        value: file name or URL.\n    ",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "link_type": {
+     "title": "Link Type",
+     "type": "string"
+    },
+    "value": {
+     "title": "Value",
+     "type": "string"
+    }
+   },
+   "required": [
+    "task_id",
+    "link_type",
+    "value"
+   ],
+   "title": "kanban_linkArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_linkDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_blockers",
+  "description": "Replace the list of internal blockers (dependencies): ``task_id``\n    waits for every task in ``blocker_ids``. Unknown ids and cycles are\n    rejected. Pass [] to clear.",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "blocker_ids": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Blocker Ids",
+     "type": "array"
+    },
+    "actor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Actor"
+    }
+   },
+   "required": [
+    "task_id",
+    "blocker_ids"
+   ],
+   "title": "kanban_blockersArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_blockersDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "kanban_update",
+  "description": "Update card fields (status: kanban_move; assignee: kanban_assign).\n\n    Only the fields you pass are changed; external_blocker=\"\" clears it.\n    ",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "title": "Task Id",
+     "type": "string"
+    },
+    "title": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Title"
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Description"
+    },
+    "acceptance": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Acceptance"
+    },
+    "priority": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Priority"
+    },
+    "size": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Size"
+    },
+    "external_blocker": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "External Blocker"
+    },
+    "actor": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Actor"
+    }
+   },
+   "required": [
+    "task_id"
+   ],
+   "title": "kanban_updateArguments",
+   "type": "object",
+   "additionalProperties": false
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "kanban_updateDictOutput",
+   "type": "object"
+  }
+ }
+]
