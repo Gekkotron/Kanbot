@@ -166,7 +166,11 @@ fn a_worktree_left_by_an_earlier_attempt_is_reused() {
     let name = format!("kb-{}-add-the-thing", c.cand.card_id.to_lowercase());
     c.f.fake.on(
         "/fake/bin/se worktree create",
-        CmdOutput::fail(1, "a worktree with that name already exists"),
+        CmdOutput::fail(
+            3,
+            "worktree name 'kb-t-1-x' already exists; open the existing worktree with \
+             `se worktree open PATH` instead of creating another one (conflict)",
+        ),
     );
     c.f.fake
         .on("/fake/bin/se workspace list", listing(&c, &name));
