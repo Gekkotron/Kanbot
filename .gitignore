@@ -1,0 +1,4 @@
+/target
+# Written by `kanbot connect`; holds local paths.
+.mcp.json
+.DS_Store

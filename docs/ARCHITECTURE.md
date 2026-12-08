@@ -1,0 +1,367 @@
+# Kanbot architecture
+
+Kanbot is a kanban board for people who work with coding agents. Cards move through nine
+columns, agents read and write them through MCP or REST, and an autopilot starts one worker
+per approved card in its own git worktree, tracks its pull request and CI, and cleans up
+afterwards. A review runner can check, fix and merge a pull request.
+
+Kanbot is one Rust program. It opens existing agent-kanban databases (schema v13) in place
+and serves the same REST paths and MCP tool names, so agents and clients that already talk
+to an agent-kanban board keep working.
+
+This document describes how the code is organized and why. For the exact behavior of the
+compatibility surface (commands, constants, JSON shapes, message texts), see
+[BEHAVIOR.md](BEHAVIOR.md).
+
+## Goals
+
+1. **One binary, `kanbot`**, with no runtime dependency to install. Subcommands:
+   - `kanbot serve`: board, REST, WebSocket, `/mcp`, autopilot
+   - `kanbot mcp`: stdio MCP server for Claude Code
+   - `kanbot review <card> <mode>`: the review runner, started by the server
+   - `kanbot connect`
+   - `kanbot doctor`, `kanbot vacuum`
+   - `kanbot service install|uninstall|status`
+
+   The browser files are embedded in the binary.
+2. **Compatible with existing data and clients.** The existing `tasks.db` opens in place.
+   Every REST path, status code and `{"detail": ...}` error body that agents use is kept,
+   as are the 16 `kanban_*` MCP tool names and arguments, the `X-Kanban-Actor` header and
+   the `/ws` messages. Workers and reviewers that are already running keep working across
+   a migration.
+3. **The board starts workers itself.** A deterministic dispatcher does it; no LLM main
+   agent is involved (see [Dispatcher](#dispatcher)).
+4. **Small and tested.** No source file over about 400 lines, unit tests for every module
+   with logic, and API and MCP tests on a throwaway database.
+5. **Easy install.** Prebuilt binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64)
+   on GitHub Releases, a one-line install script, and `cargo install kanbot`.
+   `kanbot service install` sets up launchd (macOS) or a systemd user unit (Linux).
+6. **Small footprint**, measured before each release:
+   - board idle RSS under 20 MB and idle CPU near 0
+   - `kanbot mcp` RSS under 8 MB
+   - review runner under 10 MB, not counting the `claude` process it starts
+
+### Constraints
+
+- **The database is shared.** The board and every `kanbot mcp` process open the same SQLite
+  file. WAL, `foreign_keys=ON`, busy timeout 15 s, and every write in `BEGIN IMMEDIATE`.
+- **Timestamps** keep the exact format `2026-12-08T10:11:12+00:00` (1 s resolution,
+  `+00:00`), because SQL compares them as strings. The one exception is the `started` and
+  `ended` fields of imported JSON worker files, which used `Z`; they are normalized on
+  import.
+- **Schema:** the code runs the idempotent v2..v13 chain, so a v13 database is a no-op.
+  New tables come in v14 and are additive only, so an older server can still be started on
+  the same file as a rollback.
+- **License:** MIT. See `LICENSE`.
+- **External tools** (`se`, `gh`, `git`, `claude`) are called as subprocesses, never linked,
+  and always go through one `Cmd` trait so that tests can fake them. Nothing else spawns
+  processes.
+- No Docker anywhere, and CI runs no emulators.
+
+## What is not included
+
+Kanbot's scope is the board, the agent interfaces, the autopilot and the review runner. These
+are out of scope and will not be added:
+
+- A user-defined rules engine (idle timers, WIP limits, custom commands on triggers).
+  The review job queue is built-in code and does not depend on one.
+- Outbound webhooks.
+- An inbox folder watcher. Cards come from the UI, REST, MCP and plan import.
+- A tool per REST route at `/mcp`. `/mcp` serves the same 16 `kanban_*` tools as stdio.
+  There is no `/sse` endpoint.
+- An LLM "main agent" that wakes on a timer. The dispatcher does that work.
+- Git issue import (`/source/git`).
+- One-off repair commands for the maintenance tool. `doctor` and `vacuum` are provided.
+- Windows support. The autopilot depends on super.engineering, which targets macOS and Linux.
+- A rewrite of the browser code in Rust/WASM. It stays plain JavaScript (ES modules, no build
+  step, no Node for users).
+- Postgres, multi-user accounts, authentication, or any new product feature beyond the
+  dispatcher and the cleanups described here.
+
+## Layout
+
+One crate with a library and a binary (`src/main.rs` only parses the CLI). The modules mirror
+the areas, one file per concern:
+
+```
+src/
+  main.rs                 clap: serve | mcp | review | connect | doctor | vacuum | service
+  config.rs               env + defaults + data dir
+  domain/                 pure, no I/O: status.rs (normalize, aliases), priority.rs,
+                          ids.rs, actor.rs, links.rs, ci.rs (ci_state, both inputs),
+                          glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN)
+  store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
+                          tasks.rs, projects.rs, history.rs, attachments.rs,
+                          blockers.rs, settings.rs, agent_status.rs, workers.rs, jobs.rs
+  api/                    axum routers: board.rs, tasks.rs, projects.rs, sources.rs,
+                          attachments.rs, settings.rs, autopilot.rs, review.rs,
+                          stats.rs, system.rs, errors.rs (detail bodies), actor.rs
+  live/                   ws.rs (hub, origin check), tail.rs (history tail -> messages)
+  mcp/                    tools.rs (16 tools), args.rs (strict args + hints), stdio.rs,
+                          http.rs, connect.rs (.mcp.json + CLAUDE.md block)
+  autopilot/              sync.rs, relay.rs, cleanup.rs, dispatch.rs, brief.rs,
+                          caps.rs (caps, pick order, hold rule), runner.rs (loops)
+  review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
+                          flow.rs, ci.rs, fix.rs, merge.rs, claude.rs, deps.rs
+  plan/                   parse.rs, import.rs, scan.rs (candidates)
+  stats.rs
+  ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs
+  maintenance.rs          doctor, vacuum
+  service.rs              launchd plist / systemd unit
+static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js
+templates/                worker-brief.md, claude-md-block.md, plan.md
+```
+
+Main dependencies (versions and minor choices are up to the implementation):
+- tokio, axum (with `ws`)
+- rusqlite (bundled SQLite) with r2d2/r2d2_sqlite
+- serde/serde_json, clap, tracing
+- rmcp (stdio and streamable HTTP)
+- rust-embed, utoipa, chrono/chrono-tz, regex, sha1/sha2, reqwest (only for the stdio MCP's
+  kick), directories
+
+### Conventions
+
+- **Validation:** one `parse_*` function per domain value (status, priority, size, link type,
+  project priority), used by REST and MCP alike. No duplicated error texts.
+- **Errors:** one error enum mapped to an HTTP status plus `{"detail": msg}` in one place.
+- **Time:** one `now_iso()`.
+- **Machine actors:** one `is_machine_actor`, also used by stats.
+- **External commands** go through `ext/` and nothing else spawns processes.
+- **OpenAPI** is generated from the code (`utoipa`) and served at `/openapi.json`.
+
+## Data and configuration
+
+- **Data dir:** `KANBAN_DATA_DIR`, else the OS data dir (`~/Library/Application
+  Support/kanbot` on macOS, `$XDG_DATA_HOME/kanbot` on Linux). It holds `tasks.db` (unless
+  `KANBAN_DB` is set), `attachments/` (unless `KANBAN_ATTACHMENTS_DIR` is set), `logs/` and
+  `runs/`.
+- Every environment variable documented in [BEHAVIOR.md](BEHAVIOR.md) for a supported
+  feature keeps its name and meaning. Variables for features that are not included are
+  ignored.
+- An existing install points `KANBAN_DB` and `KANBAN_DATA_DIR` at its current paths, so
+  nothing moves. `kanbot service install --env KEY=VALUE ...` records them in the service
+  file.
+- **Identity** is never hardcoded. `KANBAN_GH_USER`, `KANBAN_GIT_NAME` and `KANBAN_GIT_EMAIL`
+  have no default. Without them:
+  - The autopilot reports "set KANBAN_GH_USER ..." as a project problem.
+  - Review & merge refuses with that reason.
+  - The worker brief omits the commit-identity line.
+
+  The `Co-Authored-By` line in the brief and the fix prompt comes from `KANBAN_COAUTHOR`
+  (default `Claude <noreply@anthropic.com>`).
+
+## Schema v14
+
+Additive only.
+
+- `workers`:
+  - key: `id` INTEGER PK; `task_id` FK cascade, indexed
+  - `project_id`, `label`, `worktree` (abs path), `branch`, `target` (se stable id), `pr`
+  - `state`: running|done|blocked|cancelled
+  - times: `started`, `ended`
+  - `released_by`, `worktree_cleanup`, `cleanup_checked`
+  - `gone_since`: first sync pass that found no worker, NULL otherwise
+
+  One row **per start**: a card started again gets a new row, and its current worker is its
+  newest row. Stats count every row, so restarted cards are counted correctly.
+- `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`. This is the per-card sync
+  memo.
+- `settings` gains `automation_paused` (0/1).
+- **One-time import** at the first `serve`: if `workers` is empty and
+  `<data dir>/*-main-agent-state.json` files exist (the JSON worker files of an existing
+  agent-kanban install), every entry with a `worktree` is inserted. The card id is the key
+  and the project comes from the card. Then `sync-state.json` is imported into
+  `worker_sync`. The JSON files are left untouched, which keeps rollback possible. The
+  import is logged and idempotent.
+- Stats read `workers`; everything else in stats is unchanged.
+
+## Dispatcher
+
+The dispatcher starts workers for Approved cards.
+
+**When it runs:**
+- when a card's status changes to `approved` (seen by the history tail)
+- after every sync pass (60 s)
+- when settings or project caps change
+- when a worker is released
+- on `POST /api/autopilot/run`
+
+It never runs while the autopilot is off or paused. Runs never overlap: if a run is due while
+one is active, it runs once more after it.
+
+**One run:**
+1. **Projects.** Take projects that are not archived and not in `KANBAN_AUTOPILOT_EXCLUDE`.
+   Each gets its repo path, super.engineering project id (from `se workspace list --json`,
+   primary items) and target branch (`git symbolic-ref`, fallback `main`). It may also get a
+   `problem`:
+   - no path
+   - repo not in super.engineering
+   - missing gh user
+
+   A project with a problem shows a warning (`⚠ autopilot: <problem>`) on its project row in
+   the UI, from the `problem` field in `GET /api/projects`. It gets no card comment, and its
+   cards are skipped.
+2. **Reconcile.** Release every running worker whose card went back to `approved` or
+   `backlog` as `cancelled`.
+3. **Queue.** Take Approved cards in pick order: project priority, then card priority, then
+   oldest `moved_at`. For each card, claim it if the caps and the hold rule allow
+   (BEHAVIOR.md, A.1.6). Otherwise skip the rest of that project, or stop at the total cap.
+4. **Start one card:**
+   - **Claim.** Insert a `workers` row in `running` (in the same transaction as the cap
+     check). Then move the card `approved → analyst` (`expected_from: approved`, actor
+     `autopilot`, comment `autopilot: claimed, starting a worktree`). If the move is
+     refused, delete the row and skip the card.
+   - **Brief.** Render `templates/worker-brief.md` from the card, the project and the target
+     branch. Write it to `<data dir>/briefs/<card>.md`.
+   - **Create.** `se worktree create --project <se_project> --from-file <brief> --label
+     "<card> <short title>" --provider claude --background --json`. Short title: first 40
+     chars of the title, cut at a word.
+   - **On success:** store the worktree path and target from the JSON answer. Store the
+     branch from `git -C <worktree> rev-parse --abbrev-ref HEAD`, which the sync needs for
+     `gh pr list --head`. Comment `autopilot: worker started in worktree <basename> (label
+     "<label>")`.
+   - **On failure:** move the card `analyst → approved` with `autopilot: could not start a
+     worker: <error>`, delete the row, and record the error in
+     `/api/autopilot/status.last_error`.
+5. **Dead workers.** The sync sets `gone_since` when it finds no worker and clears it when it
+   finds one. A running worker gone for **15 minutes** whose card is still in `analyst` or
+   `in_progress` is handled as follows:
+   - its card moves to `blocked` (`autopilot: the worker is gone (no agent in <worktree> for
+     15 min)`)
+   - its row is released `blocked`
+
+   15 minutes covers a super.engineering restart, after which the sync re-finds workers.
+
+Worker questions go to the card (relay in BEHAVIOR.md, A.1.4). Nothing answers them except
+the person who owns the board.
+
+**Writes and status:**
+- Dispatcher writes use the actor `autopilot`; sync writes use `agent:kanban-sync`.
+  `autopilot` joins the machine actors.
+- `GET /api/autopilot/status` returns
+  `{enabled, paused, sync:{last_at,last_result,last_error,running}, dispatch:{...same}}`.
+- The Settings dialog shows the two lines and a **Run now** button.
+
+## Sync, cleanup, review
+
+Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these properties:
+- **State lives in the v14 tables**, and every read-modify-write is one SQLite transaction.
+- **One shared helper each** for `pr_url` and `ci_state`.
+  - `pr_url` order: worker row `pr`, card `pr` link, agent status `pr_url`, then
+    `gh pr list --head <branch>`.
+  - `ci_state` stays two functions over two inputs (`statusCheckRollup` and `gh pr checks`
+    buckets) in one module, with tests for both.
+- **The review job** is `kanbot review <card> <button|auto>`, started by the server in its own
+  session, with these queue semantics: one per card, FIFO, cap `max_reviewers`, `max_runs=3`,
+  exit 75 not counted, re-attach by pid and start time after a restart. It uses the
+  `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
+  before a migration survives it.
+- **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
+- **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
+  GitHub CI sweep stays as a fallback.
+
+## Live updates
+
+- `/ws` sends `hello`, then data-free messages; the browser refetches over REST.
+- **History tail:** `serve` checks `PRAGMA data_version` every second, a cheap check that does
+  nothing when no other process wrote. It reads new history rows only when that value
+  changes.
+- `kanbot mcp` also sends a best-effort `POST /api/_kick` to `KANBAN_URL` after each write, so
+  agent changes show up at once. The tail is the fallback.
+
+## MCP
+
+- **The 16 tools** keep their names, arguments, defaults, `{ok,data|error}` envelope,
+  strict-argument errors with hints, and the human-only rule (BEHAVIOR.md, B.3). Tool
+  descriptions are carried over verbatim.
+- **`/mcp`** serves the same tools over streamable HTTP. Actor: `X-Kanban-Actor`, else
+  `agent:mcp-http`.
+- **`kanbot connect <dir> --project <id>`** (and `POST /api/projects/{id}/connect`) writes the
+  entry with `command: <abs path of kanbot>`, `args: ["mcp"]` and the same env keys. It
+  recognizes and rewrites entries from agent-kanban whose args mention `kanban_mcp`, so
+  moving a project over is one `connect`. The CLAUDE.md block is rendered from
+  `templates/claude-md-block.md`; its board URL comes from `KANBAN_URL`.
+- **`kanbot connect --all`** reconnects every project with a path, and `--user-config` also
+  rewrites the `agent-kanban` entry in `~/.claude.json`. It shows a dry run first, then needs
+  `--apply`.
+
+## Browser
+
+Plain JavaScript, embedded in the binary, no build step.
+- **ES modules** under `static/js/` (about 12; the split is in BEHAVIOR.md, B.5.2). Shared
+  `state` and a tiny event bus live in `core.js` to avoid import cycles.
+- **CSS** is split into area files under `static/css/`, loaded by `index.html` with `<link>`
+  tags in a fixed order so the cascade is stable.
+- **Autopilot UI:** a project-row warning for autopilot problems, and **Run now**.
+- **Pure helpers** (route parsing, filters, age labels, error formatting) have unit tests with
+  `node --test` in CI only. Users never need Node.
+
+## Testing
+
+- **Unit tests** in every module with logic. They must cover:
+  - status normalization and aliases
+  - column placement
+  - id allocation
+  - human-only rule and strict-argument hints
+  - plan parser
+  - sensitive-file glob (including `*` crossing `/`)
+  - `ci_state` (both inputs)
+  - `extract_question` and relay answer selection
+  - caps, pick order and hold rule
+  - cleanup `decide`
+  - dispatcher steps with a fake `Cmd`
+  - review flow with fake `gh`/`git`/`claude` (each Block path, fix rounds, usage limit, head
+    moved, auto-merge gate)
+  - stats intervals and exactness
+- **Store tests** on a temp database, including the migration from a v13 fixture to v14 and
+  the JSON worker import.
+- **API tests** with axum `oneshot` on a temp database, one per route: status code and body
+  shape.
+- **MCP tests** for every tool, through the rmcp in-process client.
+- **Contract fixtures.** Response bodies recorded from an agent-kanban instance on a fixture
+  database, for every read route and MCP tool. They are committed, and tests compare
+  Kanbot's responses field by field (keys and types; values where deterministic).
+- **CI** (GitHub Actions, ubuntu and macos):
+  - `cargo fmt --check`
+  - `cargo clippy --all-targets -- -D warnings`
+  - `cargo test`
+  - `node --test static/js`
+  - release builds on tags
+
+## Delivery
+
+Work lands as phased pull requests:
+
+1. **Scaffold:** Cargo project, CI, LICENSE, README, CONTRIBUTING, `docs/ARCHITECTURE.md` and
+   `docs/BEHAVIOR.md`.
+2. **Domain + store + migrations (v14) + worker import**, plus `doctor`/`vacuum`.
+3. **REST API + `/ws` + history tail + embedded static files**, with the browser carried over
+   unchanged. Usable on a copy of the database.
+4. **Browser split** into modules and CSS files, the autopilot UI changes, and JS tests.
+5. **MCP** stdio + `/mcp` + `connect`.
+6. **Autopilot:** sync, relay, cleanup, dispatcher.
+7. **Review & merge:** job queue, flow, GitHub CI sweep.
+8. **Plan import, stats, system routes**, if not already landed with phase 3.
+9. **Packaging and migration tooling:** release workflow (cargo-dist or plain matrix builds),
+   install script, `service install`, contract-fixture comparison, migration guide.
+
+## Migrating an existing agent-kanban install
+
+1. Install `kanbot` and run it against a copy of your `tasks.db` first if you want to check
+   it. Compare read routes against the contract fixtures.
+2. Turn **Run the autopilot** off in the old server so nothing writes the JSON worker files
+   after the import. Back up `tasks.db` (the SQLite backup API, or copy the file while the
+   old server is stopped).
+3. Stop the old server, then `kanbot service install --env KEY=VALUE ...` (at least
+   `KANBAN_DB`, `KANBAN_DATA_DIR`, `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL`)
+   and start it. The first start imports the JSON worker files.
+4. Run `kanbot connect --all --user-config --apply`. Open Claude sessions pick up the new MCP
+   command on their next start; old MCP processes keep working against the same database
+   until then.
+5. **Rollback:** stop `kanbot` and restart the old server. Schema v14 is additive, so the old
+   server runs on the same file. Known limits:
+   - workers started by `kanbot` in the meantime are missing from the old JSON worker files,
+     so release them by hand
+   - a pause set in `kanbot` is not seen by the old server
