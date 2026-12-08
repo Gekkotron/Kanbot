@@ -1,0 +1,19 @@
+[package]
+name = "kanbot"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+authors = ["Gekkotron <60887050+Gekkotron@users.noreply.github.com>"]
+description = "One-binary kanban board for AI coding agents: REST, MCP, autopilot and review & merge."
+repository = "https://github.com/Gekkotron/Kanbot"
+readme = "README.md"
+keywords = ["kanban", "mcp", "agents", "claude", "board"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
