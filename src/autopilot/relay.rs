@@ -17,6 +17,8 @@ pub struct Answer<'a> {
     pub worktree: &'a str,
     /// The target stored on the worker row, used to find the agent again.
     pub stored_target: Option<&'a str>,
+    /// The worker's label, to tell it from other tabs in the worktree.
+    pub label: Option<&'a str>,
     /// The agent id to send to.
     pub target_id: &'a str,
     /// The question the worker asked when the plan was made.
@@ -30,7 +32,7 @@ pub struct Answer<'a> {
 /// Send the answer if the worker still waits on the same question, then say so on the
 /// card. Returns whether it was sent.
 pub fn deliver(ctx: &Ctx, se: &Se, a: &Answer) -> Result<bool, String> {
-    let again = se.agent(a.worktree, a.stored_target)?;
+    let again = se.agent(a.worktree, a.stored_target, a.label)?;
     let again_text = match &again {
         Some(agent) => se.last_text(
             a.worktree,

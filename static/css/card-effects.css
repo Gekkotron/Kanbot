@@ -24,6 +24,7 @@
 .chip--agent-working { background: rgba(46, 160, 67, 0.16); color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
 .chip--agent-idle, .chip--agent-unknown { background: rgba(128, 128, 128, 0.16); color: #888; border-color: rgba(128, 128, 128, 0.4); }
 .chip--agent-question { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+.chip--agent-gone { background: rgba(220, 38, 38, 0.12); color: #dc2626; border-color: rgba(220, 38, 38, 0.5); }
 .chip--agent-approval { background: #dc2626; color: #fff; border-color: #991b1b; font-weight: 700; }
 .chip--pr { border: 1px solid rgba(128, 128, 128, 0.4); background: rgba(128, 128, 128, 0.12); }
 .chip--pr.is-link { cursor: pointer; }

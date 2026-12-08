@@ -122,11 +122,16 @@ if [ "$pull" -eq 1 ]; then
 fi
 rev=$(git rev-parse --short HEAD)
 
+# Build in a target directory of its own: a shared CARGO_TARGET_DIR is also used by the
+# worktrees of agents working on kanbot, and cargo would take their build for this one.
+shared=$(cargo metadata --no-deps --format-version 1 |
+  sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+[ -n "$shared" ] || die "cargo metadata gave no target directory"
+CARGO_TARGET_DIR="$shared/kanbot-update"
+export CARGO_TARGET_DIR
 say "building $rev"
 cargo build --release --locked --quiet
-target=$(cargo metadata --no-deps --format-version 1 |
-  sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-built="$target/release/kanbot"
+built="$CARGO_TARGET_DIR/release/kanbot"
 [ -x "$built" ] || die "no binary at $built after the build"
 
 mkdir -p "$dest"

@@ -7,6 +7,7 @@ fn agent(state: &str) -> SeAgent {
         state: state.into(),
         stable_target_id: Some("t:1".into()),
         provider_key: Some("claude".into()),
+        label: None,
     }
 }
 
@@ -195,4 +196,25 @@ fn notifications_fire_on_entering_question_or_approval_only() {
     assert_eq!(a.notify.as_deref(), Some("T-001: worker needs approval"));
     assert!(plan_card(&snap("approval"), &a.memo, NOW).notify.is_none());
     assert!(plan_card(&snap("idle"), &a.memo, NOW).notify.is_none());
+}
+
+#[test]
+fn an_idle_worker_stopped_on_an_api_error_says_so_in_the_detail() {
+    let mut s = snap("idle");
+    s.last_text = Some("\nAPI Error: Output blocked by content filtering policy\n".into());
+    let acts = plan_card(&s, &memo(), NOW);
+    let put = acts.put.unwrap();
+    assert_eq!(put.state, "idle");
+    assert_eq!(
+        put.detail.as_deref(),
+        Some("API Error: Output blocked by content filtering policy")
+    );
+    let mut done = snap("idle");
+    done.last_text = Some("PR opened, card moved to testing.".into());
+    assert_eq!(plan_card(&done, &memo(), NOW).put.unwrap().detail, None);
+    assert_eq!(
+        api_error("see the API Error below"),
+        None,
+        "only a leading error line"
+    );
 }
