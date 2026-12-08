@@ -14,10 +14,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Both macOS targets build on the current Apple Silicon image: the Intel one is
+          # cross-compiled (the macOS SDK ships both architectures). The macos-13 Intel
+          # image is retired, so a job pinned to it waits for a runner forever.
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
           - target: x86_64-apple-darwin
-            os: macos-13
+            os: macos-latest
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
