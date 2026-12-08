@@ -3,11 +3,13 @@
 
 pub mod actor;
 pub mod agent;
+pub mod ci;
 pub mod ids;
 pub mod links;
 pub mod policy;
 pub mod priority;
 pub mod pyrepr;
+pub mod question;
 pub mod settings;
 pub mod status;
 pub mod time;

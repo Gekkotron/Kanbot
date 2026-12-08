@@ -65,7 +65,7 @@ impl NewWorker {
     }
 }
 
-const COLUMNS: &str = "id, task_id, project_id, label, worktree, branch, target, pr, state, \
+pub(super) const COLUMNS: &str = "id, task_id, project_id, label, worktree, branch, target, pr, state, \
                        started, ended, released_by, worktree_cleanup, cleanup_checked, gone_since";
 
 /// Insert a row; returns its id.
@@ -127,7 +127,11 @@ pub fn count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM workers", [], |r| r.get(0))?)
 }
 
-fn query<P: rusqlite::Params>(conn: &Connection, sql: &str, p: P) -> Result<Vec<Worker>> {
+pub(super) fn query<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    p: P,
+) -> Result<Vec<Worker>> {
     let mut st = conn.prepare(sql)?;
     let rows = st.query_map(p, from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

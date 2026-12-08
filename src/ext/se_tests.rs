@@ -1,0 +1,189 @@
+use super::*;
+use crate::ext::FakeCmd;
+use serde_json::json;
+
+fn agent(state: &str, id: &str, provider: &str) -> SeAgent {
+    SeAgent {
+        state: state.into(),
+        stable_target_id: Some(id.into()),
+        provider_key: Some(provider.into()),
+    }
+}
+
+#[test]
+fn pick_by_target_then_sole_claude_never_a_guess() {
+    let both = [
+        agent("idle", "t:a", "claude"),
+        agent("idle", "t:b", "claude"),
+    ];
+    assert_eq!(
+        pick_agent(&both, Some("t:b"))
+            .unwrap()
+            .stable_target_id
+            .as_deref(),
+        Some("t:b")
+    );
+    assert_eq!(
+        pick_agent(&both, None).unwrap().stable_target_id.as_deref(),
+        Some("t:a")
+    );
+    assert_eq!(
+        pick_agent(&both, Some("t:old")),
+        None,
+        "two candidates: no guess"
+    );
+    let one = [
+        agent("idle", "t:new", "claude"),
+        agent("idle", "t:x", "shell"),
+    ];
+    assert_eq!(
+        pick_agent(&one, Some("t:old"))
+            .unwrap()
+            .stable_target_id
+            .as_deref(),
+        Some("t:new"),
+        "restart: the sole claude agent is re-found"
+    );
+    assert_eq!(pick_agent(&[agent("idle", "t:x", "shell")], None), None);
+}
+
+#[test]
+fn workspace_walk_finds_items_and_primary_projects() {
+    let data = json!({"projects": [{"items": [
+        {"id": "w1", "project_id": "p1", "path": "/repo", "is_primary": true},
+        {"id": "w2", "project_id": "p1", "path": "/repo-wt", "worktree": "wt"},
+        {"id": "w3", "path": "/nope"}
+    ]}]});
+    assert_eq!(workspace_items(&data).len(), 2);
+    let primaries = primary_projects(&data, |p| format!("real{p}"));
+    assert_eq!(primaries.len(), 1);
+    assert_eq!(primaries["real/repo"], "p1");
+}
+
+#[test]
+fn created_answer_is_searched_for_path_and_target() {
+    let data = json!({"response": {"worktree": {"path": "/wt/abc"},
+        "agent": {"stable_target_id": "terminal:1"}}});
+    assert_eq!(
+        parse_created(&data),
+        (Some("/wt/abc".into()), Some("terminal:1".into()))
+    );
+    assert_eq!(parse_created(&json!({"ok": true})), (None, None));
+    let relative = json!({"path": "rel"});
+    assert_eq!(parse_created(&relative).0, None);
+}
+
+#[test]
+fn agent_call_builds_the_a4_command_line() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "/bin/se agents list",
+        CmdOutput::ok(r#"{"response":{"agents":[{"state":"idle","provider_key":"claude","stable_target_id":"t:1"}]}}"#),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    let a = se.agent("/wt", Some("t:1")).unwrap().unwrap();
+    assert_eq!(a.state, "idle");
+    assert_eq!(
+        fake.calls(),
+        ["/bin/se agents list --worktree /wt --output json"]
+    );
+    let spec = &fake.specs()[0];
+    assert!(
+        spec.env
+            .iter()
+            .any(|(k, v)| k == "PATH" && v.to_string_lossy().starts_with("/bin:"))
+    );
+}
+
+#[test]
+fn not_found_means_no_agent_other_failures_are_errors() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "/bin/se agents list",
+        CmdOutput {
+            code: Some(1),
+            stdout: r#"{"error":{"code":"not_found","message":"no workspace"}}"#.into(),
+            ..Default::default()
+        },
+    );
+    fake.once("/bin/se agents list", CmdOutput::fail(2, "boom"));
+    fake.once("/bin/se agents list", CmdOutput::ok("[1]"));
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    assert_eq!(se.agent("/wt", None), Ok(None));
+    assert_eq!(
+        se.agent("/wt", None).unwrap_err(),
+        "se agents list failed (2): boom"
+    );
+    assert_eq!(
+        se.agent("/wt", None).unwrap_err(),
+        "se returned non-JSON output"
+    );
+}
+
+#[test]
+fn read_send_and_probe_command_lines() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "/bin/se agent read",
+        CmdOutput::ok(r#"{"response":{"targets":[{"messages":[{"text":"a"},{"text":"last"}]}]}}"#),
+    );
+    fake.on("/bin/se agent send", CmdOutput::ok("{}"));
+    fake.on("/bin/se agents list", CmdOutput::fail(1, "x"));
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    assert_eq!(se.last_text("/wt", "t:1").unwrap().as_deref(), Some("last"));
+    assert!(se.send("/wt", "t:1", "hello there").unwrap());
+    assert!(
+        se.probe(Path::new("/root"))
+            .unwrap_err()
+            .starts_with("se gave no JSON (exit 1)")
+    );
+    assert_eq!(
+        fake.calls(),
+        [
+            "/bin/se agent read --worktree /wt --to id:t:1 --last 1 --output json",
+            "/bin/se agent send --worktree /wt --to id:t:1 --prompt hello there --output json",
+            "/bin/se agents list --worktree /root --output json",
+        ]
+    );
+}
+
+#[test]
+fn worktree_commands_use_json_flag_and_report_failures() {
+    let fake = FakeCmd::new();
+    fake.on("/bin/se worktree delete w1", CmdOutput::ok("{}"));
+    fake.on(
+        "/bin/se worktree close w1",
+        CmdOutput {
+            code: Some(3),
+            stdout: r#"{"error":{"code":"dirty","message":"has changes"}}"#.into(),
+            ..Default::default()
+        },
+    );
+    fake.on(
+        "/bin/se worktree create",
+        CmdOutput::ok(r#"{"path":"/wt"}"#),
+    );
+    fake.missing("/bin/se workspace");
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    se.worktree_delete("w1").unwrap();
+    assert_eq!(
+        se.worktree_close("w1").unwrap_err(),
+        "se worktree close failed (3): has changes"
+    );
+    se.worktree_create("p1", Path::new("/b/T-1.md"), "T-1 Title")
+        .unwrap();
+    assert!(
+        se.workspace_list(WORKTREE_TIMEOUT)
+            .unwrap_err()
+            .starts_with("se not runnable")
+    );
+    assert_eq!(
+        fake.calls(),
+        [
+            "/bin/se worktree delete w1 --json",
+            "/bin/se worktree close w1 --json",
+            "/bin/se worktree create --project p1 --from-file /b/T-1.md --label T-1 Title --provider claude --background --json",
+            "/bin/se workspace list --json",
+        ]
+    );
+}

@@ -28,6 +28,7 @@ pub mod snapshot;
 pub mod sources;
 pub mod task_ops;
 pub mod tasks;
+pub mod worker_ops;
 pub mod worker_sync;
 pub mod workers;
 
