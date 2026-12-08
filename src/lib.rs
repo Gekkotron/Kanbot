@@ -1,0 +1,9 @@
+//! Kanbot: a kanban board for people who work with coding agents. See
+//! docs/ARCHITECTURE.md for the layout and docs/BEHAVIOR.md for the compatibility
+//! contract.
+
+pub mod config;
+pub mod domain;
+pub mod ext;
+pub mod maintenance;
+pub mod store;
