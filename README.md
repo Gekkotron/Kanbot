@@ -26,15 +26,41 @@ existing databases and clients is in [docs/BEHAVIOR.md](docs/BEHAVIOR.md).
 Kanbot opens existing agent-kanban databases in place and serves the same REST paths
 and MCP tool names, so an existing install can move over without losing cards.
 
+## Install
+
+One line (macOS and Linux, arm64 and x86_64):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Gekkotron/Kanbot/main/install.sh | sh
+```
+
+It downloads the latest release from GitHub, checks its SHA-256 and installs `kanbot`
+to `~/.local/bin`. Set `KANBOT_VERSION=v0.1.0` to pick a release and
+`KANBOT_INSTALL_DIR` to pick the directory.
+
+Or with Rust:
+
+```bash
+cargo install kanbot
+```
+
+Then run the board, or keep it running in the background (launchd on macOS, a systemd
+user unit on Linux):
+
+```bash
+kanbot serve                  # http://127.0.0.1:7777
+kanbot service install        # start at login; add --env KEY=VALUE as needed
+kanbot service status
+```
+
+Coming from agent-kanban? See [docs/SWITCH.md](docs/SWITCH.md).
+
 ## Building from source
 
 ```bash
 cargo build --release
 ./target/release/kanbot --help
 ```
-
-Prebuilt binaries for macOS and Linux and a one-line installer come with the first
-release.
 
 ## License
 
