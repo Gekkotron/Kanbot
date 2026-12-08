@@ -316,6 +316,8 @@ async fn autopilot_status_is_a_stub_and_run_is_refused() {
         keys(&s["sync"]),
         ["last_at", "last_result", "last_error", "running"]
     );
-    let (code, _) = h.req("POST", "/api/autopilot/tick", None).await;
+    let (code, _) = h.req("POST", "/api/autopilot/run", None).await;
     assert_eq!(code, StatusCode::NOT_IMPLEMENTED);
+    let (code, _) = h.req("POST", "/api/autopilot/tick", None).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
 }

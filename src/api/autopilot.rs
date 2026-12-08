@@ -14,8 +14,6 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/autopilot/status", get(status))
         .route("/api/autopilot/run", post(run))
-        // The browser carried over from agent-kanban still posts here.
-        .route("/api/autopilot/tick", post(run))
 }
 
 fn idle() -> Value {

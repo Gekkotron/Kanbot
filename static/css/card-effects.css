@@ -1,0 +1,233 @@
+/* ---------------------------------------------------------- v0.2 additions */
+
+.chip--age {
+  background: transparent;
+  border: 1px solid var(--line, rgba(127, 127, 127, 0.35));
+  color: var(--muted, #888);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip--running {
+  background: rgba(46, 160, 67, 0.16);
+  color: #2ea043;
+  border: 1px solid rgba(46, 160, 67, 0.45);
+  animation: kb-pulse 2s ease-in-out infinite;
+}
+
+.chip--queued {
+  background: rgba(210, 153, 34, 0.14);
+  color: #d29922;
+  border: 1px solid rgba(210, 153, 34, 0.45);
+}
+
+.chip--agent { border: 1px solid transparent; }
+.chip--agent-working { background: rgba(46, 160, 67, 0.16); color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
+.chip--agent-idle, .chip--agent-unknown { background: rgba(128, 128, 128, 0.16); color: #888; border-color: rgba(128, 128, 128, 0.4); }
+.chip--agent-question { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+.chip--agent-approval { background: #dc2626; color: #fff; border-color: #991b1b; font-weight: 700; }
+.chip--pr { border: 1px solid rgba(128, 128, 128, 0.4); background: rgba(128, 128, 128, 0.12); }
+.chip--pr.is-link { cursor: pointer; }
+.chip--pr-success { color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
+.chip--pr-failure { color: #dc2626; border-color: rgba(220, 38, 38, 0.5); }
+.chip--pr-pending { color: #d97706; border-color: rgba(217, 119, 6, 0.5); }
+.is-stale { opacity: .6; border-style: dashed; }
+.card__question {
+  margin-top: 4px;
+  font-size: 11px;
+  font-style: italic;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.worker__detail { white-space: pre-wrap; margin: 6px 0; padding: 8px; border-radius: 6px; background: rgba(128, 128, 128, 0.12); font-size: 12px; }
+.worker__hint { font-style: italic; opacity: .8; margin-top: 4px; }
+
+@keyframes kb-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+/* Working cards: a light travelling around the border (T-316).
+   Stale "working" reports: a still amber ring. The ring is a 2px masked
+   band on ::before, transparent except for the light, so theme backgrounds
+   and the priority stripe show through. */
+@property --trace-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.card {
+  --trace-duration: 2600ms; /* must match TRACE_MS in app.js */
+  --trace-color: #2F6FE0;
+  --trace-tail: #A9C6FA;
+  --trace-base: transparent; /* the steady ring under the light (dark mode only) */
+  --stale-color: #d97706;
+}
+
+.card.is-working::before,
+.card.is-work-stale::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 2px;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.card.is-prio-high::before { left: -3px; }
+
+.card.is-working::before {
+  background:
+    conic-gradient(from var(--trace-angle), transparent 0 55%, var(--trace-tail) 72%, var(--trace-color) 88%, transparent 100%),
+    var(--trace-base);
+  animation: card-trace var(--trace-duration) linear infinite;
+  animation-delay: var(--trace-delay, 0ms);
+}
+
+.card.is-work-stale::before {
+  background: var(--stale-color);
+  opacity: 0.7;
+}
+
+/* A still ring would tint the HIGH/CRIT stripe for good: leave its side bare. */
+.card.is-prio-high.is-work-stale::before { padding-left: 0; }
+
+@keyframes card-trace {
+  to { --trace-angle: 360deg; }
+}
+
+/* Dark mode: a white card on the navy column hides a thin travelling light
+   most of the lap (T-333). So a running card gets a steady blue ring all
+   round, and a wider, brighter light travels on top of it with a near-white
+   head. The band sits just outside the card's border, so all of it lies on
+   the dark column instead of half on the white card. Crisp, no blur: a
+   blurred glow read as a smudge. */
+:root:not([data-theme="light"]) .card {
+  --trace-color: #EAF6FF;
+  --trace-tail: #5AAEFF;
+  --trace-base: #2F6FE0;
+}
+
+:root:not([data-theme="light"]) .card.is-working::before {
+  inset: -4px;
+  padding: 3px;
+  border-radius: calc(var(--radius-sm) + 3px);
+}
+
+:root:not([data-theme="light"]) .card.is-prio-high.is-working::before { left: -6px; }
+
+/* Cyberpunk and Horizon clip cards to their shape, which cuts off anything
+   outside: draw the whole band inside the card there. */
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .card.is-working::before,
+:root:not([data-theme="light"])[data-profile="horizon"] .card.is-working::before {
+  inset: 0;
+}
+
+.card.is-archived {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.stats__archived {
+  margin-left: 4px;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--muted, #888);
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.stats__archived:hover { color: inherit; }
+
+.automation-toggle.is-paused {
+  color: #d29922;
+  border-color: #d29922;
+}
+
+.paused-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: rgba(210, 153, 34, 0.14);
+  border-bottom: 1px solid rgba(210, 153, 34, 0.45);
+  color: #d29922;
+  font-size: 13px;
+}
+
+.paused-banner[hidden] { display: none; }
+
+.modal__foot-left { margin-right: auto; }
+
+#m-id { cursor: pointer; }
+
+.connect-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted, #888);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.connect-row input { margin-top: 2px; }
+
+/* Auto-merge setting switch (header) */
+.automerge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  margin-left: 4px;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-top: 0; border-right: 0; border-bottom: 0;
+}
+.automerge:hover { color: var(--fg); }
+.automerge__track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--line-strong);
+  transition: background 0.12s;
+}
+.automerge__knob {
+  position: absolute;
+  top: 2px; left: 2px;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: var(--bg-app);
+  transition: transform 0.12s;
+}
+.automerge.is-on { color: var(--fg-strong); }
+.automerge.is-on .automerge__track { background: var(--red); }
+.automerge.is-on .automerge__knob { transform: translateX(12px); }
+.automerge.is-on .automerge__label::before { content: "⚡ "; }
+
+.proj__auto { font-size: 11px; line-height: 1; flex-shrink: 0; }
+.sidebar.is-collapsed .proj__auto { display: none; }
+.proj__prio { font-size: 10px; line-height: 1; flex-shrink: 0; color: var(--prio-high-panel); }
+.proj__prio--low { color: var(--prio-low-panel); }
+:root[data-theme="light"]:not([data-profile="cyberpunk"]):not([data-profile="horizon"]) .proj__prio { color: var(--prio-high); }
+:root[data-theme="light"]:not([data-profile="cyberpunk"]):not([data-profile="horizon"]) .proj__prio--low { color: var(--prio-low); }
+.sidebar.is-collapsed .proj__prio { display: none; }
+.review-row { display: flex; align-items: center; gap: 10px; }
+.review-row .btn:disabled { opacity: .5; cursor: not-allowed; }

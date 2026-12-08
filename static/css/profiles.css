@@ -1,0 +1,214 @@
+/* ============ Profile: CYBERPUNK ============
+ * Dark neon, magenta/cyan accent, clip-path cuts on cards.
+ * Heading font — Space Grotesk; background with grid + scanlines. */
+
+[data-profile="cyberpunk"] {
+  --bg-app:        #06070d;
+  --bg-panel:      #0a0c14;
+  --bg-col:        #0a0c14;
+  --bg-panel-2:    #141727;
+  --bg-panel-hover:#1a1f33;
+  --bg-hover-overlay: rgba(0, 240, 255, 0.06);
+  --line:          rgba(138, 155, 189, 0.10);
+  --line-strong:   rgba(0, 240, 255, 0.30);
+  --fg:            #e6f1ff;
+  --fg-strong:     #FFFFFF;
+  --fg-muted:      #8a9bbd;
+  --backdrop:      rgba(6, 7, 13, 0.70);
+  --red:           #ff2d92;
+  --red-soft:      rgba(255, 45, 146, 0.14);
+  --accent-soft:   rgba(0, 240, 255, 0.14);
+  --shadow:        0 1px 2px rgba(0, 0, 0, 0.40), 0 8px 24px rgba(0, 240, 255, 0.06);
+  --radius:        4px;
+  --radius-sm:     2px;
+}
+
+[data-profile="cyberpunk"] body {
+  font-family: "Space Grotesk", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  background:
+    radial-gradient(1200px 600px at 20% -10%, rgba(255, 45, 146, 0.10), transparent 60%),
+    radial-gradient(1000px 500px at 90% 110%, rgba(0, 240, 255, 0.08), transparent 60%),
+    var(--bg-app);
+}
+
+[data-profile="cyberpunk"] body::before {
+  content: "";
+  position: fixed; inset: 0;
+  pointer-events: none; z-index: 0;
+  background-image:
+    linear-gradient(rgba(138, 155, 189, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(138, 155, 189, 0.04) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+[data-profile="cyberpunk"] body::after {
+  content: "";
+  position: fixed; inset: 0;
+  pointer-events: none; z-index: 0;
+  background: repeating-linear-gradient(0deg, rgba(0, 240, 255, 0.018) 0 1px, transparent 1px 3px);
+  mix-blend-mode: screen;
+}
+
+[data-profile="cyberpunk"] .app,
+[data-profile="cyberpunk"] .topbar,
+[data-profile="cyberpunk"] .board,
+[data-profile="cyberpunk"] .sidebar { position: relative; z-index: 1; }
+/* .modal stays position: fixed (z-index 100), above the profile's background layers. */
+
+[data-profile="cyberpunk"] .sidebar__brand,
+[data-profile="cyberpunk"] .topbar__title,
+[data-profile="cyberpunk"] .col__title {
+  font-family: "Space Grotesk", sans-serif;
+  letter-spacing: 0.08em;
+}
+
+[data-profile="cyberpunk"] .proj__mark {
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%);
+  box-shadow: 0 0 10px -2px currentColor;
+}
+
+[data-profile="cyberpunk"] .proj--active::before {
+  background: var(--red);
+  box-shadow: 0 0 10px var(--red);
+}
+
+[data-profile="cyberpunk"] .col {
+  background: linear-gradient(180deg, var(--bg-panel), #07080f);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+
+[data-profile="cyberpunk"] .card {
+  background: linear-gradient(180deg, #ffffff, #f0f4ff);
+  border-radius: 0;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02) inset, 0 8px 18px rgba(0, 0, 0, 0.40);
+}
+
+[data-profile="cyberpunk"] .card.is-prio-high {
+  border-left: 3px solid var(--prio-high);
+  box-shadow: 0 0 14px -4px var(--prio-high), 0 8px 18px rgba(0, 0, 0, 0.40);
+}
+[data-profile="cyberpunk"] .card.is-prio-critical { border-left-color: var(--prio-crit); }
+
+[data-profile="cyberpunk"] .btn--primary {
+  background: linear-gradient(135deg, #ff2d92, #c41877);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%);
+  box-shadow: 0 0 18px -4px rgba(255, 45, 146, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  border-radius: 0;
+}
+
+[data-profile="cyberpunk"] .filter-chip {
+  border-radius: 4px;
+}
+
+[data-profile="cyberpunk"] .topbar__search input {
+  border-radius: 4px;
+  background: var(--bg-app);
+}
+
+[data-profile="cyberpunk"] .chip { border-radius: 3px; }
+
+/* ============ Profile: HORIZON ============
+ * Earth tones: copper/bronze/bone. Fonts Cinzel (headings) and Marcellus (text).
+ * Beveled card corners, hexagonal project marks. */
+
+[data-profile="horizon"] {
+  --bg-app:        #0d1a23;
+  --bg-panel:      #112230;
+  --bg-col:        #173040;
+  --bg-panel-2:    #1d3b4f;
+  --bg-panel-hover:#244657;
+  --bg-hover-overlay: rgba(201, 129, 82, 0.10);
+  --line:          rgba(201, 129, 82, 0.18);
+  --line-strong:   rgba(201, 129, 82, 0.35);
+  --fg:            #ede2c8;
+  --fg-strong:     #FFF8E8;
+  --fg-muted:      #c8b896;
+  --backdrop:      rgba(13, 26, 35, 0.70);
+  --red:           #c98152;
+  --red-soft:      rgba(201, 129, 82, 0.14);
+  --accent-soft:   rgba(201, 129, 82, 0.18);
+  --shadow:        0 1px 2px rgba(0, 0, 0, 0.30), 0 6px 18px rgba(0, 0, 0, 0.40);
+  --radius:        2px;
+  --radius-sm:     2px;
+}
+
+[data-profile="horizon"] body {
+  font-family: "Marcellus", Georgia, serif;
+  letter-spacing: 0.01em;
+  background:
+    radial-gradient(1400px 700px at 15% -10%, rgba(78, 224, 216, 0.06), transparent 55%),
+    radial-gradient(1100px 600px at 95% 100%, rgba(201, 129, 82, 0.10), transparent 55%),
+    linear-gradient(180deg, #0d1a23 0%, #0a1620 100%);
+}
+
+[data-profile="horizon"] body::before {
+  content: "";
+  position: fixed; inset: 0;
+  pointer-events: none; z-index: 0;
+  background-image:
+    linear-gradient(60deg, rgba(201, 129, 82, 0.025) 25%, transparent 25.5%, transparent 75%, rgba(201, 129, 82, 0.025) 75.5%),
+    linear-gradient(120deg, rgba(78, 224, 216, 0.018) 25%, transparent 25.5%, transparent 75%, rgba(78, 224, 216, 0.018) 75.5%);
+  background-size: 28px 48px;
+}
+
+[data-profile="horizon"] .app,
+[data-profile="horizon"] .topbar,
+[data-profile="horizon"] .board,
+[data-profile="horizon"] .sidebar { position: relative; z-index: 1; }
+/* .modal stays position: fixed (z-index 100), above the profile's background layers. */
+
+[data-profile="horizon"] .sidebar__brand,
+[data-profile="horizon"] .topbar__title,
+[data-profile="horizon"] .col__title {
+  font-family: "Cinzel", "Marcellus", serif;
+  letter-spacing: 0.18em;
+}
+
+[data-profile="horizon"] .proj__mark {
+  clip-path: polygon(50% 0, 100% 28%, 100% 72%, 50% 100%, 0 72%, 0 28%);
+  font-family: "Cinzel", serif;
+  border-radius: 0;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.30) inset;
+}
+
+[data-profile="horizon"] .proj__name { font-family: "Marcellus", serif; letter-spacing: 0.04em; }
+
+[data-profile="horizon"] .proj--active::before {
+  background: var(--red);
+  box-shadow: 0 0 12px var(--red);
+}
+
+[data-profile="horizon"] .col {
+  background: linear-gradient(180deg, var(--bg-col), #102634);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+}
+
+[data-profile="horizon"] .card {
+  background: linear-gradient(180deg, #fffaf0, #f5ead4);
+  border: 1px solid var(--hz-line-2, #305a6f);
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 6px 18px rgba(0, 0, 0, 0.40);
+}
+
+[data-profile="horizon"] .card.is-prio-high {
+  border-left: 3px solid var(--prio-high);
+  box-shadow: 0 0 12px -4px var(--prio-high), 0 6px 18px rgba(0, 0, 0, 0.40);
+}
+[data-profile="horizon"] .card.is-prio-critical { border-left-color: var(--prio-crit); }
+
+[data-profile="horizon"] .btn--primary {
+  background: linear-gradient(135deg, #e09a64, #8a4f2c);
+  clip-path: polygon(8px 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 8px 100%, 0 50%);
+  box-shadow: 0 0 20px -4px rgba(224, 154, 100, 0.65), inset 0 1px 0 rgba(255, 220, 180, 0.30);
+  border-radius: 0;
+}
+
+[data-profile="horizon"] .topbar__search input { border-radius: 0; }
+[data-profile="horizon"] .filter-chip { border-radius: 0; }
+[data-profile="horizon"] .chip { border-radius: 0; }

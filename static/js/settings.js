@@ -1,0 +1,189 @@
+/* The Settings dialog: agent limits, autopilot, snapshot, profile and theme. */
+
+import { catchUpBoard } from "./board.js";
+import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage } from "./core.js";
+
+export const SETTINGS_FIELDS = {
+  max_workers_total: "#s-max-total",
+  max_workers_per_project: "#s-max-per-project",
+  max_reviewers: "#s-max-reviewers",
+};
+let loadedSettings = null;
+
+export async function fetchSettings() {
+  loadedSettings = await api("GET", "/api/settings");
+  return loadedSettings;
+}
+
+export async function openSettings() {
+  try {
+    await fetchSettings();
+  } catch (e) {
+    toast(`Failed to load settings: ${httpErrorMessage(e)}`, "err");
+    return;
+  }
+  for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
+  $("#s-autopilot-enabled").checked = !!loadedSettings.autopilot_enabled;
+  const sel = $("#s-profile");
+  sel.innerHTML = PROFILES.map(p => `<option value="${p}">${PROFILE_LABELS[p]}</option>`).join("");
+  sel.value = currentProfile();
+  $("#settings-modal").hidden = false;
+  $("#s-max-total").focus();
+  refreshAutopilot();
+  stopAutopilotPoll();
+  autopilotTimer = setInterval(refreshAutopilot, 5000);
+}
+
+export function closeSettings() {
+  stopAutopilotPoll();
+  $("#settings-modal").hidden = true;
+  catchUpBoard();
+}
+
+// ---- Autopilot (inside Settings) ----
+let autopilotTimer = null;
+let autopilotStatus = null;
+
+function stopAutopilotPoll() {
+  if (autopilotTimer) { clearInterval(autopilotTimer); autopilotTimer = null; }
+}
+
+// One status line: when the part last ran and what it said.
+export function autopilotLine(part) {
+  if (!part || !part.last_at) return "never";
+  return `${localTime(part.last_at)} \u2014 ${part.last_result ?? ""}`;
+}
+
+// The last errors of the sync and dispatch passes, joined; "" when there are none.
+export function autopilotErrors(st) {
+  return [st && st.sync, st && st.dispatch]
+    .map((p) => p && p.last_error)
+    .filter(Boolean)
+    .join(" \u00b7 ");
+}
+
+// The toast for a Run now answer: `result` on success, the server's message on
+// failure. A 501 means the runner is not built into this server yet.
+export function runNowMessage(answer, err) {
+  if (!err) return { text: `Run: ${answer.result}`, kind: "info" };
+  if (String(err.message).startsWith("HTTP 501")) {
+    return { text: "Run now is not available yet", kind: "err" };
+  }
+  return { text: httpErrorMessage(err), kind: "err" };
+}
+
+export function renderAutopilot() {
+  const st = autopilotStatus;
+  if (!st) return;
+  $("#s-autopilot-sync-text").textContent = autopilotLine(st.sync);
+  $("#s-autopilot-dispatch-text").textContent = autopilotLine(st.dispatch);
+  const errs = autopilotErrors(st);
+  const el = $("#s-autopilot-error");
+  el.textContent = errs;
+  el.hidden = !errs;
+  const running = !!((st.sync && st.sync.running) || (st.dispatch && st.dispatch.running));
+  $("#btn-autopilot-run").disabled = !st.enabled || !!st.paused || running;
+}
+
+export async function refreshAutopilot() {
+  try {
+    autopilotStatus = await api("GET", "/api/autopilot/status");
+  } catch { return; }
+  if ($("#settings-modal").hidden) return;
+  renderAutopilot();
+}
+
+export async function toggleAutopilot() {
+  const box = $("#s-autopilot-enabled");
+  const want = box.checked;
+  try {
+    const s = await api("PATCH", "/api/settings", { autopilot_enabled: want });
+    if (loadedSettings) loadedSettings.autopilot_enabled = s.autopilot_enabled;
+    box.checked = !!s.autopilot_enabled;
+  } catch (e) {
+    box.checked = !want;
+    toast(httpErrorMessage(e), "err");
+    return;
+  }
+  refreshAutopilot();
+}
+
+export async function runAutopilotNow() {
+  const btn = $("#btn-autopilot-run");
+  btn.disabled = true;
+  let msg;
+  try {
+    msg = runNowMessage(await api("POST", "/api/autopilot/run"));
+  } catch (e) {
+    msg = runNowMessage(null, e);
+  }
+  toast(msg.text, msg.kind);
+  refreshAutopilot();
+}
+
+export async function saveSettings() {
+  const body = {};
+  for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) {
+    const raw = $(sel).value.trim();
+    const v = raw === "" ? NaN : Number(raw);
+    if (!Number.isInteger(v)) { toast("Limits must be whole numbers from 1 to 20", "err"); return; }
+    if (!loadedSettings || v !== loadedSettings[k]) body[k] = v;
+  }
+  if (Object.keys(body).length === 0) { closeSettings(); return; }
+  try {
+    loadedSettings = await api("PATCH", "/api/settings", body);
+  } catch (e) {
+    toast(httpErrorMessage(e), "err");
+    return;
+  }
+  toast("Settings saved");
+  closeSettings();
+}
+
+// ----------------------------------------------------------- Snapshot
+
+export async function snapshot() {
+  try {
+    const r = await api("POST", `/api/snapshot`);
+    toast(`Snapshot → ${r.path.split("/").pop()}`);
+  } catch (e) {
+    toast(`Error: ${e.message}`, "err");
+  }
+}
+
+// ----------------------------------------------------------- Theme
+
+export function toggleTheme() {
+  state.theme = state.theme === "light" ? "dark" : "light";
+  localStorage.setItem(LS.THEME, state.theme);
+  document.documentElement.setAttribute("data-theme", state.theme);
+}
+
+// ----------------------------------------------------------- Profile
+
+export function currentProfile() {
+  return document.documentElement.getAttribute("data-profile") || "standard";
+}
+export function setProfile(name) {
+  if (!PROFILES.includes(name)) return;
+  document.documentElement.setAttribute("data-profile", name);
+  localStorage.setItem(LS.PROFILE, name);
+  const sel = $("#s-profile");
+  if (sel) sel.value = name;
+}
+export function toggleProfile() {
+  const next = PROFILES[(PROFILES.indexOf(currentProfile()) + 1) % PROFILES.length];
+  setProfile(next);
+  toast(`Theme style: ${PROFILE_LABELS[next]}`);
+}
+
+export function initSettings() {
+  $("#btn-settings").addEventListener("click", openSettings);
+  $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
+  $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
+  $("#btn-autopilot-run").addEventListener("click", runAutopilotNow);
+  $("#btn-settings-snapshot").addEventListener("click", snapshot);
+  $("#s-profile").addEventListener("change", (e) => setProfile(e.target.value));
+  $("#btn-theme").addEventListener("click", toggleTheme);
+}

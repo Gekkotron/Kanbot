@@ -1,0 +1,106 @@
+/* Kanban — premium minimal style.
+ * No emoji. Navy background in dark, white in light, red (#F10D30) accent.
+ * v2: sidebar with projects, collapsible columns, compact mode, search/filter chips,
+ * theme switcher (data-theme="light").
+ */
+
+:root {
+  /* Base palette (identical across both themes) */
+  --red:      #F10D30;
+  --red-soft: rgba(241, 13, 48, 0.10);
+  --accent-soft: rgba(241, 13, 48, 0.14);
+  --green:    #1FA171;
+  --amber:    #C68E17;
+
+  --radius:   8px;
+  --radius-sm:6px;
+  --col-w:    300px;
+  --col-w-collapsed: 44px;
+  --sidebar-w: 220px;
+  --sidebar-w-collapsed: 56px;
+  --topbar-h: 60px;
+
+  /* Theme-dependent variables (default — dark) */
+  --bg-app:        #0A1932;   /* page background / search input */
+  --bg-panel:      #102444;   /* sidebar / topbar */
+  --bg-col:        #102444;   /* column (in dark = panel, differs in light) */
+  --bg-panel-2:    #16315A;   /* active proj / count badge / chip--assignee / toast */
+  --bg-panel-hover:#143157;   /* hover on panel elements */
+  --bg-hover-overlay: rgba(255, 255, 255, 0.06);
+  --line:          rgba(255, 255, 255, 0.08);
+  --line-strong:   rgba(255, 255, 255, 0.18);
+  --fg:            #E6ECF5;   /* primary text on panel */
+  --fg-strong:     #FFFFFF;   /* headings on panel */
+  --fg-muted:      #94A3B8;   /* muted text on panel */
+  --backdrop:      rgba(10, 25, 50, 0.55);
+
+  /* Cards — fixed light surface across both themes
+   * (task cards are white everywhere, like sticky notes on a wall).
+   * In dark they contrast with the dark board; in light, with the grey one. */
+  --card-bg:  #FFFFFF;
+  --card-bg-2:#F7F9FC;
+  --card-line:#E5E9F0;
+  --text:     #0F1F3D;
+  --muted:    #5C6B82;
+  --shadow:   0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(10, 25, 50, 0.10);
+
+  /* Priority — its own red, apart from the accent (which is pink in Cyberpunk
+   * and copper in Horizon), so urgency reads the same in every theme. Each
+   * level differs by more than colour: CRIT is a filled red chip with ▲▲, HIGH
+   * a tinted orange chip with ▲, LOW a hollow grey chip with ▼, matching the
+   * project markers. Blockers share CRIT's red.
+   * Card-side colours sit on the light card surface (AA on white and on the
+   * Horizon cream); --prio-*-panel are for the sidebar's dark panels. */
+  --prio-crit:        #B3122E;
+  --prio-crit-soft:   #FDECEE;
+  --prio-crit-line:   #F3B7C1;
+  --prio-high:        #B93E0B;
+  --prio-high-soft:   #FFF1E8;
+  --prio-high-line:   #F7C9A9;
+  --prio-low:         #5C6B82;
+  --prio-high-panel:  #FF9A5C;
+  --prio-low-panel:   var(--fg-muted);
+}
+
+/* ============ Light theme ============ */
+:root[data-theme="light"] {
+  --bg-app:        #EEF1F6;
+  --bg-panel:      #FFFFFF;
+  --bg-col:        #F4F6FB;
+  --bg-panel-2:    #E2E8F0;
+  --bg-panel-hover:#E8EDF5;
+  --bg-hover-overlay: rgba(15, 31, 61, 0.05);
+  --line:          rgba(15, 31, 61, 0.10);
+  --line-strong:   rgba(15, 31, 61, 0.22);
+  --fg:            #0F1F3D;
+  --fg-strong:     #0F1F3D;
+  --fg-muted:      #5C6B82;
+  --backdrop:      rgba(15, 31, 61, 0.35);
+  --shadow:        0 1px 2px rgba(15, 31, 61, 0.06), 0 4px 12px rgba(15, 31, 61, 0.08);
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg-app);
+  color: var(--fg);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+button { font: inherit; }
+
+/* ============ App layout ============ */
+
+.app {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}

@@ -7,7 +7,18 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=Cinzel:wght@500;600;700&family=Marcellus&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.2.3" />
+  <link rel="stylesheet" href="/static/css/base.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/sidebar.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/topbar.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/board.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/modal-forms.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/responsive.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/profiles.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/card-effects.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/task-detail.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/task-rail.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/images.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/stats.css?v=0.3.0" />
   <script>
     // Apply saved theme and profile before body parses — no flash of wrong styles.
     // Also accept ?theme=light|dark and ?profile=standard|cyberpunk|horizon
@@ -41,7 +52,7 @@
         <button class="btn btn--icon sidebar__toggle" id="btn-sidebar" title="Collapse (\\)" aria-label="Collapse">‹</button>
       </div>
       <nav class="proj-list" id="proj-list">
-        <!-- projects rendered by app.js -->
+        <!-- projects rendered by js/sidebar.js -->
       </nav>
       <div class="proj-archive" id="proj-archive" hidden>
         <button class="proj-archive__head" id="btn-archive-toggle">
@@ -84,7 +95,7 @@
           <button class="btn btn--icon stats-btn" id="btn-stats" title="Statistics" aria-label="Statistics"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1"/><rect x="6.5" y="3" width="3" height="11" rx="1"/><rect x="11" y="6" width="3" height="8" rx="1"/></svg></button>
           <button class="btn agents-btn" id="btn-agents" data-state="idle" title="Running agents" aria-label="Running agents: 0"><span class="agents-btn__dot" aria-hidden="true"></span><span class="agents-btn__label">idle</span></button>
           <button class="btn btn--icon" id="btn-settings" title="Settings" aria-label="Settings">⚙</button>
-          <button class="btn btn--icon automation-toggle" id="btn-automation" title="Pause automation (rules, agent launches)" aria-label="Automation">⏸</button>
+          <button class="btn btn--icon automation-toggle" id="btn-automation" title="Pause automation (the autopilot starts no workers)" aria-label="Automation">⏸</button>
           <button class="btn btn--icon" id="btn-theme" title="Toggle theme (t)" aria-label="Theme">◐</button>
           <button class="btn btn--icon claude-auth claude-auth--unknown" id="btn-claude-auth" title="Claude CLI status" aria-label="Claude CLI needs attention" hidden>
             <span class="claude-auth__mark">C!</span>
@@ -94,11 +105,11 @@
       </header>
 
       <div class="paused-banner" id="paused-banner" hidden>
-        Automation is paused — rules don't act and no agents are launched.
+        Automation is paused — the autopilot starts no workers.
         <button class="btn btn--ghost" id="btn-resume-automation">Resume</button>
       </div>
       <main class="board" id="board">
-        <!-- columns rendered by app.js -->
+        <!-- columns rendered by js/board.js -->
       </main>
     </div>
 
@@ -365,12 +376,11 @@
             <input type="checkbox" id="s-autopilot-enabled" />
             Run the autopilot
           </label>
-          <span class="field__hint">Hourly tick for the kanban-main agent and a 60 s sync of worker status to the cards. Needs super.engineering and gh. Applies immediately.</span>
-          <div id="s-autopilot-tick"><strong>Last tick:</strong> <span id="s-autopilot-tick-text">never</span></div>
+          <span class="field__hint">Syncs worker status to the cards and starts workers for Approved cards. Needs super.engineering and gh. Applies immediately.</span>
           <div id="s-autopilot-sync"><strong>Last sync:</strong> <span id="s-autopilot-sync-text">never</span></div>
-          <div id="s-autopilot-check"><strong>Last capacity check:</strong> <span id="s-autopilot-check-text">never</span></div>
+          <div id="s-autopilot-dispatch"><strong>Last dispatch:</strong> <span id="s-autopilot-dispatch-text">never</span></div>
           <div id="s-autopilot-error" class="field__error" hidden></div>
-          <div><button type="button" class="btn btn--ghost" id="btn-autopilot-tick" disabled>Tick now</button></div>
+          <div><button type="button" class="btn btn--ghost" id="btn-autopilot-run" disabled>Run now</button></div>
         </div>
       </div>
       <footer class="modal__foot">
@@ -448,7 +458,6 @@
           <div class="source-tabs">
             <button class="source-tab is-active" data-source="new" type="button">New project</button>
             <button class="source-tab" data-source="local" type="button">Existing plans</button>
-            <button class="source-tab" data-source="git" type="button">Git repo</button>
           </div>
 
           <div class="source-pane" data-pane="new">
@@ -481,17 +490,6 @@
             </p>
           </div>
 
-          <div class="source-pane" data-pane="git" hidden>
-            <input type="text" id="src-git-url" placeholder="https://github.com/user/repo" autocomplete="off" />
-            <input type="password" id="src-git-token" placeholder="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off" />
-            <p class="source-hint">
-              The URL is stored in the project DB; the token goes to
-              <code>kanban_data/.env-secrets</code> with mode 600 as
-              <code>KANBAN_GIT_TOKEN_&lt;ID&gt;</code>.
-              Issue import will arrive in the next release.
-            </p>
-          </div>
-
           <label class="connect-row">
             <input type="checkbox" id="p-connect" checked />
             Connect Claude Code in this directory: write <code>.mcp.json</code> with the
@@ -514,6 +512,6 @@
   <div class="toast" id="toast" hidden></div>
 
   <script src="/static/vendor/Sortable.min.js"></script>
-  <script src="/static/app.js?v=0.2.1"></script>
+  <script type="module" src="/static/js/main.js?v=0.3.0"></script>
 </body>
 </html>

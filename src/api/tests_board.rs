@@ -211,28 +211,52 @@ async fn pages_serve_the_embedded_index() {
     }
 }
 
+/// Every file under `dir`, as paths relative to it, with `/` separators.
+fn static_files(dir: &std::path::Path, prefix: &str, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        if entry.file_type().unwrap().is_dir() {
+            static_files(&entry.path(), &format!("{name}/"), out);
+        } else {
+            out.push(name);
+        }
+    }
+}
+
 #[tokio::test]
 async fn static_files_are_served_unchanged() {
     let h = Harness::new();
-    for (path, ct, file) in [
-        ("/static/app.js", "text/javascript", "static/app.js"),
-        ("/static/styles.css", "text/css", "static/styles.css"),
-        (
-            "/static/vendor/Sortable.min.js",
-            "text/javascript",
-            "static/vendor/Sortable.min.js",
-        ),
+    let root = std::path::PathBuf::from(format!("{}/static", env!("CARGO_MANIFEST_DIR")));
+    let mut files = Vec::new();
+    static_files(&root, "", &mut files);
+    // The module entry, a nested module, an area stylesheet and the vendored script.
+    for must in [
+        "js/main.js",
+        "js/core.js",
+        "css/base.css",
+        "css/stats.css",
+        "vendor/Sortable.min.js",
     ] {
-        let res = h.send("GET", path, &[], Vec::new()).await;
+        assert!(files.iter().any(|f| f == must), "{must} is not in static/");
+    }
+    for file in files.iter().filter(|f| f.as_str() != "index.html") {
+        let path = format!("/static/{file}");
+        let want_ct = match file.rsplit('.').next().unwrap() {
+            "js" => "text/javascript",
+            "css" => "text/css",
+            other => panic!("unexpected static file type .{other}: {file}"),
+        };
+        let res = h.send("GET", &path, &[], Vec::new()).await;
         assert_eq!(res.status(), StatusCode::OK, "{path}");
         assert!(
             res.headers()["content-type"]
                 .to_str()
                 .unwrap()
-                .starts_with(ct),
+                .starts_with(want_ct),
             "{path}"
         );
-        let want = std::fs::read(format!("{}/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let want = std::fs::read(root.join(file)).unwrap();
         let got = axum::body::to_bytes(res.into_body(), usize::MAX)
             .await
             .unwrap();
