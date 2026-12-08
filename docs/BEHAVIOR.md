@@ -296,6 +296,23 @@ branch, never use docker or an emulator.
 
 Writes use the actor `autopilot` (a machine actor); sync writes keep `agent:kanban-sync`.
 
+Details the contract above leaves open, as implemented:
+- `POST /api/autopilot/run` answers `{"result": "sync: <result>; dispatch: <result>"}`; its 409
+  details are `the autopilot is off`, `automation is paused` and `a pass is already running`.
+- The project `problem` texts are `board project has no repo path`, `repo not registered in
+  super.engineering` (checked against the primary checkouts the last dispatcher run read, so it
+  is skipped until one ran) and `set KANBAN_GH_USER to the GitHub account the workers push as`.
+  Excluded projects show none.
+- `se worktree create --json` has no documented answer shape: the worktree path is the first
+  absolute string under `worktree_path`, `path` or `worktree`, and the target the first
+  `stable_target_id`. When no path is found the card is blocked (`autopilot: worker started but
+  its worktree is unknown (...)`) and its row released, rather than started a second time.
+- A running row that never got a worktree (a crash between the claim and the start) is
+  released `blocked` after the same 15 minutes (`autopilot: the worker never started (no
+  worktree after 15 min)`).
+- A card whose start failed is back in Approved and is tried again on the next pass.
+- The sync follows each card's newest `workers` row, and only when that row has a worktree.
+
 **Worker brief** (`templates/worker-brief.md`). Placeholders: `<T-012>`, `<Project name>`,
 `<board URL>`, `<board_id>`, project goal line (only if goal non-empty), `<title>`,
 `<priority>`, `<description>`, `<acceptance or "none given: define it in your plan">`, Images

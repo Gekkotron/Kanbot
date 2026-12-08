@@ -1,5 +1,7 @@
-//! The seam where later phases plug in: review, autopilot and GitHub polling react to board
-//! events through this trait. Phase 3 ships only [`NoHooks`].
+//! The seam where phases plug in: review, autopilot and GitHub polling react to board
+//! events through this trait. [`NoHooks`] does nothing; the autopilot's
+//! `AutopilotHooks` makes `wake_dispatcher` live. The review phase owns
+//! `maybe_auto_review`, `check_github_soon` and `apply_review_limit`.
 
 /// Reactions to board events. Every method is called from a blocking thread (a REST
 /// handler's `spawn_blocking` or the history tail), so implementations may block briefly

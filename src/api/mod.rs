@@ -35,6 +35,7 @@ use tower_http::cors::{Any, CorsLayer};
 pub use actor::{ACTOR_HEADER, valid_actor};
 pub use errors::{ApiError, ApiResult};
 
+use crate::autopilot::runner::Runner;
 use crate::config::{Config, env_var};
 use crate::hooks::{Hooks, NoHooks};
 use crate::live::ws::{self, Hub, origin_allowed};
@@ -116,6 +117,8 @@ pub struct AppState {
     pub kick: Arc<Notify>,
     pub hooks: Arc<dyn Hooks>,
     pub cfg: Arc<ApiConfig>,
+    /// The autopilot's runner; `None` when it was not started.
+    pub autopilot: Option<Arc<Runner>>,
 }
 
 impl AppState {
@@ -126,7 +129,13 @@ impl AppState {
             kick: Arc::new(Notify::new()),
             hooks: Arc::new(NoHooks),
             cfg: Arc::new(cfg),
+            autopilot: None,
         }
+    }
+
+    pub fn with_autopilot(mut self, runner: Arc<Runner>) -> Self {
+        self.autopilot = Some(runner);
+        self
     }
 
     pub fn with_hooks(mut self, hooks: Arc<dyn Hooks>) -> Self {
@@ -224,6 +233,8 @@ pub fn router(state: AppState) -> Router {
     app.with_state(state)
 }
 
+#[cfg(test)]
+mod tests_autopilot;
 #[cfg(test)]
 mod tests_board;
 #[cfg(test)]

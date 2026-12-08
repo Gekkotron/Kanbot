@@ -41,7 +41,12 @@ pub async fn list_projects(
 ) -> ApiResult<Json<Value>> {
     state
         .blocking(move |st| {
-            let list = st.store.read(|c| projects::list(c, q.include_archived))?;
+            let mut list = st.store.read(|c| projects::list(c, q.include_archived))?;
+            if let Some(runner) = &st.autopilot {
+                for p in list.iter_mut().filter(|p| !p.archived) {
+                    p.problem = runner.problem_for(&p.id, p.path.as_deref());
+                }
+            }
             Ok(Json(json!({"projects": list})))
         })
         .await
@@ -197,12 +202,18 @@ pub async fn update_project(
     let patch = patch_from(req)?;
     let project = state
         .blocking(move |st| {
-            let (after, turned_on) = st.store.write(|tx| {
+            let (after, turned_on, caps_changed) = st.store.write(|tx| {
                 let before = projects::get(tx, &id)?;
                 let after = projects::update(tx, &id, &patch)?;
-                let turned_on = after.auto_merge && before.is_some_and(|b| !b.auto_merge);
-                Ok((after, turned_on))
+                let turned_on = after.auto_merge && before.as_ref().is_some_and(|b| !b.auto_merge);
+                let caps_changed = before.is_some_and(|b| {
+                    b.max_workers != after.max_workers || b.priority != after.priority
+                });
+                Ok((after, turned_on, caps_changed))
             })?;
+            if caps_changed {
+                st.hooks.wake_dispatcher();
+            }
             if turned_on {
                 let query = ListQuery {
                     status: Some("testing"),

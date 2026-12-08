@@ -79,7 +79,9 @@ pub async fn patch_settings(
                 st.hooks.apply_review_limit(n);
             }
             let turned_on = req.autopilot_enabled == Some(true) && !before.autopilot_enabled;
-            if turned_on {
+            let caps_changed = after.max_workers_total != before.max_workers_total
+                || after.max_workers_per_project != before.max_workers_per_project;
+            if turned_on || caps_changed {
                 st.hooks.wake_dispatcher();
             }
             if req
