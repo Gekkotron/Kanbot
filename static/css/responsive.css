@@ -38,6 +38,7 @@
   .sidebar .proj-add,
   .sidebar .proj-archive { display: none; }
   .sidebar .proj { padding: 8px; justify-content: center; }
+  .sidebar .proj__meta { display: contents; }
   .sidebar .proj-list { padding: 8px 4px; }
   .sidebar .proj__running {
     position: absolute; top: 1px; right: 1px; padding: 1px 4px; font-size: 10px; background: var(--bg-panel);

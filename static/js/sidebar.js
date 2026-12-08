@@ -68,11 +68,13 @@ export function projectEl(p) {
   a.innerHTML = `
     <span class="proj__mark" style="background:${escapeHTML(p.color)}">${escapeHTML((p.icon || p.name[0] || "?").toUpperCase().slice(0,2))}</span>
     <span class="proj__name">${escapeHTML(p.name)}</span>
+    <span class="proj__meta">
     <span class="proj__count">${p.total_tasks || 0}</span>
     ${p.priority === "high" ? `<span class="proj__prio" title="High priority">▲</span>` : ""}
     ${p.priority === "low" ? `<span class="proj__prio proj__prio--low" title="Low priority">▼</span>` : ""}
     ${p.auto_merge ? `<span class="proj__auto" title="Auto-merge on">⚡</span>` : ""}
     ${p.needs_me > 0 ? `<span class="proj__needs" title="${p.needs_me} worker(s) waiting on you">❓${p.needs_me}</span>` : ""}
+    </span>
     <button class="proj__menu" title="Edit" aria-label="Edit">⋯</button>
     ${problem ? `<span class="proj__problem">${escapeHTML(problem)}</span>` : ""}
   `;
@@ -104,7 +106,8 @@ export function setRunningBadge(row, n) {
   if (!el) {
     el = document.createElement("span");
     el.className = "proj__running";
-    row.insertBefore(el, row.querySelector(".proj__count"));
+    const count = row.querySelector(".proj__count");
+    count.parentNode.insertBefore(el, count);
   }
   const label = `${n} worker${n === 1 ? "" : "s"} running`;
   el.title = label;
