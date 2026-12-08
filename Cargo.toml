@@ -14,6 +14,7 @@ categories = ["command-line-utilities", "development-tools"]
 [dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10.4"
 clap = { version = "4", features = ["derive"] }
 directories = "6.0.0"
 futures-util = "0.3.34"
@@ -22,6 +23,7 @@ mime_guess = "2.0.5"
 r2d2 = "0.8.10"
 regex = "1"
 r2d2_sqlite = "0.38.0"
+regex = "1.13.2"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "client", "transport-io", "transport-streamable-http-server"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rust-embed = "8.14.0"
