@@ -22,6 +22,17 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  # Footprint targets (docs/ARCHITECTURE.md, goal 6). Non-blocking until the Linux numbers
+  # are known to be stable: RSS depends on the runner's libc and kernel.
+  memory:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/memcheck.sh
+
   browser:
     runs-on: ubuntu-latest
     steps:
