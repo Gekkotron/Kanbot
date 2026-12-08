@@ -3,6 +3,8 @@ use chrono::{Duration, Utc};
 use super::*;
 use crate::autopilot::reconcile::block_dead;
 use crate::autopilot::testutil::Fixture;
+use crate::domain::actor::SYNC_ACTOR;
+use crate::domain::question::{RELAY_PREFIX, SENT, SENT_ON_RESUME, asked_comment};
 use crate::domain::time::format_iso;
 use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdOutput;
@@ -233,4 +235,80 @@ fn a_refusing_super_engineering_leaves_the_card_for_the_next_pass() {
     assert_eq!(g.f.status(&g.card), "in_progress");
     assert_eq!(g.f.worker_row(g.row).state, WorkerState::Running);
     assert!(block_dead(&g.f.ctx).unwrap().is_empty(), "still resumable");
+}
+
+/// A comment by `actor`, `secs` ago, on the card of a worker that started an hour ago.
+fn say(g: &Gone, actor: &str, text: &str, secs: i64) {
+    let (ts, started) = (ago(secs), ago(60 * MIN));
+    g.f.ctx
+        .store
+        .write(|tx| {
+            crate::store::task_ops::comment(tx, &g.card, text, actor)?;
+            tx.execute(
+                "UPDATE task_history SET ts=?1 WHERE id=last_insert_rowid()",
+                [&ts],
+            )?;
+            tx.execute(
+                "UPDATE workers SET started=?2 WHERE id=?1",
+                rusqlite::params![g.row, started],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn resume_prompt(g: &Gone) -> String {
+    let spec = g.f.fake.specs().pop().unwrap();
+    let at = spec.args.iter().position(|a| a == "--prompt").unwrap();
+    spec.args[at + 1].to_string_lossy().into_owned()
+}
+
+#[test]
+fn the_answer_to_a_question_asked_before_the_restart_goes_in_the_resume_prompt() {
+    let g = gone(16 * MIN);
+    answer_launch(&g);
+    say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
+    say(&g, "user", "sqlite", 20 * MIN);
+    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    let prompt = resume_prompt(&g);
+    assert!(
+        prompt.contains("Before the restart you asked the human: which db?"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.ends_with(&format!("{RELAY_PREFIX}sqlite")),
+        "the answer comes last: {prompt}"
+    );
+    let comments = g.f.comments(&g.card);
+    let n = comments.len();
+    assert!(comments[n - 2].1.starts_with(RESUMED), "{comments:?}");
+    assert_eq!(
+        comments[n - 1],
+        ("autopilot".to_string(), SENT_ON_RESUME.to_string())
+    );
+}
+
+#[test]
+fn an_unanswered_question_is_to_be_asked_again() {
+    let g = gone(16 * MIN);
+    answer_launch(&g);
+    say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
+    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    let prompt = resume_prompt(&g);
+    assert!(prompt.contains("which db?"), "{prompt}");
+    assert!(prompt.contains("no answer yet"), "{prompt}");
+    assert!(prompt.contains("QUESTION FOR HUMAN:"), "{prompt}");
+    assert!(g.f.comments(&g.card).pop().unwrap().1.starts_with(RESUMED));
+}
+
+#[test]
+fn a_question_already_handed_to_the_worker_is_left_out() {
+    let g = gone(16 * MIN);
+    answer_launch(&g);
+    say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
+    say(&g, "user", "sqlite", 25 * MIN);
+    say(&g, SYNC_ACTOR, SENT, 24 * MIN);
+    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    assert!(!resume_prompt(&g).contains("which db?"));
+    assert!(g.f.comments(&g.card).pop().unwrap().1.starts_with(RESUMED));
 }

@@ -190,6 +190,32 @@ fn leaving_the_question_state_resets_the_episode() {
 }
 
 #[test]
+fn a_gone_worker_keeps_its_question_and_gets_the_answer_when_it_comes_back() {
+    let mut s = snap("question");
+    s.question = Some("which db?".into());
+    s.last_text = Some("QUESTION FOR HUMAN: which db?".into());
+    let asked = plan_card(&s, &memo(), NOW).memo;
+    // super.engineering restarted: no agent until its tab is opened
+    let gone = plan_card(&snap("gone"), &asked, "2026-12-08T10:01:00+00:00").memo;
+    assert_eq!(
+        (&gone.q_key, &gone.q_at, gone.delivered),
+        (&asked.q_key, &asked.q_at, false)
+    );
+    // the human answers while it is gone, then the same conversation comes back
+    s.history = vec![user_comment(7, "2026-12-08T10:02:00+00:00", "sqlite")];
+    let back = plan_card(&s, &gone, "2026-12-08T10:30:00+00:00");
+    assert!(
+        back.comments.is_empty(),
+        "the same question is not asked again"
+    );
+    assert_eq!(
+        back.send.as_deref(),
+        Some("Answer from the human (via the board) to your question: sqlite")
+    );
+    assert_eq!(back.memo.relayed, [7]);
+}
+
+#[test]
 fn notifications_fire_on_entering_question_or_approval_only() {
     let a = plan_card(&snap("approval"), &memo(), NOW);
     assert_eq!(a.notify.as_deref(), Some("T-001: worker needs approval"));

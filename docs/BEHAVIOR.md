@@ -163,7 +163,15 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (exact string; agent and automation comments never count), `id` not in memo.relayed, `ts >
   q_at`; sorted by (ts,id); texts joined with `"\n\n"`. Sent once per episode (`delivered`
   latch) as `"Answer from the human (via the board) to your question: " + text`.
-- Leaving question state resets q_key/q_at/delivered.
+- Leaving question state resets q_key/q_at/delivered, except for `gone`: a worker that is gone
+  keeps its episode, because super.engineering may bring the same conversation back (after a
+  restart, once its tab is opened), still asking. The same last message then gives the same
+  key, so there is no second "❓ Worker asks" comment, and an answer given while it was gone
+  is relayed as usual. (Kanbot; agent-kanban reset the episode on `gone` too.)
+- A terminal worker's sleeping conversation cannot be reached from the CLI: `se agent send
+  --to id:conv:claude:<id>` answers `not_found` and `se chat send` asks to open it on the
+  desktop. `se chat list` shows a terminal worker's conversation as `sleeping` even while it
+  runs. So a worker se has not restored is reached through the resume (A.1.8 step 5).
 - States used by the board: working|question|approval|idle|gone|unknown.
 - Nothing but the card's owner answers a question; there is no automatic answering.
 
@@ -326,6 +334,16 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      `<data dir>/briefs/<card>.md` when there is one. On success the row's `target` becomes the
      answer's `stable_target_id` (NULL when it has none) and `gone_since` restarts at now; the
      card gets `autopilot: the worker was gone, resumed it in <worktree> (attempt N of 5)`.
+   - **Open question.** The new agent is a new conversation, so the question the lost one
+     asked goes in its prompt. That is the card's last `agent:kanban-sync` comment starting
+     with `❓ Worker asks: ` since the row's `started`, unless a later `agent:kanban-sync`
+     comment is `↪ sent to the worker` or `not delivered: the worker is no longer waiting`.
+     The prompt ends with `Before the restart you asked the human: <question>`, then either the
+     answer (the `user` comments after it, as in A.1.4, with the relay prefix) or a line
+     saying there is no answer yet and to ask again with `QUESTION FOR HUMAN:` if it still
+     needs one. After an answer, the card also gets `↪ sent to the resumed worker (in its
+     resume prompt)` (actor `autopilot`). A later resume hands the answer over again, since
+     each resumed agent starts from scratch.
    - **Schedule.** At most 5 resumes per worker row, counted from those comments (actor
      `autopilot`, since the row's `started`). Resume N happens once the worker has been gone
      for max(15 min, retry delay N), the retry delay being 5, 10, 20, 40, then 60 minutes:

@@ -5,7 +5,9 @@ use serde_json::json;
 
 use super::config::HEARTBEAT_SECS;
 use crate::domain::agent::AGENT_DETAIL_MAX;
-use crate::domain::question::{RELAY_PREFIX, extract_question, question_key, relay_text, sha1_hex};
+use crate::domain::question::{
+    RELAY_PREFIX, asked_comment, extract_question, question_key, relay_text, sha1_hex,
+};
 use crate::domain::time::parse_iso;
 use crate::ext::se::SeAgent;
 use crate::store::history::HistoryRow;
@@ -156,9 +158,7 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         Some(question) => {
             let key = question_key(snap.last_text.as_deref(), question);
             if m.q_key.as_deref() != Some(&key) {
-                acts.comments.push(format!(
-                    "❓ Worker asks: {question}\n\nReply in a comment to answer."
-                ));
+                acts.comments.push(asked_comment(question));
                 m.q_key = Some(key);
                 m.q_at = Some(now.to_string());
                 m.relayed = Vec::new();
@@ -172,6 +172,9 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
                 m.delivered = true;
             }
         }
+        // A gone worker keeps its question: super.engineering may bring the same
+        // conversation back (once its tab is opened), still waiting for the answer.
+        None if snap.state == "gone" => {}
         None => {
             m.q_key = None;
             m.q_at = None;

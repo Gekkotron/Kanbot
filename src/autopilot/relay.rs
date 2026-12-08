@@ -8,8 +8,7 @@ use crate::domain::question::extract_question;
 use crate::ext::se::Se;
 use crate::store::worker_sync::SyncMemo;
 
-pub const SENT: &str = "↪ sent to the worker";
-pub const NOT_DELIVERED: &str = "not delivered: the worker is no longer waiting";
+pub use crate::domain::question::{NOT_DELIVERED, SENT};
 
 /// One answer to deliver.
 pub struct Answer<'a> {

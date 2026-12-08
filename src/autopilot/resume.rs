@@ -11,6 +11,7 @@ use chrono::Utc;
 use super::config::GONE_AFTER_SECS;
 use super::{Ctx, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::question::{MARKER, RELAY_PREFIX, SENT_ON_RESUME, pending_question};
 use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
 use crate::domain::time::{now_iso, parse_iso};
 use crate::domain::worker::WorkerState;
@@ -86,8 +87,34 @@ fn working(ctx: &Ctx, task_id: &str) -> Result<bool, String> {
     Ok(card.is_some_and(|c| matches!(c.status.as_str(), "analyst" | "in_progress")))
 }
 
-/// The prompt of a resumed agent: what happened, where the card is, then the first brief.
-fn prompt(ctx: &Ctx, task_id: &str) -> String {
+/// What the resume prompt says about the lost agent's open question, if it had one: the
+/// question, then the human's answer or a request to ask again. `true` when it holds an
+/// answer.
+fn open_question(ctx: &Ctx, w: &Worker) -> Result<Option<(String, bool)>, String> {
+    let rows = ctx
+        .store
+        .read(|c| history::for_task(c, &w.task_id, None))
+        .map_err(es)?;
+    let Some(p) = pending_question(&rows, &w.started) else {
+        return Ok(None);
+    };
+    let mut text = format!(
+        "\n\nBefore the restart you asked the human: {}\n\n",
+        p.question
+    );
+    match &p.answer {
+        Some(answer) => text.push_str(&format!("{RELAY_PREFIX}{answer}")),
+        None => text.push_str(&format!(
+            "There is no answer yet. If you still need one, end your turn with a line \
+             starting with `{MARKER}` and the question again."
+        )),
+    }
+    Ok(Some((text, p.answer.is_some())))
+}
+
+/// The prompt of a resumed agent: what happened, where the card is, the first brief, then
+/// the open question.
+fn prompt(ctx: &Ctx, task_id: &str, question: Option<&str>) -> String {
     let brief = std::fs::read_to_string(ctx.cfg.data_dir.join(format!("briefs/{task_id}.md")))
         .unwrap_or_default();
     let mut text = format!(
@@ -101,6 +128,9 @@ fn prompt(ctx: &Ctx, task_id: &str) -> String {
         text.push_str(" The original brief follows.\n\n");
         text.push_str(brief.trim_end());
     }
+    if let Some(q) = question {
+        text.push_str(q);
+    }
     text
 }
 
@@ -109,10 +139,10 @@ fn prompt(ctx: &Ctx, task_id: &str) -> String {
 /// `se` is an error: nothing changes and the next pass tries again.
 fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     let wt = w.worktree.as_deref().unwrap_or_default();
-    let answer = match ctx
-        .se()
-        .layout_run_tabs(wt, &w.label, &prompt(ctx, &w.task_id))
-    {
+    let question = open_question(ctx, w)?;
+    let text = prompt(ctx, &w.task_id, question.as_ref().map(|q| q.0.as_str()));
+    let answered = question.is_some_and(|q| q.1);
+    let answer = match ctx.se().layout_run_tabs(wt, &w.label, &text) {
         Ok(a) => a,
         Err(e) if is_refusal(&e) => return Err(e),
         Err(e) => {
@@ -133,6 +163,9 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
                 return Ok(false);
             }
             task_ops::comment(tx, &w.task_id, &comment, AUTOPILOT_ACTOR)?;
+            if answered {
+                task_ops::comment(tx, &w.task_id, SENT_ON_RESUME, AUTOPILOT_ACTOR)?;
+            }
             Ok(true)
         })
         .map_err(es)
