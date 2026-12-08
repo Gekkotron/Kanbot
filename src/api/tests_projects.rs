@@ -153,6 +153,43 @@ async fn patch_project_fields_and_presence_semantics() {
     );
 }
 
+/// The sidebar's drag-and-drop reorder: PATCH `sort_order` on each moved project, then the
+/// list follows (sort_order, name) and every change is published for other browsers.
+#[tokio::test]
+async fn patch_sort_order_reorders_the_project_list() {
+    let h = Harness::new();
+    for id in ["bravo", "charlie"] {
+        h.post("/api/projects", json!({"id": id, "name": id})).await;
+    }
+    let ids = |body: &serde_json::Value| -> Vec<String> {
+        body["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, before) = h.get("/api/projects").await;
+    assert_eq!(ids(&before), ["default", "bravo", "charlie"]);
+    let mut rx = h.state.hub.subscribe();
+    for (id, order) in [("charlie", 0), ("default", 1), ("bravo", 2)] {
+        let (code, p) = h
+            .req(
+                "PATCH",
+                &format!("/api/projects/{id}"),
+                Some(json!({"sort_order": order})),
+            )
+            .await;
+        assert_eq!(
+            (code, p["sort_order"].as_i64()),
+            (StatusCode::OK, Some(order))
+        );
+        assert_eq!(rx.try_recv().unwrap(), json!({"type": "project", "id": id}));
+    }
+    let (_, after) = h.get("/api/projects").await;
+    assert_eq!(ids(&after), ["charlie", "default", "bravo"]);
+}
+
 #[tokio::test]
 async fn patch_project_errors() {
     let h = Harness::new();
