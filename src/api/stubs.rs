@@ -8,7 +8,6 @@ use super::errors::{ApiError, ApiResult};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
-        .route("/api/tasks/{id}/review", post(refuse))
         .route("/api/stats", get(refuse))
         .route("/api/projects/{id}/plan-candidates", get(refuse))
         .route("/api/projects/{id}/source", get(refuse).delete(refuse))

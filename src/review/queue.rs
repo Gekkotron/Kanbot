@@ -1,0 +1,372 @@
+//! The review job queue (docs/BEHAVIOR.md, A.2.2): one job per card, FIFO, at most
+//! `max_reviewers` running, at most [`REVIEW_MAX_RUNS`] runs per card, exit 75 not counted.
+//!
+//! The `command_jobs` and `command_runs` tables are the truth: every decision is one
+//! transaction, so a restarted server finds the queue as it was. Memory only holds what the
+//! tables cannot: the handles of the children this process started (their exit codes) and
+//! the last finished jobs. A job started before a restart is followed by pid and process
+//! start time (`ps -o lstart=`), so a reused pid is never mistaken for the review.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{Mode, REVIEW_KEY, REVIEW_MAX_RUNS, REVIEW_RULE, ReviewConfig};
+use crate::domain::time::{now_iso, parse_iso};
+use crate::ext::Cmd;
+use crate::ext::cmd::{CmdSpec, Detached};
+use crate::live::ws::Hub;
+use crate::store::command_ops::{self, JobRow};
+use crate::store::{Result, Store, settings, task_ops, tasks};
+
+/// A queued job older than this is dropped when the server restarts.
+const ORPHAN_TTL_SECS: i64 = 7 * 24 * 3600;
+/// How many finished jobs are remembered.
+const HISTORY_KEPT: usize = 20;
+/// Actor of the move to Blocked when the run budget is spent.
+const QUEUE_ACTOR: &str = "automation";
+const PS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What `submit` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Submitted {
+    Started,
+    Queued,
+    AlreadyRunning,
+    AlreadyQueued,
+    /// The card already ran this many times: it was moved to Blocked instead.
+    MaxRuns(i64),
+}
+
+/// A finished job, as the status keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finished {
+    pub ts: String,
+    pub task_id: String,
+    pub pid: Option<i64>,
+    pub rc: Option<i32>,
+}
+
+pub struct ReviewService {
+    pub(super) store: Store,
+    pub(super) cmd: Arc<dyn Cmd>,
+    hub: Hub,
+    pub cfg: ReviewConfig,
+    pub(super) att_dir: PathBuf,
+    /// Serialises the decisions of one process: submit, start, finish, drain.
+    gate: Mutex<()>,
+    /// The children this process started, by card.
+    live: Mutex<HashMap<String, Arc<Detached>>>,
+    finished: Mutex<VecDeque<Finished>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl ReviewService {
+    pub fn new(
+        store: Store,
+        cmd: Arc<dyn Cmd>,
+        hub: Hub,
+        cfg: ReviewConfig,
+        att_dir: PathBuf,
+    ) -> Arc<Self> {
+        Arc::new(ReviewService {
+            store,
+            cmd,
+            hub,
+            cfg,
+            att_dir,
+            gate: Mutex::new(()),
+            live: Mutex::default(),
+            finished: Mutex::default(),
+        })
+    }
+
+    fn publish_jobs(&self, task_id: &str) {
+        self.hub.publish(json!({"type": "jobs", "id": task_id}));
+    }
+
+    /// Queue or start a review of `task_id`.
+    pub fn submit(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        title: &str,
+        mode: Mode,
+    ) -> Result<Submitted> {
+        let _gate = lock(&self.gate);
+        let ctx = json!({
+            "task_id": task_id, "mode": mode.as_str(), "project_id": project_id, "title": title
+        })
+        .to_string();
+        let outcome = self.store.write(|tx| {
+            if let Some(job) = command_ops::get_job(tx, REVIEW_KEY, task_id)? {
+                return Ok(if job.running {
+                    Submitted::AlreadyRunning
+                } else {
+                    Submitted::AlreadyQueued
+                });
+            }
+            let runs = command_ops::runs(tx, REVIEW_KEY, task_id)?;
+            if runs >= REVIEW_MAX_RUNS {
+                let note = format!(
+                    "'{REVIEW_RULE}' already ran {runs} times for this task \
+(max_runs={REVIEW_MAX_RUNS}); not launching again. Move the card out of Blocked to allow new runs."
+                );
+                task_ops::move_to(tx, task_id, "blocked", QUEUE_ACTOR, Some(&note), None, None)?;
+                return Ok(Submitted::MaxRuns(runs));
+            }
+            let s = settings::current(tx)?;
+            let running = command_ops::list_jobs(tx, REVIEW_KEY)?
+                .iter()
+                .filter(|j| j.running)
+                .count() as i64;
+            if s.automation_paused || running >= s.max_reviewers {
+                command_ops::insert_queued(tx, REVIEW_KEY, task_id, REVIEW_RULE, &ctx)?;
+                Ok(Submitted::Queued)
+            } else {
+                command_ops::insert_running(tx, REVIEW_KEY, task_id, REVIEW_RULE, &ctx)?;
+                command_ops::bump_runs(tx, REVIEW_KEY, task_id, 1)?;
+                Ok(Submitted::Started)
+            }
+        })?;
+        if outcome == Submitted::Started {
+            self.spawn(task_id, mode);
+        }
+        self.publish_jobs(task_id);
+        Ok(outcome)
+    }
+
+    /// Start `kanbot review <card> <mode>` in its own session and record its process. A
+    /// spawn failure finishes the job without counting the run.
+    fn spawn(&self, task_id: &str, mode: Mode) {
+        let log = self.cfg.log_dir.join("review.log");
+        let mut spec = CmdSpec::new(&self.cfg.exe)
+            .args(["review", task_id, mode.as_str()])
+            .env("KANBAN_URL", &self.cfg.board_url);
+        if self.cfg.lang_fallback {
+            spec = spec.env("LANG", "en_US.UTF-8");
+        }
+        match self.cmd.spawn_detached(&spec, &log) {
+            Ok(handle) => {
+                let pid = handle.pid;
+                let started = self.proc_start(pid);
+                let saved = self.store.write(|tx| {
+                    command_ops::set_process(
+                        tx,
+                        REVIEW_KEY,
+                        task_id,
+                        i64::from(pid),
+                        started.as_deref(),
+                    )
+                });
+                if let Err(e) = saved {
+                    tracing::warn!("review: could not record the process of {task_id}: {e}");
+                }
+                lock(&self.live).insert(task_id.to_string(), Arc::new(handle));
+            }
+            Err(e) => {
+                tracing::warn!("review: could not start the job for {task_id}: {e}");
+                self.finish(task_id, None, true);
+            }
+        }
+    }
+
+    /// `ps -o lstart= -p <pid>`: when the process started, as text. With the pid it
+    /// identifies the process across restarts.
+    fn proc_start(&self, pid: u32) -> Option<String> {
+        let spec = CmdSpec::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .timeout(PS_TIMEOUT);
+        let out = self.cmd.run(&spec).ok().filter(|o| o.success())?;
+        let text = out.stdout.trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The process `pid` started at `proc_start` is still there.
+    fn same_process(&self, pid: Option<i64>, proc_start: Option<&str>) -> bool {
+        let (Some(pid), Some(want)) = (pid.and_then(|p| u32::try_from(p).ok()), proc_start) else {
+            return false;
+        };
+        self.proc_start(pid).as_deref() == Some(want)
+    }
+
+    /// A job ended. An exit code of 75 (try again later) or a failed spawn does not count
+    /// as a run. The code is kept; the row goes away.
+    fn finish(&self, task_id: &str, rc: Option<i32>, spawn_failed: bool) {
+        let pid = self
+            .store
+            .write(|tx| {
+                let pid = command_ops::get_job(tx, REVIEW_KEY, task_id)?.and_then(|j| j.pid);
+                if rc == Some(super::flow::EXIT_RETRY_LATER) || spawn_failed {
+                    command_ops::bump_runs(tx, REVIEW_KEY, task_id, -1)?;
+                }
+                command_ops::set_rc(tx, REVIEW_KEY, task_id, rc)?;
+                command_ops::delete_job(tx, REVIEW_KEY, task_id)?;
+                Ok(pid)
+            })
+            .unwrap_or_else(|e| {
+                tracing::warn!("review: could not finish the job of {task_id}: {e}");
+                None
+            });
+        lock(&self.live).remove(task_id);
+        if rc.is_some_and(|c| c != 0) {
+            tracing::warn!("review: kanbot review {task_id} exited {rc:?}");
+        }
+        let mut done = lock(&self.finished);
+        done.push_front(Finished {
+            ts: now_iso(),
+            task_id: task_id.to_string(),
+            pid,
+            rc,
+        });
+        done.truncate(HISTORY_KEPT);
+        drop(done);
+        self.publish_jobs(task_id);
+    }
+
+    /// Start queued jobs, oldest first, while there are free reviewer slots and automation
+    /// is not paused.
+    fn drain_locked(&self) {
+        loop {
+            let next = self.store.write(|tx| {
+                let s = settings::current(tx)?;
+                if s.automation_paused {
+                    return Ok(None);
+                }
+                let jobs = command_ops::list_jobs(tx, REVIEW_KEY)?;
+                let running = jobs.iter().filter(|j| j.running).count() as i64;
+                let Some(job) = jobs.into_iter().find(|j| !j.running) else {
+                    return Ok(None);
+                };
+                if running >= s.max_reviewers {
+                    return Ok(None);
+                }
+                command_ops::mark_running(tx, REVIEW_KEY, &job.task_id)?;
+                command_ops::bump_runs(tx, REVIEW_KEY, &job.task_id, 1)?;
+                Ok(Some(job))
+            });
+            let job = match next {
+                Ok(Some(job)) => job,
+                Ok(None) => return,
+                Err(e) => {
+                    tracing::warn!("review: could not drain the queue: {e}");
+                    return;
+                }
+            };
+            match mode_of(&job) {
+                Some(mode) => self.spawn(&job.task_id, mode),
+                None => {
+                    tracing::warn!("review: dropping the job of {}: no mode", job.task_id);
+                    self.finish(&job.task_id, None, true);
+                }
+            }
+            self.publish_jobs(&job.task_id);
+        }
+    }
+
+    /// `max_reviewers` changed (it is already stored): start what now fits.
+    pub fn apply_limit(&self) {
+        let _gate = lock(&self.gate);
+        self.drain_locked();
+    }
+
+    /// One look at the running jobs: finish the ones that ended, then drain the queue.
+    pub fn tick(&self) {
+        let _gate = lock(&self.gate);
+        let rows = self
+            .store
+            .read(|c| command_ops::list_jobs(c, REVIEW_KEY))
+            .unwrap_or_default();
+        for row in rows.iter().filter(|r| r.running) {
+            let handle = lock(&self.live).get(&row.task_id).cloned();
+            match handle {
+                Some(h) => {
+                    if let Some(code) = h.poll() {
+                        self.finish(&row.task_id, code, false);
+                    }
+                }
+                None if !self.same_process(row.pid, row.proc_start.as_deref()) => {
+                    self.finish(&row.task_id, None, false);
+                }
+                None => {}
+            }
+        }
+        self.drain_locked();
+    }
+
+    /// After a restart: running jobs are kept only when their pid is alive and started at
+    /// the recorded time (the next tick follows them); queued jobs of a deleted or archived
+    /// card, or older than seven days, are dropped; then the queue is drained.
+    pub fn restore(&self) {
+        let _gate = lock(&self.gate);
+        let rows = self
+            .store
+            .read(|c| command_ops::list_jobs(c, REVIEW_KEY))
+            .unwrap_or_default();
+        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(ORPHAN_TTL_SECS);
+        for row in rows {
+            let keep = if row.running {
+                self.same_process(row.pid, row.proc_start.as_deref())
+            } else {
+                self.queued_job_is_live(&row, cutoff)
+            };
+            if !keep {
+                let dropped = self
+                    .store
+                    .write(|tx| command_ops::delete_job(tx, REVIEW_KEY, &row.task_id));
+                if let Err(e) = dropped {
+                    tracing::warn!("review: could not drop the job of {}: {e}", row.task_id);
+                }
+                self.publish_jobs(&row.task_id);
+            }
+        }
+        self.drain_locked();
+    }
+
+    fn queued_job_is_live(&self, row: &JobRow, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
+        let fresh = parse_iso(&row.queued_at).is_some_and(|t| t >= cutoff);
+        let card = self
+            .store
+            .read(|c| tasks::get(c, &self.att_dir, &row.task_id, Some(0)));
+        fresh && matches!(card, Ok(Some(t)) if t.archived_at.is_none())
+    }
+
+    /// The queue as `commands` reports it: running, queued and the last finished jobs.
+    pub fn status(&self) -> Value {
+        let rows = self
+            .store
+            .read(|c| command_ops::list_jobs(c, REVIEW_KEY))
+            .unwrap_or_default();
+        let running: Vec<Value> = rows
+            .iter()
+            .filter(|r| r.running)
+            .map(|r| json!({"rule": r.rule_name, "task_id": r.task_id, "pid": r.pid, "started_at": r.started_at}))
+            .collect();
+        let queued: Vec<Value> = rows
+            .iter()
+            .filter(|r| !r.running)
+            .map(|r| json!({"rule": r.rule_name, "task_id": r.task_id, "queued_at": r.queued_at}))
+            .collect();
+        let finished: Vec<Value> = lock(&self.finished)
+            .iter()
+            .map(|f| json!({"ts": f.ts, "rule": REVIEW_RULE, "task_id": f.task_id, "pid": f.pid, "rc": f.rc}))
+            .collect();
+        json!({"running": running, "queued": queued, "orphaned": [], "finished": finished})
+    }
+}
+
+/// The mode a job was submitted with, from its `ctx`.
+fn mode_of(job: &JobRow) -> Option<Mode> {
+    let ctx: Value = serde_json::from_str(&job.ctx).ok()?;
+    Mode::parse(ctx.get("mode")?.as_str()?)
+}
+
+#[cfg(test)]
+#[path = "queue_tests.rs"]
+mod tests;

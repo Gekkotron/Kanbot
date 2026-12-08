@@ -37,10 +37,25 @@ fn help_lists_every_subcommand() {
 #[test]
 fn unbuilt_subcommand_fails_loudly() {
     kanbot()
-        .args(["review", "T-001", "button"])
+        .args(["service", "status"])
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("kanbot review: not built yet"));
+        .stderr(predicate::str::contains("kanbot service: not built yet"));
+}
+
+/// The review refuses to start without a GitHub user, before it runs `gh` or `git`. The
+/// board URL points at a closed port, so nothing real is reached.
+#[test]
+fn review_without_a_github_user_exits_1() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    kanbot()
+        .args(["review", "T-001", "button"])
+        .env("KANBAN_DATA_DIR", dir.path())
+        .env("KANBAN_URL", "http://127.0.0.1:1")
+        .env_remove("KANBAN_GH_USER")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("could not comment on T-001"));
 }
 
 /// A throwaway database created by the store, so doctor and vacuum have a file to read.

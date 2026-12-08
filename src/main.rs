@@ -11,6 +11,7 @@ use kanbot::config::{Config, env_var, expand_home};
 use kanbot::maintenance;
 use kanbot::mcp::connect::ConnectEnv;
 use kanbot::mcp::connect_all::{self, RunOptions};
+use kanbot::review::Mode;
 use kanbot::serve::listen_addr;
 
 fn main() -> ExitCode {
@@ -25,6 +26,15 @@ fn run(cli: Cli) -> ExitCode {
         Command::Vacuum { db } => with_db(db, maintenance::vacuum),
         Command::Serve { host, port } => serve(host, port),
         Command::Mcp => mcp(),
+        Command::Review { card, mode } => {
+            let mode = match mode {
+                cli::ReviewMode::Button => Mode::Button,
+                cli::ReviewMode::Auto => Mode::Auto,
+            };
+            // The exit code is the contract with the queue: 75 is not counted as a run.
+            let code = kanbot::review::cli::run(&card, mode);
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
         Command::Connect {
             dir,
             project,

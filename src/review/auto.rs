@@ -1,0 +1,233 @@
+//! When a review starts (docs/BEHAVIOR.md, A.2.1): the refusal reasons of Review & merge,
+//! the automatic review of a green Testing card in an Auto-merge project, and the GitHub
+//! CI sweep for cards whose worker never reported a status.
+
+use std::sync::Arc;
+
+use rusqlite::Connection;
+
+use super::queue::{ReviewService, Submitted};
+use super::{AUTO_KEY, Mode, REVIEW_KEY};
+use crate::autopilot::discover::NO_GH_USER;
+use crate::domain::ci::ci_state_buckets;
+use crate::ext::gh::Gh;
+use crate::store::tasks::{ListQuery, Task};
+use crate::store::{Result, command_ops, projects, settings, tasks};
+
+/// The card's PR: the agent status's `pr_url`, else the first `pr` link.
+pub fn pr_url_for(task: &Task) -> Option<String> {
+    task.agent
+        .as_ref()
+        .and_then(|a| a.pr_url.clone())
+        .filter(|u| !u.is_empty())
+        .or_else(|| {
+            task.links
+                .iter()
+                .find(|l| l.type_ == "pr")
+                .map(|l| l.value.clone())
+        })
+}
+
+impl ReviewService {
+    /// Why Review & merge cannot start for this card, or `None`.
+    pub fn refusal(&self, conn: &Connection, task: &Task) -> Result<Option<String>> {
+        if task.archived_at.is_some() {
+            return Ok(Some("card is archived".into()));
+        }
+        if task.status != "testing" {
+            return Ok(Some(format!(
+                "card must be in testing (is {})",
+                task.status
+            )));
+        }
+        if pr_url_for(task).is_none() {
+            return Ok(Some("card has no PR (agent status or pr link)".into()));
+        }
+        if command_ops::get_job(conn, REVIEW_KEY, &task.id)?.is_some() {
+            return Ok(Some(
+                "a review is already queued or running for this card".into(),
+            ));
+        }
+        if self.cfg.gh_user.is_none() {
+            return Ok(Some(NO_GH_USER.into()));
+        }
+        Ok(None)
+    }
+
+    /// Queue or start a review of `task`.
+    pub fn submit_review(&self, task: &Task, mode: Mode) -> Result<Submitted> {
+        self.submit(&task.id, &task.project_id, &task.title, mode)
+    }
+
+    fn load(&self, task_id: &str) -> Result<Option<Task>> {
+        self.store
+            .read(|c| tasks::get(c, &self.att_dir, task_id, Some(0)))
+    }
+
+    /// Submit an `auto` review when the project opted in and CI is green: the worker's
+    /// status says so, or `github_ci` (`(pr_url, state)` read from GitHub) says `success`
+    /// for the card's current PR. Fires at most once per stay in Testing (anchored on
+    /// `moved_at`, which has 1 s resolution). `true` when a review was submitted. Never
+    /// fails: a trigger must not break its caller.
+    pub fn maybe_auto_review(&self, task_id: &str, github_ci: Option<(&str, &str)>) -> bool {
+        match self.try_auto_review(task_id, github_ci) {
+            Ok(submitted) => submitted,
+            Err(e) => {
+                tracing::warn!("auto review of {task_id} failed: {e}");
+                false
+            }
+        }
+    }
+
+    fn try_auto_review(&self, task_id: &str, github_ci: Option<(&str, &str)>) -> Result<bool> {
+        let Some(task) = self.load(task_id)? else {
+            return Ok(false);
+        };
+        if task.status != "testing" || task.archived_at.is_some() {
+            return Ok(false);
+        }
+        let (project, paused) = self.store.read(|c| {
+            Ok((
+                projects::get(c, &task.project_id)?,
+                settings::current(c)?.automation_paused,
+            ))
+        })?;
+        if !project.is_some_and(|p| p.auto_merge) || paused {
+            return Ok(false);
+        }
+        let Some(url) = pr_url_for(&task) else {
+            return Ok(false);
+        };
+        let worker_green = task
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.ci.as_deref() == Some("success"));
+        let github_green = github_ci == Some((url.as_str(), "success"));
+        if !(worker_green || github_green) {
+            return Ok(false);
+        }
+        let (refused, fired) = self.store.read(|c| {
+            Ok((
+                self.refusal(c, &task)?,
+                command_ops::last_fired(c, AUTO_KEY, &task.id, &task.moved_at)?,
+            ))
+        })?;
+        if refused.is_some() || fired.is_some() {
+            return Ok(false);
+        }
+        self.submit_review(&task, Mode::Auto)?;
+        self.store
+            .write(|tx| command_ops::record_firing(tx, AUTO_KEY, &task.id, &task.moved_at))?;
+        Ok(true)
+    }
+
+    /// `(task id, PR url)` of the cards whose CI must be read from GitHub: Testing cards of
+    /// Auto-merge projects with a PR whose worker status does not already say CI is green
+    /// (that path triggers on its own), not yet auto-reviewed during this stay in Testing and
+    /// with no review queued or running. `only` limits it to one card.
+    pub fn github_candidates(&self, only: Option<&str>) -> Result<Vec<(String, String)>> {
+        self.store.read(|c| {
+            if settings::current(c)?.automation_paused {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for project in projects::list(c, false)?.iter().filter(|p| p.auto_merge) {
+                let q = ListQuery {
+                    status: Some("testing"),
+                    project_id: Some(&project.id),
+                    ..ListQuery::default()
+                };
+                for listed in tasks::list(c, &self.att_dir, &q)? {
+                    if only.is_some_and(|id| id != listed.id) {
+                        continue;
+                    }
+                    // The list carries no agent status; the full card does.
+                    let Some(task) = tasks::get(c, &self.att_dir, &listed.id, Some(0))? else {
+                        continue;
+                    };
+                    let green = task
+                        .agent
+                        .as_ref()
+                        .is_some_and(|a| a.ci.as_deref() == Some("success"));
+                    let Some(url) = pr_url_for(&task) else {
+                        continue;
+                    };
+                    if green
+                        || self.refusal(c, &task)?.is_some()
+                        || command_ops::last_fired(c, AUTO_KEY, &task.id, &task.moved_at)?.is_some()
+                    {
+                        continue;
+                    }
+                    out.push((task.id.clone(), url));
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// GitHub's CI state of each PR, failing closed: no `gh` login or an error reads as
+    /// `none`. Blocking: runs `gh`.
+    pub fn github_ci_states(&self, urls: &[String]) -> Vec<(String, &'static str)> {
+        let gh = Gh::new(
+            &*self.cmd,
+            self.cfg.path_appended(),
+            self.cfg.gh_user.clone(),
+        );
+        if let Err(e) = gh.review_token() {
+            tracing::warn!("auto review: no gh client: {e}");
+            return urls.iter().map(|u| (u.clone(), "none")).collect();
+        }
+        urls.iter()
+            .map(|url| match gh.checks(url) {
+                Ok(checks) => (url.clone(), ci_state_buckets(&checks)),
+                Err(e) => {
+                    tracing::warn!("auto review: gh pr checks {url} failed: {e}");
+                    (url.clone(), "none")
+                }
+            })
+            .collect()
+    }
+
+    /// Start an auto review for each candidate whose PR is green on GitHub; the ids of the
+    /// cards a review was submitted for. Never fails.
+    pub fn sweep_github_ci(&self, only: Option<&str>) -> Vec<String> {
+        let cands = match self.github_candidates(only) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("auto review sweep failed: {e}");
+                return Vec::new();
+            }
+        };
+        if cands.is_empty() {
+            return Vec::new();
+        }
+        let mut urls: Vec<String> = cands.iter().map(|(_, u)| u.clone()).collect();
+        urls.sort();
+        urls.dedup();
+        let states = self.github_ci_states(&urls);
+        cands
+            .into_iter()
+            .filter(|(id, url)| {
+                let state = states
+                    .iter()
+                    .find(|(u, _)| u == url)
+                    .map_or("none", |(_, s)| *s);
+                self.maybe_auto_review(id, Some((url, state)))
+            })
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Read one card's PR CI from GitHub in the background.
+    pub fn check_github_soon(self: &Arc<Self>, task_id: &str) {
+        let me = Arc::clone(self);
+        let id = task_id.to_string();
+        std::thread::spawn(move || {
+            me.sweep_github_ci(Some(&id));
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "auto_tests.rs"]
+mod tests;

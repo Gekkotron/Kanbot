@@ -15,6 +15,7 @@ mod errors;
 mod openapi;
 mod pages;
 mod projects;
+mod review;
 mod settings;
 mod stubs;
 mod task_extras;
@@ -40,6 +41,7 @@ use crate::config::{Config, env_var};
 use crate::hooks::{Hooks, NoHooks};
 use crate::live::ws::{self, Hub, origin_allowed};
 use crate::mcp::connect::ConnectEnv;
+use crate::review::queue::ReviewService;
 use crate::store::DefaultProject;
 use crate::store::Store;
 
@@ -119,6 +121,8 @@ pub struct AppState {
     pub cfg: Arc<ApiConfig>,
     /// The autopilot's runner; `None` when it was not started.
     pub autopilot: Option<Arc<Runner>>,
+    /// The review queue; `None` when it was not started.
+    pub review: Option<Arc<ReviewService>>,
 }
 
 impl AppState {
@@ -130,7 +134,13 @@ impl AppState {
             hooks: Arc::new(NoHooks),
             cfg: Arc::new(cfg),
             autopilot: None,
+            review: None,
         }
+    }
+
+    pub fn with_review(mut self, review: Arc<ReviewService>) -> Self {
+        self.review = Some(review);
+        self
     }
 
     pub fn with_autopilot(mut self, runner: Arc<Runner>) -> Self {
@@ -211,6 +221,7 @@ pub fn router(state: AppState) -> Router {
         .merge(settings::routes())
         .merge(autopilot::routes())
         .merge(connect::routes())
+        .merge(review::routes())
         .merge(stubs::routes())
         .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
@@ -243,6 +254,8 @@ mod tests_connect;
 mod tests_misc;
 #[cfg(test)]
 mod tests_projects;
+#[cfg(test)]
+mod tests_review;
 #[cfg(test)]
 mod tests_task_extras;
 #[cfg(test)]

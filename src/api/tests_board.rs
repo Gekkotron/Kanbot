@@ -292,7 +292,6 @@ async fn openapi_lists_the_routes() {
 async fn routes_of_later_phases_answer_501() {
     let h = Harness::new();
     let cases = [
-        ("POST", "/api/tasks/T-001/review"),
         ("GET", "/api/stats"),
         ("GET", "/api/projects/default/plan-candidates"),
         ("GET", "/api/projects/default/source"),

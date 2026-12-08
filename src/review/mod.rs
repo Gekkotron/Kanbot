@@ -7,6 +7,7 @@
 //! re-attaches to them after a restart. Everything outside the process goes through
 //! [`crate::ext::Cmd`], so tests use a fake.
 
+pub mod auto;
 pub mod board;
 pub mod ci;
 pub mod cli;
@@ -15,10 +16,16 @@ pub mod core;
 pub mod deps;
 pub mod fix;
 pub mod flow;
+pub mod hooks;
 pub mod merge;
+pub mod queue;
+pub mod serve;
+pub mod start;
 
 pub use config::ReviewConfig;
 
+#[cfg(test)]
+pub(crate) mod fixture;
 #[cfg(test)]
 pub(crate) mod testutil;
 

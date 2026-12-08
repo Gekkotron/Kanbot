@@ -16,6 +16,9 @@ use crate::autopilot::runner::{AutopilotHooks, Runner};
 use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::ext::FakeCmd;
 use crate::hooks::NoHooks;
+use crate::review::ReviewConfig;
+use crate::review::hooks::ReviewHooks;
+use crate::review::queue::ReviewService;
 use crate::store::task_ops::{self, NewTask};
 use crate::store::{DefaultProject, OpenMode, Store};
 
@@ -69,6 +72,30 @@ impl Harness {
             .clone()
             .with_hooks(Arc::new(AutopilotHooks::new(runner.clone())))
             .with_autopilot(runner);
+        (self, fake)
+    }
+
+    /// Start a review queue on this board whose every external command goes to the returned
+    /// fake; started reviews stay running until the test releases them. The board's hooks
+    /// become the review's.
+    pub fn with_review(mut self, tweak: impl FnOnce(&mut ReviewConfig)) -> (Self, Arc<FakeCmd>) {
+        let mut cfg = ReviewConfig::for_tests(self._dir.path());
+        cfg.exe = "/opt/kanbot".into();
+        tweak(&mut cfg);
+        let fake = Arc::new(FakeCmd::new());
+        fake.hold_detached();
+        let svc = ReviewService::new(
+            self.state.store.clone(),
+            fake.clone(),
+            self.state.hub.clone(),
+            cfg,
+            self.state.cfg.attachments_dir.clone(),
+        );
+        self.state = self
+            .state
+            .clone()
+            .with_hooks(Arc::new(ReviewHooks::new(svc.clone())))
+            .with_review(svc);
         (self, fake)
     }
 
