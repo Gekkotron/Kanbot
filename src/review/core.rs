@@ -1,0 +1,189 @@
+//! The pure part of the review runner: prompts, the verdict, comment texts and the
+//! usage-limit detector (docs/BEHAVIOR.md, A.2.3 and A.2.4). No process, no network.
+
+use std::sync::OnceLock;
+
+use regex::Regex;
+use serde_json::{Value, json};
+
+/// The tools the headless claude may never use, whatever the permission mode.
+pub const DENIED_TOOLS: [&str; 3] = [
+    "Bash(git push:*)",
+    "Bash(gh pr merge:*)",
+    "Bash(git rebase:*)",
+];
+
+/// The JSON schema of the review verdict, passed to `claude --json-schema`.
+pub fn verdict_schema() -> Value {
+    json!({
+        "type": "object",
+        "required": ["findings"],
+        "properties": {
+            "findings": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["severity", "file", "summary"],
+                    "properties": {
+                        "severity": {"enum": ["important", "nit"]},
+                        "file": {"type": "string"},
+                        "line": {"type": ["integer", "null"]},
+                        "summary": {"type": "string"}
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub severity: String,
+    pub file: String,
+    pub line: Option<i64>,
+    pub summary: String,
+}
+
+/// What the review said: the findings, or why they could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Findings(Vec<Finding>),
+    Unreadable(String),
+}
+
+/// The text of the review prompt for a pull request.
+pub fn review_prompt(pr_url: &str, pr_number: i64) -> String {
+    format!(
+        "Review pull request {pr_url} for correctness bugs before it is merged. \
+The PR head is checked out in the current directory; read the diff with \
+`gh pr diff {pr_number}` and read the surrounding code as needed. \
+Look for real defects: logic errors, broken edge cases, crashes, races, data loss, \
+security problems, and violations of the repo's CLAUDE.md rules. \
+Verify each finding against the code before reporting it. \
+Report every finding in the structured output: severity 'important' for a bug that \
+must be fixed before merge, 'nit' for anything else (style, minor cleanups). \
+An empty findings list means the PR is clean. \
+Do not edit any file and do not post anything to GitHub."
+    )
+}
+
+/// The fix prompt: the findings, then the standing instructions.
+pub fn fix_prompt(findings_text: &str, coauthor: &str) -> String {
+    format!(
+        "{findings_text}\n\n\
+Fix only these. Run the repo's checks; its dependencies are already installed when \
+it has a lockfile, so install nothing else. CI after the push is the real \
+verification. Commit your changes (git commit; the \
+author identity is already set) with a message ending with the line \
+`Co-Authored-By: {coauthor}`. \
+Do not push, do not merge, do not rebase, do not post to GitHub."
+    )
+}
+
+fn text_of(claude: &Value) -> String {
+    claude
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(300)
+        .collect()
+}
+
+/// Read the JSON claude printed. Strict: a failed run, a missing `findings` list or any
+/// bad item makes the whole verdict unreadable. A boolean is not a line number.
+pub fn parse_verdict(claude: &Value) -> Verdict {
+    let err = {
+        let t = text_of(claude);
+        if t.is_empty() {
+            "no structured_output".to_string()
+        } else {
+            t
+        }
+    };
+    if claude
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Verdict::Unreadable(err);
+    }
+    let Some(raw) = claude
+        .get("structured_output")
+        .and_then(|o| o.get("findings"))
+        .and_then(Value::as_array)
+    else {
+        return Verdict::Unreadable(err);
+    };
+    let mut findings = Vec::new();
+    for item in raw {
+        let sev = item.get("severity").and_then(Value::as_str);
+        let file = item.get("file").and_then(Value::as_str);
+        let summary = item.get("summary").and_then(Value::as_str);
+        match (sev, file, summary) {
+            (Some(sev @ ("important" | "nit")), Some(file), Some(summary)) => {
+                findings.push(Finding {
+                    severity: sev.to_string(),
+                    file: file.to_string(),
+                    line: item.get("line").and_then(Value::as_i64),
+                    summary: summary.to_string(),
+                });
+            }
+            _ => return Verdict::Unreadable(err),
+        }
+    }
+    Verdict::Findings(findings)
+}
+
+/// The findings that must be fixed before merge.
+pub fn blocking(findings: &[Finding]) -> Vec<Finding> {
+    findings
+        .iter()
+        .filter(|f| f.severity == "important")
+        .cloned()
+        .collect()
+}
+
+fn finding_line(f: &Finding) -> String {
+    let at = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+    format!("[{}] {}{at} — {}", f.severity, f.file, f.summary)
+}
+
+/// `🔍 review round N: clean`, or the header and one line per finding.
+pub fn findings_comment(round: u32, findings: &[Finding]) -> String {
+    let head = format!("🔍 review round {round}");
+    if findings.is_empty() {
+        return format!("{head}: clean");
+    }
+    let mut lines = vec![format!("{head}:")];
+    lines.extend(findings.iter().map(finding_line));
+    lines.join("\n")
+}
+
+/// The finding lines alone, as the fix brief lists them.
+pub fn findings_text(findings: &[Finding]) -> String {
+    findings
+        .iter()
+        .map(finding_line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn usage_limit_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b",
+        )
+        .expect("static regex")
+    })
+}
+
+/// Whether claude's output says the account's usage or rate limit was hit.
+pub fn is_usage_limit(text: &str) -> bool {
+    usage_limit_re().is_match(text)
+}
+
+#[cfg(test)]
+#[path = "core_tests.rs"]
+mod tests;

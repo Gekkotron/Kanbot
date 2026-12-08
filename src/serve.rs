@@ -7,9 +7,12 @@ use crate::api::{ApiConfig, AppState, router, split_list};
 use crate::autopilot::runner::{AutopilotHooks, Runner};
 use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::config::{Config, env_var};
-use crate::ext::SystemCmd;
-use crate::hooks::NoHooks;
+use crate::ext::{Cmd, SystemCmd};
+use crate::hooks::{Combined, Hooks};
 use crate::live::Tail;
+use crate::review::ReviewConfig;
+use crate::review::hooks::ReviewHooks;
+use crate::review::queue::ReviewService;
 use crate::store::{OpenMode, Store, import};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
@@ -71,18 +74,36 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     if env_var("KANBAN_URL").is_none() {
         autopilot_cfg.board_url = board_url_for(&addr);
     }
+    let mut review_cfg = ReviewConfig::from_env(&config.data_dir);
+    if env_var("KANBAN_URL").is_none() {
+        review_cfg.board_url = board_url_for(&addr);
+    }
+    let cmd: Arc<dyn Cmd> = Arc::new(SystemCmd);
+    let review = ReviewService::new(
+        store.clone(),
+        Arc::clone(&cmd),
+        state.hub.clone(),
+        review_cfg,
+        config.attachments_dir.clone(),
+    );
+    let review_hooks: Arc<dyn Hooks> = Arc::new(ReviewHooks::new(Arc::clone(&review)));
     let runner = Runner::standard(Ctx {
         store: store.clone(),
-        cmd: Arc::new(SystemCmd),
+        cmd,
         cfg: Arc::new(autopilot_cfg),
         hub: state.hub.clone(),
-        hooks: Arc::new(NoHooks),
+        hooks: Arc::clone(&review_hooks),
         att_dir: config.attachments_dir.clone(),
         se_cache: Arc::new(SeCache::default()),
     });
+    let hooks = Combined {
+        review: review_hooks,
+        dispatcher: Arc::new(AutopilotHooks::new(Arc::clone(&runner))),
+    };
     let state = state
-        .with_hooks(Arc::new(AutopilotHooks::new(Arc::clone(&runner))))
-        .with_autopilot(Arc::clone(&runner));
+        .with_hooks(Arc::new(hooks))
+        .with_autopilot(Arc::clone(&runner))
+        .with_review(Arc::clone(&review));
     let quiet = split_list(
         &std::env::var("KANBAN_EVENTS_QUIET_ACTORS")
             .unwrap_or_else(|_| DEFAULT_QUIET_ACTORS.into()),
@@ -97,6 +118,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let runner_task = tokio::spawn(Arc::clone(&runner).run());
+    let review_task = tokio::spawn(crate::review::serve::run(review));
     eprintln!(
         "kanbot: board at http://{addr} (database {})",
         config.db_path.display()
@@ -108,6 +130,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         .await;
     runner.stop();
     runner_task.abort();
+    review_task.abort();
     tail_task.abort();
     served.map_err(|e| e.to_string())
 }

@@ -4,7 +4,7 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use super::{
-    agents, attachments, autopilot, board, connect, projects, settings, task_extras, tasks,
+    agents, attachments, autopilot, board, connect, projects, review, settings, task_extras, tasks,
 };
 
 #[derive(OpenApi)]
@@ -27,6 +27,7 @@ use super::{
         tasks::move_task,
         tasks::assign_task,
         tasks::archive_task,
+        review::review_task,
         tasks::add_comment,
         task_extras::add_link,
         task_extras::set_blockers,

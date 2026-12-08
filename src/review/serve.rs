@@ -1,0 +1,41 @@
+//! The two loops `kanbot serve` runs for the review: following the jobs (ended ones,
+//! re-attached ones, the queue) every 2 s, and the GitHub CI sweep every 60 s.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::queue::ReviewService;
+
+/// How often the jobs are looked at.
+pub const TICK_EVERY: Duration = Duration::from_secs(2);
+/// How often GitHub's CI is read for Testing cards of Auto-merge projects.
+pub const SWEEP_EVERY: Duration = Duration::from_secs(60);
+
+async fn blocking(svc: &Arc<ReviewService>, f: impl FnOnce(&ReviewService) + Send + 'static) {
+    let me = Arc::clone(svc);
+    if let Err(e) = tokio::task::spawn_blocking(move || f(&me)).await {
+        tracing::warn!("review loop: {e}");
+    }
+}
+
+/// Restore the queue of a previous process, then follow it and sweep until aborted.
+pub async fn run(svc: Arc<ReviewService>) {
+    blocking(&svc, ReviewService::restore).await;
+    let sweeper = Arc::clone(&svc);
+    let sweep = async move {
+        loop {
+            tokio::time::sleep(SWEEP_EVERY).await;
+            blocking(&sweeper, |s| {
+                s.sweep_github_ci(None);
+            })
+            .await;
+        }
+    };
+    let follow = async {
+        loop {
+            tokio::time::sleep(TICK_EVERY).await;
+            blocking(&svc, ReviewService::tick).await;
+        }
+    };
+    tokio::join!(follow, sweep);
+}

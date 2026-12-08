@@ -823,6 +823,7 @@ dependencies = [
  "predicates",
  "r2d2",
  "r2d2_sqlite",
+ "regex",
  "rmcp",
  "rusqlite",
  "rust-embed",

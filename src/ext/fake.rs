@@ -1,17 +1,33 @@
 //! A scripted [`Cmd`] for tests: answers by command-line prefix and records every call.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 
 use super::cmd::{Cmd, CmdOutput, CmdSpec, Detached};
 
-#[derive(Debug, Clone)]
+/// Computes the answer from the call, for fakes that keep state.
+type ReplyFn = Arc<dyn Fn(&CmdSpec) -> CmdOutput + Send + Sync>;
+
+#[derive(Clone)]
 enum Reply {
     Output(CmdOutput),
     /// The program cannot be started.
     Missing,
+    Func(ReplyFn),
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Reply::Output(o) => write!(f, "Output({o:?})"),
+            Reply::Missing => write!(f, "Missing"),
+            Reply::Func(_) => write!(f, "Func"),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -30,6 +46,9 @@ pub struct FakeCmd {
     calls: Mutex<Vec<CmdSpec>>,
     next_pid: AtomicU32,
     detached_exit: Mutex<Option<i32>>,
+    /// Detached commands stay running until [`FakeCmd::release`].
+    hold: AtomicBool,
+    held: Mutex<HashMap<u32, Sender<Option<i32>>>>,
 }
 
 impl Default for FakeCmd {
@@ -39,6 +58,8 @@ impl Default for FakeCmd {
             calls: Mutex::default(),
             next_pid: AtomicU32::new(4000),
             detached_exit: Mutex::new(Some(0)),
+            hold: AtomicBool::new(false),
+            held: Mutex::default(),
         }
     }
 }
@@ -58,6 +79,15 @@ impl FakeCmd {
         self.push(prefix, Reply::Output(out), true)
     }
 
+    /// Answer every call starting with `prefix` by running `f` on it.
+    pub fn on_fn(
+        &self,
+        prefix: &str,
+        f: impl Fn(&CmdSpec) -> CmdOutput + Send + Sync + 'static,
+    ) -> &Self {
+        self.push(prefix, Reply::Func(Arc::new(f)), false)
+    }
+
     /// Calls starting with `prefix` fail to start.
     pub fn missing(&self, prefix: &str) -> &Self {
         self.push(prefix, Reply::Missing, false)
@@ -67,6 +97,19 @@ impl FakeCmd {
     pub fn detached_exit(&self, code: Option<i32>) -> &Self {
         *lock(&self.detached_exit) = code;
         self
+    }
+
+    /// Commands started with `spawn_detached` keep running until [`FakeCmd::release`].
+    pub fn hold_detached(&self) -> &Self {
+        self.hold.store(true, Ordering::Relaxed);
+        self
+    }
+
+    /// End a held detached command with this exit code.
+    pub fn release(&self, pid: u32, code: Option<i32>) {
+        if let Some(tx) = lock(&self.held).remove(&pid) {
+            let _ = tx.send(code);
+        }
     }
 
     /// Every command line run so far, in order.
@@ -103,8 +146,10 @@ impl FakeCmd {
         } else {
             rules[i].reply.clone()
         };
+        drop(rules);
         match reply {
             Reply::Output(out) => Ok(out),
+            Reply::Func(f) => Ok(f(spec)),
             Reply::Missing => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("FakeCmd: `{line}` cannot be started"),
@@ -129,6 +174,11 @@ impl Cmd for FakeCmd {
             return Err(io::Error::new(io::ErrorKind::NotFound, line));
         }
         let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
+        if self.hold.load(Ordering::Relaxed) {
+            let (handle, tx) = Detached::pending(pid);
+            lock(&self.held).insert(pid, tx);
+            return Ok(handle);
+        }
         Ok(Detached::exited(pid, *lock(&self.detached_exit)))
     }
 }

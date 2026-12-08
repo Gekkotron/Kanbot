@@ -16,6 +16,7 @@ pub mod agent_status;
 pub mod attachments;
 pub mod blockers;
 pub mod claim;
+pub mod command_ops;
 pub mod history;
 pub mod import;
 pub mod jobs;

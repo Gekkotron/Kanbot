@@ -1,0 +1,156 @@
+//! A throwaway board with a review service whose every external command goes to a fake.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use tokio::sync::mpsc::Receiver;
+
+use super::queue::{ReviewService, Submitted};
+use super::{Mode, REVIEW_KEY, ReviewConfig};
+use crate::ext::FakeCmd;
+use crate::live::ws::Hub;
+use crate::store::agent_status::{self, NewAgentStatus};
+use crate::store::projects::{self, ProjectPatch};
+use crate::store::task_ops::{self, NewTask};
+use crate::store::testutil::{add_task, temp_store};
+use crate::store::{Store, command_ops, jobs, settings as store_settings};
+
+pub const PR: &str = "https://github.com/bot/r/pull/7";
+
+pub const STARTED: &str = "Mon Dec  8 10:00:00 2026\n";
+
+pub struct Fx {
+    pub dir: tempfile::TempDir,
+    pub store: Store,
+    pub fake: Arc<FakeCmd>,
+    pub svc: Arc<ReviewService>,
+    pub live: Receiver<Value>,
+    pub hub: Hub,
+}
+
+impl Fx {
+    pub fn new() -> Self {
+        let (dir, store) = temp_store();
+        let fake = Arc::new(FakeCmd::new());
+        fake.hold_detached();
+        let hub = Hub::new();
+        let live = hub.subscribe();
+        let svc = Self::service(&store, &fake, &hub, dir.path());
+        let fx = Fx {
+            dir,
+            store,
+            fake,
+            svc,
+            live,
+            hub,
+        };
+        fx.set(&[("max_reviewers", 1)]);
+        fx
+    }
+
+    pub fn service(
+        store: &Store,
+        fake: &Arc<FakeCmd>,
+        hub: &Hub,
+        dir: &std::path::Path,
+    ) -> Arc<ReviewService> {
+        let mut cfg = ReviewConfig::for_tests(dir);
+        cfg.exe = "/opt/kanbot".into();
+        cfg.board_url = "http://board.test".into();
+        cfg.lang_fallback = true;
+        ReviewService::new(
+            store.clone(),
+            fake.clone(),
+            hub.clone(),
+            cfg,
+            dir.join("att"),
+        )
+    }
+
+    pub fn set(&self, v: &[(&str, i64)]) {
+        self.store
+            .write(|tx| store_settings::update_settings(tx, v))
+            .unwrap();
+    }
+
+    pub fn card(&self, id: &str) {
+        add_task(&self.store, id);
+    }
+
+    pub fn submit(&self, id: &str) -> Submitted {
+        self.svc
+            .submit(id, "default", "a card", Mode::Button)
+            .unwrap()
+    }
+
+    pub fn jobs(&self) -> Vec<(String, bool, Option<i64>)> {
+        self.store
+            .read(|c| {
+                Ok(jobs::list(c)?
+                    .into_iter()
+                    .map(|j| (j.task_id, j.running, j.position))
+                    .collect())
+            })
+            .unwrap()
+    }
+
+    pub fn runs(&self, id: &str) -> i64 {
+        self.store
+            .read(|c| command_ops::runs(c, REVIEW_KEY, id))
+            .unwrap()
+    }
+
+    pub fn spawned(&self) -> Vec<String> {
+        self.fake
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("/opt/kanbot"))
+            .collect()
+    }
+
+    pub fn drain_live(&mut self) -> Vec<Value> {
+        let mut out = Vec::new();
+        while let Ok(m) = self.live.try_recv() {
+            out.push(m);
+        }
+        out
+    }
+
+    /// A Testing card with a PR link.
+    pub fn pr_card(&self, status: &str) -> String {
+        self.store
+            .write(|tx| {
+                let mut n = NewTask::new("a card", "default");
+                n.status = status.into();
+                n.links = vec![serde_json::json!({"type": "pr", "value": PR})];
+                task_ops::create(tx, &n, "tester")
+            })
+            .unwrap()
+    }
+
+    pub fn auto_merge(&self, on: bool) {
+        self.store
+            .write(|tx| {
+                let p = ProjectPatch {
+                    auto_merge: Some(on),
+                    ..ProjectPatch::default()
+                };
+                projects::update(tx, "default", &p).map(|_| ())
+            })
+            .unwrap();
+    }
+
+    /// The worker reports this CI state.
+    pub fn agent_ci(&self, id: &str, ci: &str) {
+        self.store
+            .write(|tx| {
+                let s = NewAgentStatus {
+                    state: "working".into(),
+                    ci: ci.into(),
+                    ..NewAgentStatus::default()
+                };
+                agent_status::set(tx, id, &s, "worker").map(|_| ())
+            })
+            .unwrap();
+    }
+}
