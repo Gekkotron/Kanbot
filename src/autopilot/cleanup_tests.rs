@@ -1,0 +1,240 @@
+use super::*;
+use crate::ext::FakeCmd;
+use crate::ext::cmd::CmdOutput;
+use serde_json::json;
+
+fn items() -> Vec<Value> {
+    vec![
+        json!({"id": "w0", "project_id": "p1", "path": "/nonexistent/repo", "is_primary": true}),
+        json!({"id": "w1", "project_id": "p1", "path": "/nonexistent/wt-a", "worktree": "wt-a",
+            "pr": {"state": "MERGED"}, "local": {"uncommitted": 0, "unpushed": 0}}),
+        json!({"id": "w2", "project_id": "p2", "path": "/nonexistent/other", "worktree": "wt-a"}),
+    ]
+}
+
+#[test]
+fn find_item_stays_inside_the_projects_primary_checkout() {
+    let items = items();
+    let by_path = find_item(&items, "/nonexistent/repo", "/nonexistent/wt-a").unwrap();
+    assert_eq!(by_path["id"], "w1");
+    let by_name = find_item(&items, "/nonexistent/repo", "wt-a").unwrap();
+    assert_eq!(
+        by_name["id"], "w1",
+        "a bare name matches the item's worktree field"
+    );
+    assert!(find_item(&items, "/nonexistent/unknown-repo", "wt-a").is_none());
+    assert!(find_item(&items, "", "wt-a").is_none());
+    assert!(find_item(&items, "/nonexistent/repo", "other").is_none());
+}
+
+#[test]
+fn decide_checks_status_then_merge_then_cleanliness() {
+    let clean = json!({"local": {"uncommitted": 0, "unpushed": 0}});
+    let dirty = json!({"local": {"uncommitted": 1, "unpushed": 0}});
+    let merged = |item: Value| {
+        let mut v = item;
+        v["pr"] = json!({"state": "merged"});
+        v
+    };
+    assert_eq!(
+        decide("blocked", &clean, || panic!("gh is not asked")),
+        (Action::Close, "card blocked".to_string())
+    );
+    assert_eq!(
+        decide("done", &clean, || false),
+        (Action::Close, "PR not merged".to_string())
+    );
+    assert_eq!(
+        decide("done", &merged(dirty.clone()), || false),
+        (Action::Close, "uncommitted or unpushed work".to_string())
+    );
+    assert_eq!(
+        decide("done", &clean, || true),
+        (Action::Delete, String::new())
+    );
+    assert_eq!(
+        decide("done", &merged(clean.clone()), || panic!(
+            "item already says merged"
+        )),
+        (Action::Delete, String::new())
+    );
+    // counts that are missing are not zero
+    assert_eq!(
+        decide("done", &merged(json!({})), || false).0,
+        Action::Close
+    );
+}
+
+fn ok_items() -> Result<Vec<Value>, String> {
+    Ok(items())
+}
+
+#[test]
+fn evaluate_refuses_the_primary_and_unknown_worktrees() {
+    let none = || false;
+    assert_eq!(
+        evaluate(
+            "/nonexistent/repo",
+            "/nonexistent/repo",
+            &ok_items(),
+            "done",
+            None,
+            none
+        ),
+        Outcome::Result("failed", "primary worktree, left alone".into())
+    );
+    let primary_item = Ok(vec![
+        json!({"id": "w0", "project_id": "p1", "path": "/nonexistent/repo", "is_primary": true}),
+        json!({"id": "w9", "project_id": "p1", "path": "/nonexistent/x", "worktree": "x", "is_primary": true}),
+    ]);
+    assert_eq!(
+        evaluate("x", "/nonexistent/repo", &primary_item, "done", None, none),
+        Outcome::Result("failed", "primary worktree, left alone".into())
+    );
+    assert_eq!(
+        evaluate(
+            "/nonexistent/missing",
+            "/nonexistent/repo",
+            &ok_items(),
+            "done",
+            None,
+            none
+        ),
+        Outcome::Result("gone", String::new()),
+        "not in se and not on disk"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path().to_string_lossy().into_owned();
+    assert_eq!(
+        evaluate(&here, "/nonexistent/repo", &ok_items(), "done", None, none),
+        Outcome::Result(
+            "failed",
+            "worktree not found in super.engineering for this project".into()
+        )
+    );
+    assert_eq!(
+        evaluate(
+            "wt-zzz",
+            "/nonexistent/repo",
+            &ok_items(),
+            "done",
+            None,
+            none
+        ),
+        Outcome::Result(
+            "failed",
+            "worktree not found in super.engineering for this project".into()
+        ),
+        "a bare name has no path to check on disk"
+    );
+    assert_eq!(
+        evaluate(
+            "wt-a",
+            "/nonexistent/repo",
+            &Err("se broke".into()),
+            "done",
+            None,
+            none
+        ),
+        Outcome::Result("failed", "se broke".into())
+    );
+}
+
+#[test]
+fn evaluate_asks_for_the_decided_action() {
+    let out = evaluate(
+        "/nonexistent/wt-a",
+        "/nonexistent/repo",
+        &ok_items(),
+        "done",
+        None,
+        || false,
+    );
+    assert_eq!(
+        out,
+        Outcome::Act {
+            action: Action::Delete,
+            item_id: "w1".into(),
+            reason: String::new()
+        }
+    );
+    let out = evaluate(
+        "/nonexistent/wt-a",
+        "/nonexistent/repo",
+        &ok_items(),
+        "blocked",
+        None,
+        || false,
+    );
+    assert_eq!(
+        out,
+        Outcome::Act {
+            action: Action::Close,
+            item_id: "w1".into(),
+            reason: "card blocked".into()
+        }
+    );
+}
+
+#[test]
+fn a_closed_worktree_that_still_closes_makes_no_se_call() {
+    let out = evaluate(
+        "/nonexistent/wt-a",
+        "/nonexistent/repo",
+        &ok_items(),
+        "blocked",
+        Some("closed"),
+        || false,
+    );
+    assert_eq!(out, Outcome::Result("closed", "card blocked".into()));
+    // but once it can be deleted the re-check acts
+    let out = evaluate(
+        "/nonexistent/wt-a",
+        "/nonexistent/repo",
+        &ok_items(),
+        "done",
+        Some("closed"),
+        || false,
+    );
+    assert!(matches!(
+        out,
+        Outcome::Act {
+            action: Action::Delete,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn act_delete_falls_through_to_close_then_to_failed() {
+    let se_bin = Path::new("/bin/se");
+    let fake = FakeCmd::new();
+    fake.on("/bin/se worktree delete ok", CmdOutput::ok("{}"));
+    fake.on(
+        "/bin/se worktree delete refused",
+        CmdOutput::fail(3, "dirty"),
+    );
+    fake.on("/bin/se worktree close", CmdOutput::ok("{}"));
+    let se = Se::new(&fake, se_bin);
+    assert_eq!(
+        act(&se, Action::Delete, "ok", String::new()),
+        ("deleted", String::new())
+    );
+    let (res, why) = act(&se, Action::Delete, "refused", String::new());
+    assert_eq!(res, "closed");
+    assert_eq!(why, "delete refused (se worktree delete failed (3): dirty)");
+    assert_eq!(
+        act(&se, Action::Close, "x", "card blocked".into()),
+        ("closed", "card blocked".into())
+    );
+
+    let fake = FakeCmd::new();
+    fake.on("/bin/se worktree close", CmdOutput::fail(1, "no"));
+    let se = Se::new(&fake, se_bin);
+    let (res, why) = act(&se, Action::Close, "x", "card blocked".into());
+    assert_eq!(res, "failed");
+    assert_eq!(
+        why,
+        "card blocked; close failed (se worktree close failed (1): no)"
+    );
+}

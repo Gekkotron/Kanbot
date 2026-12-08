@@ -1,0 +1,195 @@
+//! The pure core of the sync: a worker's state and the plan for one card (docs/BEHAVIOR.md,
+//! A.1.3 and A.1.4). It decides what to push, say and send; `sync.rs` does it.
+
+use serde_json::json;
+
+use super::config::HEARTBEAT_SECS;
+use crate::domain::agent::AGENT_DETAIL_MAX;
+use crate::domain::question::{RELAY_PREFIX, extract_question, question_key, relay_text, sha1_hex};
+use crate::domain::time::parse_iso;
+use crate::ext::se::SeAgent;
+use crate::store::history::HistoryRow;
+use crate::store::worker_sync::SyncMemo;
+
+/// The state of a card's worker as the board shows it: `working`, `question`, `approval`,
+/// `idle`, `gone` or `unknown`.
+pub fn worker_state(agent: Option<&SeAgent>, last_text: Option<&str>) -> &'static str {
+    let Some(agent) = agent else { return "gone" };
+    let mapped = match agent.state.as_str() {
+        "working" => "working",
+        "idle" | "review" => "idle",
+        other => {
+            let low = other.to_lowercase();
+            return if low.contains("approv") || low.contains("permission") {
+                "approval"
+            } else {
+                "unknown"
+            };
+        }
+    };
+    if mapped == "idle" && last_text.is_some_and(|t| extract_question(t).is_some()) {
+        "question"
+    } else {
+        mapped
+    }
+}
+
+/// What the sync knows about a card this pass.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub card_id: String,
+    pub card_status: String,
+    pub archived: bool,
+    /// Absolute path of the worktree.
+    pub worktree: String,
+    pub state: &'static str,
+    pub question: Option<String>,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i64>,
+    pub ci: String,
+    /// The card's newest history rows (read only for a question).
+    pub history: Vec<HistoryRow>,
+    /// The worker's whole last message: it keys the question episode.
+    pub last_text: Option<String>,
+}
+
+/// The agent status to push to the board.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusPut {
+    pub state: String,
+    pub detail: Option<String>,
+    /// The worktree's directory name.
+    pub worktree: String,
+    pub pr_url: Option<String>,
+    pub pr_number: Option<i64>,
+    pub ci: String,
+}
+
+/// What to do for one card, in the order the sync does it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actions {
+    pub put: Option<StatusPut>,
+    /// Delete the card's agent status (the card is closed).
+    pub delete: bool,
+    pub comments: Vec<String>,
+    /// Text to send to the worker (the human's answer).
+    pub send: Option<String>,
+    pub notify: Option<String>,
+    pub memo: SyncMemo,
+}
+
+fn cap_detail(text: &str) -> String {
+    if text.chars().count() <= AGENT_DETAIL_MAX {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(AGENT_DETAIL_MAX - 1).collect();
+    cut.push('…');
+    cut
+}
+
+/// The digest of a status: sha1 of its JSON with sorted keys.
+fn status_digest(s: &StatusPut) -> String {
+    sha1_hex(
+        &json!({
+            "ci": s.ci, "detail": s.detail, "pr_number": s.pr_number,
+            "pr_url": s.pr_url, "state": s.state, "worktree": s.worktree,
+        })
+        .to_string(),
+    )
+}
+
+fn seconds_between(from: &str, to: &str) -> Option<i64> {
+    Some((parse_iso(to)? - parse_iso(from)?).num_seconds())
+}
+
+/// Plan one card. `memo` is what the previous pass left; the returned memo is what to
+/// store once the actions are done.
+pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
+    let empty = SyncMemo {
+        task_id: memo.task_id.clone(),
+        ..Default::default()
+    };
+    if matches!(snap.card_status.as_str(), "done" | "cancelled") || snap.archived {
+        return Actions {
+            put: None,
+            delete: memo.pushed.as_deref().is_some_and(|p| !p.is_empty()),
+            comments: Vec::new(),
+            send: None,
+            notify: None,
+            memo: empty,
+        };
+    }
+    let mut m = memo.clone();
+    let mut acts = Actions {
+        put: None,
+        delete: false,
+        comments: Vec::new(),
+        send: None,
+        notify: None,
+        memo: empty,
+    };
+    let status = StatusPut {
+        state: snap.state.to_string(),
+        detail: (snap.state == "question")
+            .then(|| snap.question.as_deref().map(cap_detail))
+            .flatten(),
+        worktree: super::basename(&snap.worktree),
+        pr_url: snap.pr_url.clone(),
+        pr_number: snap.pr_number,
+        ci: snap.ci.clone(),
+    };
+    let digest = status_digest(&status);
+    let age = m
+        .pushed_at
+        .as_deref()
+        .and_then(|at| seconds_between(at, now));
+    if m.pushed.as_deref() != Some(&digest) || age.is_none_or(|a| a >= HEARTBEAT_SECS) {
+        acts.put = Some(status);
+        m.pushed = Some(digest);
+        m.pushed_at = Some(now.to_string());
+    }
+    match snap
+        .question
+        .as_deref()
+        .filter(|q| snap.state == "question" && !q.is_empty())
+    {
+        Some(question) => {
+            let key = question_key(snap.last_text.as_deref(), question);
+            if m.q_key.as_deref() != Some(&key) {
+                acts.comments.push(format!(
+                    "❓ Worker asks: {question}\n\nReply in a comment to answer."
+                ));
+                m.q_key = Some(key);
+                m.q_at = Some(now.to_string());
+                m.relayed = Vec::new();
+                m.delivered = false;
+            }
+            if !m.delivered
+                && let Some((text, ids)) = relay_text(&snap.history, m.q_at.as_deref(), &m.relayed)
+            {
+                acts.send = Some(format!("{RELAY_PREFIX}{text}"));
+                m.relayed.extend(ids);
+                m.delivered = true;
+            }
+        }
+        None => {
+            m.q_key = None;
+            m.q_at = None;
+            m.delivered = false;
+        }
+    }
+    if m.last_state.as_deref() != Some(snap.state) {
+        acts.notify = match snap.state {
+            "question" => Some(format!("{}: worker asks a question", snap.card_id)),
+            "approval" => Some(format!("{}: worker needs approval", snap.card_id)),
+            _ => None,
+        };
+    }
+    m.last_state = Some(snap.state.to_string());
+    acts.memo = m;
+    acts
+}
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod tests;

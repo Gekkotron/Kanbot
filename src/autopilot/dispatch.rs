@@ -1,0 +1,134 @@
+//! The dispatcher: starts workers for Approved cards, replacing the LLM main agent
+//! (docs/ARCHITECTURE.md, "Dispatcher"; docs/BEHAVIOR.md, A.1.8). One run is: read the
+//! projects, release workers the board no longer wants, block dead ones, then claim and
+//! start cards in pick order while the caps allow.
+
+use std::collections::{HashMap, HashSet};
+
+use super::caps::{Candidate, Caps, Refusal, sort_queue};
+use super::discover::{ProjectInfo, discover, high_candidates};
+use super::start::{Start, start_card};
+use super::{Ctx, PassResult, reconcile};
+use crate::domain::settings::Settings;
+use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
+use crate::store::settings as store_settings;
+
+/// The caps, from the settings; the built-in ones when the settings cannot be read.
+fn read_settings(ctx: &Ctx) -> (Settings, Caps) {
+    match ctx.store.read(store_settings::current) {
+        Ok(s) => (
+            s,
+            Caps {
+                total: s.max_workers_total,
+                per_project: s.max_workers_per_project,
+            },
+        ),
+        Err(e) => {
+            tracing::warn!("dispatch: settings unavailable, using built-in caps: {e}");
+            let mut s = Settings::defaults(None);
+            s.autopilot_enabled = true;
+            (s, Caps::default())
+        }
+    }
+}
+
+/// Every Approved card of a project without a problem, in pick order.
+fn queue(projects: &[ProjectInfo]) -> Vec<Candidate> {
+    let mut q: Vec<Candidate> = projects
+        .iter()
+        .filter(|p| p.problem.is_none())
+        .flat_map(|p| p.approved.iter().cloned())
+        .collect();
+    sort_queue(&mut q);
+    q
+}
+
+/// What a run did, as the status line.
+fn summary(started: &[String], cancelled: &[String], blocked: &[String], skipped: usize) -> String {
+    let mut parts = Vec::new();
+    if !started.is_empty() {
+        parts.push(format!("started {}", started.join(", ")));
+    }
+    if !cancelled.is_empty() {
+        parts.push(format!("released {} (cancelled)", cancelled.join(", ")));
+    }
+    if !blocked.is_empty() {
+        parts.push(format!("blocked {} (worker gone)", blocked.join(", ")));
+    }
+    if skipped > 0 {
+        parts.push(format!("{skipped} card(s) skipped"));
+    }
+    if parts.is_empty() {
+        "nothing to start".into()
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// One dispatcher run. Never fails: problems become the result text, and the first start
+/// that failed becomes the `error`.
+pub fn run_dispatch(ctx: &Ctx) -> PassResult {
+    let (settings, caps) = read_settings(ctx);
+    if !settings.autopilot_enabled {
+        return PassResult::ok("skip: the autopilot is off");
+    }
+    if settings.automation_paused {
+        return PassResult::ok("skip: automation is paused");
+    }
+    let se_map = match ctx.se().workspace_list(AGENT_TIMEOUT) {
+        Ok(data) => primary_projects(&data, super::real_path),
+        Err(e) => {
+            return PassResult::classify(format!("skip: super.engineering not reachable ({e})"));
+        }
+    };
+    ctx.se_cache.set(se_map.clone());
+    let projects = match discover(ctx, &se_map) {
+        Ok(p) => p,
+        Err(e) => return PassResult::classify(format!("error: {e}")),
+    };
+    let cancelled = reconcile::reconcile(ctx).unwrap_or_else(|e| {
+        tracing::warn!("dispatch: reconcile failed: {e}");
+        Vec::new()
+    });
+    let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
+        tracing::warn!("dispatch: dead worker check failed: {e}");
+        Vec::new()
+    });
+    let high = high_candidates(&projects);
+    let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut closed_projects: HashSet<String> = HashSet::new();
+    let (mut started, mut skipped, mut error) = (Vec::new(), 0, None);
+    for cand in queue(&projects) {
+        if closed_projects.contains(&cand.project_id) {
+            continue;
+        }
+        let project = by_id[cand.project_id.as_str()];
+        match start_card(ctx, &caps, &high, project, &cand) {
+            Start::Started(_) => started.push(cand.card_id.clone()),
+            Start::Refused(Refusal::Total(why)) => {
+                tracing::info!("dispatch: {why}");
+                break;
+            }
+            Start::Refused(Refusal::Project(why)) => {
+                tracing::info!("dispatch: {}: {why}", cand.project_id);
+                closed_projects.insert(cand.project_id.clone());
+            }
+            Start::Skipped(why) => {
+                tracing::info!("dispatch: {}: skipped ({why})", cand.card_id);
+                skipped += 1;
+            }
+            Start::Failed(why) | Start::Blocked(why) => {
+                tracing::warn!("dispatch: {}: could not start: {why}", cand.card_id);
+                error.get_or_insert(format!("{}: could not start a worker: {why}", cand.card_id));
+            }
+        }
+    }
+    PassResult {
+        result: summary(&started, &cancelled, &blocked, skipped),
+        error,
+    }
+}
+
+#[cfg(test)]
+#[path = "dispatch_tests.rs"]
+mod tests;

@@ -1,0 +1,138 @@
+//! The autopilot: the 60 s sync, worktree cleanup and the dispatcher that replaces the LLM
+//! main agent (docs/ARCHITECTURE.md, "Dispatcher"; docs/BEHAVIOR.md, A.1). Everything that
+//! touches the outside goes through [`crate::ext::Cmd`], so tests use a fake.
+
+pub mod brief;
+pub mod caps;
+pub mod cleanup;
+pub mod cleanup_run;
+pub mod config;
+pub mod discover;
+pub mod dispatch;
+pub mod plan;
+pub mod pr;
+pub mod reconcile;
+pub mod relay;
+pub mod release;
+pub mod start;
+pub mod sync;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+pub use config::AutopilotConfig;
+
+use crate::ext::Cmd;
+use crate::ext::gh::Gh;
+use crate::ext::se::Se;
+use crate::hooks::Hooks;
+use crate::live::ws::Hub;
+use crate::store::Store;
+
+/// The primary checkouts super.engineering knows (realpath -> its project id) as of the last
+/// pass that could read them. `GET /api/projects` reads it for the project `problem`.
+#[derive(Debug, Default)]
+pub struct SeCache(Mutex<Option<HashMap<String, String>>>);
+
+impl SeCache {
+    pub fn set(&self, map: HashMap<String, String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+    }
+
+    /// `None` until a pass has read super.engineering.
+    pub fn get(&self) -> Option<HashMap<String, String>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// Everything a pass needs. Cheap to clone.
+#[derive(Clone)]
+pub struct Ctx {
+    pub store: Store,
+    /// The one way to run `se`, `gh`, `git` and `osascript`.
+    pub cmd: Arc<dyn Cmd>,
+    pub cfg: Arc<AutopilotConfig>,
+    pub hub: Hub,
+    /// Reactions to the agent statuses the sync writes (an automatic review may follow).
+    pub hooks: Arc<dyn Hooks>,
+    pub att_dir: PathBuf,
+    pub se_cache: Arc<SeCache>,
+}
+
+impl Ctx {
+    pub fn se(&self) -> Se<'_> {
+        Se::new(&*self.cmd, &self.cfg.se_bin)
+    }
+
+    /// A `gh` that reads its token once; make one per pass.
+    pub fn gh(&self) -> Gh<'_> {
+        Gh::new(&*self.cmd, self.cfg.tool_path(), self.cfg.gh_user.clone())
+    }
+
+    pub fn publish(&self, msg: Value) {
+        self.hub.publish(msg);
+    }
+
+    pub fn publish_agent(&self, task_id: &str) {
+        self.publish(json!({"type": "agent", "id": task_id}));
+    }
+}
+
+/// The outcome of a sync or dispatcher pass, as the status line keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassResult {
+    pub result: String,
+    /// Set when the pass went wrong in a way worth showing.
+    pub error: Option<String>,
+}
+
+impl PassResult {
+    /// A result that is not an error.
+    pub fn ok(result: impl Into<String>) -> Self {
+        PassResult {
+            result: result.into(),
+            error: None,
+        }
+    }
+
+    /// A result whose text says whether it is an error (docs/BEHAVIOR.md, A.1.2): it starts
+    /// with `error:`, or with `skip:` and says `not reachable`, or with `open failed` or
+    /// `send failed`.
+    pub fn classify(result: String) -> Self {
+        let bad = result.starts_with("error:")
+            || (result.starts_with("skip:") && result.contains("not reachable"))
+            || result.starts_with("open failed")
+            || result.starts_with("send failed");
+        PassResult {
+            error: bad.then(|| result.clone()),
+            result,
+        }
+    }
+}
+
+/// A store error as the text a pass reports.
+pub(crate) fn es(e: crate::store::StoreError) -> String {
+    e.to_string()
+}
+
+/// A path resolved through symlinks; the path as given when it does not exist.
+pub fn real_path(p: &str) -> String {
+    std::fs::canonicalize(p).map_or_else(|_| p.to_string(), |r| r.to_string_lossy().into_owned())
+}
+
+/// A path's last component.
+pub fn basename(p: &str) -> String {
+    p.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod sync_fixture;
+#[cfg(test)]
+pub(crate) mod testutil;

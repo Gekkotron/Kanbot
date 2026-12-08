@@ -1,0 +1,169 @@
+//! A throwaway board with a fake `Cmd` for autopilot tests. Nothing here can start a real
+//! `se`, `gh` or `git`: the only way out of the process is the [`FakeCmd`].
+
+use std::sync::{Arc, Mutex};
+
+use tempfile::TempDir;
+
+use super::{AutopilotConfig, Ctx, SeCache};
+use crate::domain::worker::WorkerState;
+use crate::ext::FakeCmd;
+use crate::hooks::Hooks;
+use crate::live::ws::Hub;
+use crate::store::projects::{self, NewProject, ProjectPatch};
+use crate::store::task_ops::{self, NewTask};
+use crate::store::workers::{self, NewWorker};
+use crate::store::{DefaultProject, OpenMode, Store};
+
+/// Counts the hook calls the autopilot makes.
+#[derive(Default)]
+pub struct RecordingHooks {
+    pub reviews: Mutex<Vec<String>>,
+}
+
+impl Hooks for RecordingHooks {
+    fn maybe_auto_review(&self, task_id: &str) -> bool {
+        self.reviews.lock().unwrap().push(task_id.into());
+        false
+    }
+}
+
+pub struct Fixture {
+    pub dir: TempDir,
+    pub ctx: Ctx,
+    pub fake: Arc<FakeCmd>,
+    pub hooks: Arc<RecordingHooks>,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    pub fn with(tweak: impl FnOnce(&mut AutopilotConfig)) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::open_with(
+            &dir.path().join("tasks.db"),
+            OpenMode::Create,
+            &DefaultProject::default(),
+        )
+        .expect("open store");
+        let mut cfg = AutopilotConfig::for_tests(dir.path());
+        tweak(&mut cfg);
+        let fake = Arc::new(FakeCmd::new());
+        let hooks = Arc::new(RecordingHooks::default());
+        let ctx = Ctx {
+            store,
+            cmd: fake.clone(),
+            cfg: Arc::new(cfg),
+            hub: Hub::new(),
+            hooks: hooks.clone(),
+            att_dir: dir.path().join("attachments"),
+            se_cache: Arc::new(SeCache::default()),
+        };
+        Fixture {
+            dir,
+            ctx,
+            fake,
+            hooks,
+        }
+    }
+
+    /// A card in project `default`.
+    pub fn card(&self, title: &str, status: &str) -> String {
+        self.card_in("default", title, status, "normal")
+    }
+
+    pub fn card_in(&self, project: &str, title: &str, status: &str, priority: &str) -> String {
+        self.ctx
+            .store
+            .write(|tx| {
+                let mut n = NewTask::new(title, project);
+                n.status = status.into();
+                n.priority = priority.into();
+                task_ops::create(tx, &n, "tester")
+            })
+            .expect("create card")
+    }
+
+    /// A project with a repo directory that exists (under the temp dir).
+    pub fn project(&self, id: &str, priority: &str) -> String {
+        let repo = self.dir.path().join(format!("repo-{id}"));
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let path = repo.to_string_lossy().into_owned();
+        let p = path.clone();
+        self.ctx
+            .store
+            .write(|tx| {
+                let mut n = NewProject::new(id, id);
+                n.path = Some(p);
+                projects::create(tx, &n)?;
+                projects::update(
+                    tx,
+                    id,
+                    &ProjectPatch {
+                        priority: Some(priority.into()),
+                        ..Default::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .expect("create project");
+        path
+    }
+
+    pub fn status(&self, task: &str) -> String {
+        self.ctx
+            .store
+            .read(
+                |c| Ok(c.query_row("SELECT status FROM tasks WHERE id=?1", [task], |r| r.get(0))?),
+            )
+            .expect("status")
+    }
+
+    /// Comments of a card as `(actor, text)`.
+    pub fn comments(&self, task: &str) -> Vec<(String, String)> {
+        self.ctx
+            .store
+            .read(|c| {
+                let mut st = c.prepare(
+                    "SELECT actor, comment FROM task_history WHERE task_id=?1 \
+                     AND comment IS NOT NULL ORDER BY id",
+                )?;
+                let rows = st.query_map([task], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .expect("comments")
+    }
+
+    pub fn worker(
+        &self,
+        task: &str,
+        project: &str,
+        state: WorkerState,
+        worktree: Option<&str>,
+    ) -> i64 {
+        let mut w = NewWorker::claim(task, project, "2026-12-01T00:00:00+00:00");
+        w.state = state;
+        w.worktree = worktree.map(String::from);
+        self.ctx
+            .store
+            .write(|tx| workers::insert(tx, &w))
+            .expect("worker")
+    }
+
+    pub fn worker_row(&self, id: i64) -> workers::Worker {
+        self.ctx
+            .store
+            .read(|c| crate::store::worker_ops::get(c, id))
+            .expect("read worker")
+            .expect("worker row")
+    }
+
+    pub fn settings(&self, values: &[(&str, i64)]) {
+        self.ctx
+            .store
+            .write(|tx| crate::store::settings::update_settings(tx, values))
+            .expect("settings");
+    }
+}
