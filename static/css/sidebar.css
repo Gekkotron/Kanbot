@@ -84,7 +84,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 10px;
+  /* The right padding permanently holds the "..." button (.proj__menu), so
+   * showing it on hover never changes the row's layout. */
+  padding: 7px 32px 7px 10px;
   border-radius: var(--radius-sm);
   text-decoration: none;
   color: var(--fg-muted);
@@ -129,13 +131,27 @@
 }
 
 .proj__name {
-  flex: 1;
+  flex: 1 1 64px;
+  min-width: 64px;
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Count and badges: one group on the name's line, or on its own line below it
+ * when the name would otherwise shrink under its minimum width. */
+.proj__meta {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-left: auto;
+  min-width: 0;
+}
+.sidebar.is-collapsed .proj__meta { display: contents; }
 
 .proj__count {
   font-size: 11px;
@@ -197,6 +213,11 @@
 .sidebar.is-collapsed .proj__running-dot { display: none; }
 
 .proj__menu {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  align-items: center;
+  justify-content: center;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -207,9 +228,14 @@
   cursor: pointer;
   font-size: 14px;
   line-height: 1;
-  display: none;
+  display: inline-flex;
+  opacity: 0;
+  pointer-events: none;
 }
-.proj:hover .proj__menu { display: inline-flex; align-items: center; justify-content: center; }
+.proj:hover .proj__menu,
+.proj:focus-within .proj__menu,
+.proj__menu:focus-visible { opacity: 1; pointer-events: auto; }
+.proj__menu:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
 .proj__menu:hover { background: var(--line); color: var(--fg-strong); }
 
 .proj-archive {
