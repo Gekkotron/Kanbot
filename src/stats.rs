@@ -44,8 +44,8 @@ fn note(key: &str, exact: bool) -> &'static str {
             "Cards moved to Done, each card counted once.",
         ),
         "workers_started" => (
-            "Workers kanban-main started (worker slots are kept since 2026-12-07).",
-            "Workers kanban-main started (worker slots are kept since 2026-12-07).",
+            "Workers started by the autopilot (worker records are kept since 2026-12-07).",
+            "Workers started by the autopilot (worker records are kept since 2026-12-07).",
         ),
         "agent_hours" => (
             "Worker time from slot start to release.",

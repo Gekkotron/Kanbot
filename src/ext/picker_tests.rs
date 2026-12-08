@@ -31,8 +31,8 @@ fn backslashes_are_trimmed_after_slashes_once_each() {
 #[test]
 fn linux_uses_zenity_and_reports_a_missing_one() {
     let fake = FakeCmd::new();
-    fake.on("zenity", CmdOutput::ok("/home/x/proj\n"));
-    assert_eq!(pick_folder(&fake, "linux"), chosen("/home/x/proj"));
+    fake.on("zenity", CmdOutput::ok("/srv/x/proj\n"));
+    assert_eq!(pick_folder(&fake, "linux"), chosen("/srv/x/proj"));
     assert_eq!(
         fake.calls(),
         ["zenity --file-selection --directory --title=Choose the project directory"]
