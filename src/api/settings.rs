@@ -1,0 +1,136 @@
+//! Settings and the automation pause flag (docs/BEHAVIOR.md, B.2.3).
+
+use axum::extract::State;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::AppState;
+use super::errors::{ApiError, ApiJson, ApiResult, check_range};
+use crate::domain::settings::Settings;
+use crate::store::settings as store_settings;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/settings", get(get_settings).patch(patch_settings))
+        .route("/api/automation/status", get(automation_status))
+        .route("/api/automation/pause", post(automation_pause))
+}
+
+pub fn settings_public(s: &Settings) -> Value {
+    json!({
+        "max_workers_total": s.max_workers_total,
+        "max_workers_per_project": s.max_workers_per_project,
+        "max_reviewers": s.max_reviewers,
+        "autopilot_enabled": s.autopilot_enabled,
+    })
+}
+
+#[utoipa::path(get, path = "/api/settings", responses((status = 200, description = "Limits and the autopilot switch")))]
+pub async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    state
+        .blocking(|st| {
+            let s = st.store.read(store_settings::current)?;
+            Ok(Json(settings_public(&s)))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsUpdate {
+    max_workers_total: Option<i64>,
+    max_workers_per_project: Option<i64>,
+    max_reviewers: Option<i64>,
+    autopilot_enabled: Option<bool>,
+}
+
+#[utoipa::path(patch, path = "/api/settings", responses((status = 200, description = "The new settings")))]
+pub async fn patch_settings(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<SettingsUpdate>,
+) -> ApiResult<Json<Value>> {
+    let limits = [
+        ("max_workers_total", req.max_workers_total),
+        ("max_workers_per_project", req.max_workers_per_project),
+        ("max_reviewers", req.max_reviewers),
+    ];
+    for (name, v) in limits {
+        if let Some(v) = v {
+            check_range("body", name, v, 1, 20)?;
+        }
+    }
+    state
+        .blocking(move |st| {
+            let before = st.store.read(store_settings::current)?;
+            let mut values: Vec<(&str, i64)> = limits
+                .iter()
+                .filter_map(|(k, v)| v.map(|v| (*k, v)))
+                .collect();
+            if let Some(on) = req.autopilot_enabled {
+                values.push(("autopilot_enabled", i64::from(on)));
+            }
+            let after = st.store.write(|tx| {
+                store_settings::update_settings(tx, &values)?;
+                store_settings::current(tx)
+            })?;
+            if let Some(n) = req.max_reviewers {
+                st.hooks.apply_review_limit(n);
+            }
+            let turned_on = req.autopilot_enabled == Some(true) && !before.autopilot_enabled;
+            if turned_on {
+                st.hooks.wake_dispatcher();
+            }
+            if req
+                .autopilot_enabled
+                .is_some_and(|on| on != before.autopilot_enabled)
+            {
+                st.publish(json!({"type": "autopilot"}));
+            }
+            Ok(Json(settings_public(&after)))
+        })
+        .await
+}
+
+#[utoipa::path(get, path = "/api/automation/status", responses((status = 200, description = "Pause flag and version")))]
+pub async fn automation_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    state
+        .blocking(|st| {
+            let s = st.store.read(store_settings::current)?;
+            Ok(Json(json!({
+                "version": st.cfg.version,
+                "db": st.cfg.db_path.to_string_lossy(),
+                "paused": s.automation_paused,
+                "rules": {"paused": s.automation_paused},
+            })))
+        })
+        .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PauseRequest {
+    #[serde(default = "yes")]
+    paused: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[utoipa::path(post, path = "/api/automation/pause", responses((status = 200, description = "The pause flag")))]
+pub async fn automation_pause(
+    State(state): State<AppState>,
+    ApiJson(req): ApiJson<PauseRequest>,
+) -> ApiResult<Json<Value>> {
+    state
+        .blocking(move |st| {
+            let s = st.store.write(|tx| {
+                store_settings::set_paused(tx, req.paused)?;
+                store_settings::current(tx)
+            })?;
+            Ok::<_, ApiError>(Json(json!({"ok": true, "paused": s.automation_paused})))
+        })
+        .await
+}

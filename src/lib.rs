@@ -2,6 +2,7 @@
 //! docs/ARCHITECTURE.md for the layout and docs/BEHAVIOR.md for the compatibility
 //! contract.
 
+pub mod api;
 pub mod config;
 pub mod domain;
 pub mod ext;

@@ -26,7 +26,7 @@ rust-embed = "8.14.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs", "net"] }
 tower-http = { version = "0.7.1", features = ["cors"] }
 tracing = "0.1.44"
 utoipa = "5.5.0"

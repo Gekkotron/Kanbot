@@ -1,0 +1,126 @@
+//! A throwaway board for API tests: a temp database and the real router, called with
+//! `oneshot`.
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, Response, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+use super::{ApiConfig, AppState, router};
+use crate::store::task_ops::{self, NewTask};
+use crate::store::{DefaultProject, OpenMode, Store};
+
+pub struct Harness {
+    pub _dir: TempDir,
+    pub state: AppState,
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    pub fn with(tweak: impl FnOnce(&mut ApiConfig)) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = Store::open_with(
+            &dir.path().join("tasks.db"),
+            OpenMode::Create,
+            &DefaultProject::default(),
+        )
+        .expect("open store");
+        let mut cfg = ApiConfig::for_tests(dir.path());
+        tweak(&mut cfg);
+        Harness {
+            state: AppState::new(store, cfg),
+            _dir: dir,
+        }
+    }
+
+    pub fn app(&self) -> Router {
+        router(self.state.clone())
+    }
+
+    /// Send a raw request and return the response.
+    pub async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Vec<u8>,
+    ) -> Response<Body> {
+        let mut req = Request::builder().method(method).uri(uri);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let req = req.body(Body::from(body)).expect("request");
+        self.app().oneshot(req).await.expect("response")
+    }
+
+    /// Send JSON (or nothing) and parse the answer: JSON when it is JSON, else text.
+    pub async fn req_with(
+        &self,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut all = headers.to_vec();
+        let bytes = match &body {
+            Some(v) => {
+                all.push(("content-type", "application/json"));
+                v.to_string().into_bytes()
+            }
+            None => Vec::new(),
+        };
+        let res = self.send(method, uri, &all, bytes).await;
+        let status = res.status();
+        (status, parse(res).await)
+    }
+
+    pub async fn req(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.req_with(method, uri, &[], body).await
+    }
+
+    pub async fn get(&self, uri: &str) -> (StatusCode, Value) {
+        self.req("GET", uri, None).await
+    }
+
+    pub async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+        self.req("POST", uri, Some(body)).await
+    }
+
+    /// Create a card straight in the store.
+    pub fn card(&self, title: &str, status: &str) -> String {
+        self.state
+            .store
+            .write(|tx| {
+                let mut n = NewTask::new(title, "default");
+                n.status = status.into();
+                task_ops::create(tx, &n, "tester")
+            })
+            .expect("create card")
+    }
+}
+
+pub async fn parse(res: Response<Body>) -> Value {
+    let bytes = res.into_body().collect().await.expect("body").to_bytes();
+    if bytes.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// The keys of a JSON object, in order.
+pub fn keys(v: &Value) -> Vec<&str> {
+    v.as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n0000";
