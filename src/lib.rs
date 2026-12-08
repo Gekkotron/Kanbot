@@ -5,5 +5,7 @@
 pub mod config;
 pub mod domain;
 pub mod ext;
+pub mod hooks;
+pub mod live;
 pub mod maintenance;
 pub mod store;

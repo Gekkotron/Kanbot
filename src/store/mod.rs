@@ -22,6 +22,7 @@ pub mod meta;
 mod migrate;
 pub mod projects;
 pub mod settings;
+pub mod slots;
 pub mod snapshot;
 pub mod task_ops;
 pub mod tasks;
