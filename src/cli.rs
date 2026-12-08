@@ -34,6 +34,9 @@ pub enum Command {
         mode: ReviewMode,
     },
     /// Point a project's MCP config and CLAUDE.md at this board.
+    ///
+    /// One directory is written at once (`--dry-run` to preview). `--all` and
+    /// `--user-config` only show what they would change until `--apply`.
     Connect {
         /// Project directory to connect.
         dir: Option<PathBuf>,
@@ -43,12 +46,28 @@ pub enum Command {
         /// Reconnect every board project that has a path.
         #[arg(long)]
         all: bool,
-        /// Also rewrite the user-level MCP entry in ~/.claude.json.
+        /// Also rewrite the agent-kanban entry of ~/.claude.json.
         #[arg(long)]
         user_config: bool,
-        /// Write the changes (without it, only show them).
+        /// Write the changes of --all and --user-config (without it, only show them).
         #[arg(long)]
         apply: bool,
+        /// Name of the server in .mcp.json (default: the existing kanban entry, else
+        /// agent-kanban).
+        #[arg(long)]
+        alias: Option<String>,
+        /// Name written to history (default: keep the existing one, else claude).
+        #[arg(long)]
+        actor: Option<String>,
+        /// SQLite file (default: KANBAN_DB, else <data dir>/tasks.db).
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+        /// Leave CLAUDE.md alone.
+        #[arg(long)]
+        no_claude_md: bool,
+        /// Show what would be written, write nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Read-only health report of the database.
     Doctor {

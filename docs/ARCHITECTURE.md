@@ -116,9 +116,10 @@ Main dependencies (versions and minor choices are up to the implementation):
 - tokio, axum (with `ws`)
 - rusqlite (bundled SQLite) with r2d2/r2d2_sqlite
 - serde/serde_json, clap, tracing
-- rmcp (stdio and streamable HTTP)
-- rust-embed, utoipa, chrono/chrono-tz, regex, sha1/sha2, reqwest (only for the stdio MCP's
-  kick), directories
+- rmcp (stdio and streamable HTTP; needs Rust 1.88, the crate's minimum)
+- rust-embed, utoipa, chrono/chrono-tz, regex, sha1/sha2, directories. The stdio MCP's kick
+  is a hand-written HTTP/1.1 POST over a plain socket (no HTTP client crate, no TLS), which
+  keeps `kanbot mcp` small; it only supports `http://` URLs.
 
 ### Conventions
 
@@ -275,9 +276,14 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
 
 - **The 16 tools** keep their names, arguments, defaults, `{ok,data|error}` envelope,
   strict-argument errors with hints, and the human-only rule (BEHAVIOR.md, B.3). Tool
-  descriptions are carried over verbatim.
-- **`/mcp`** serves the same tools over streamable HTTP. Actor: `X-Kanban-Actor`, else
-  `agent:mcp-http`.
+  descriptions are carried over verbatim: `src/mcp/tools.json` holds the 16 definitions
+  (name, description, input schema with `additionalProperties:false`, output schema) as the
+  existing listing shows them, and the argument checks are derived from those schemas. Tools
+  are dispatched by hand on rmcp's `ServerHandler`, not with its macros. A reply is the
+  envelope as indented JSON text plus the same value as structured content; an unknown tool
+  name is a protocol error, everything else an envelope.
+- **`/mcp`** serves the same tools over streamable HTTP, stateless (one JSON answer per
+  request, no sessions, no Host check). Actor: `X-Kanban-Actor`, else `agent:mcp-http`.
 - **`kanbot connect <dir> --project <id>`** (and `POST /api/projects/{id}/connect`) writes the
   entry with `command: <abs path of kanbot>`, `args: ["mcp"]` and the same env keys. It
   recognizes and rewrites entries from agent-kanban whose args mention `kanban_mcp`, so
