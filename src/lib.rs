@@ -13,4 +13,5 @@ pub mod maintenance;
 pub mod mcp;
 pub mod review;
 pub mod serve;
+pub mod service;
 pub mod store;
