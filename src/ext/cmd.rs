@@ -11,12 +11,16 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a timed-out command gets between SIGTERM and SIGKILL.
 pub const KILL_GRACE: Duration = Duration::from_secs(15);
+
+/// How long a command with a timeout waits, once it is over, for output still held back
+/// by a descendant that keeps its pipes open.
+pub const PIPE_DRAIN: Duration = Duration::from_secs(1);
 
 /// A command line to run. Stdin is always `/dev/null`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -190,11 +194,23 @@ impl Cmd for SystemCmd {
         let mut child = cmd.spawn()?;
         let out = pipe_reader(child.stdout.take());
         let err = pipe_reader(child.stderr.take());
+        let start = Instant::now();
         let (code, timed_out) = wait(&mut child, spec.timeout)?;
+        // A descendant that outlived the command (out of reach of the group kill, or left
+        // behind by a command that finished in time) can hold the pipes open; a timeout
+        // bounds the wait for it too.
+        let drain_until = spec.timeout.map(|limit| {
+            let drain = Instant::now() + PIPE_DRAIN;
+            if timed_out {
+                drain
+            } else {
+                drain.max(start + limit)
+            }
+        });
         Ok(CmdOutput {
             code,
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
+            stdout: out.collect(drain_until),
+            stderr: err.collect(drain_until),
             timed_out,
         })
     }
@@ -235,17 +251,57 @@ fn command(spec: &CmdSpec) -> Command {
     cmd
 }
 
-fn pipe_reader(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    })
+/// Output of one pipe, filled by a reader thread.
+struct PipeReader {
+    buf: Arc<Mutex<Vec<u8>>>,
+    /// Disconnects when the reader thread reaches end of file.
+    done: Receiver<()>,
 }
 
-/// Wait for the child; on timeout SIGTERM its group, then SIGKILL after the grace.
+impl PipeReader {
+    /// What the pipe produced. Waits for end of file, but only until `until` when set:
+    /// the output read so far is returned and the reader thread is left to finish alone.
+    fn collect(self, until: Option<Instant>) -> String {
+        match until {
+            None => {
+                let _ = self.done.recv();
+            }
+            Some(at) => {
+                let left = at.saturating_duration_since(Instant::now());
+                let _ = self.done.recv_timeout(left);
+            }
+        }
+        let buf = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+}
+
+fn pipe_reader(pipe: Option<impl Read + Send + 'static>) -> PipeReader {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let (tx, done) = mpsc::channel::<()>();
+    let sink = Arc::clone(&buf);
+    thread::spawn(move || {
+        let _tx = tx;
+        let Some(mut p) = pipe else { return };
+        let mut chunk = [0u8; 8192];
+        loop {
+            match p.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(n) => sink
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => return,
+            }
+        }
+    });
+    PipeReader { buf, done }
+}
+
+/// Wait for the child; on timeout SIGTERM its group, then SIGKILL the group: after the
+/// grace, or as soon as the child itself is gone, since whatever survived SIGTERM in the
+/// group would otherwise be left running.
 fn wait(child: &mut Child, timeout: Option<Duration>) -> io::Result<(Option<i32>, bool)> {
     let Some(limit) = timeout else {
         return Ok((child.wait()?.code(), false));
@@ -254,6 +310,9 @@ fn wait(child: &mut Child, timeout: Option<Duration>) -> io::Result<(Option<i32>
     let mut kill_at: Option<Instant> = None;
     loop {
         if let Some(status) = child.try_wait()? {
+            if kill_at.is_some() {
+                signal_group(child.id(), libc::SIGKILL);
+            }
             return Ok((status.code(), kill_at.is_some()));
         }
         let now = Instant::now();
@@ -282,88 +341,5 @@ fn signal_group(pid: u32, sig: libc::c_int) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sh(script: &str) -> CmdSpec {
-        CmdSpec::new("/bin/sh").args(["-c", script])
-    }
-
-    #[test]
-    fn captures_output_and_exit_code() {
-        let out = SystemCmd
-            .run(&sh("echo out; echo err >&2; exit 3"))
-            .unwrap();
-        assert_eq!(out.code, Some(3));
-        assert_eq!(out.stdout, "out\n");
-        assert_eq!(out.stderr, "err\n");
-        assert!(!out.success());
-        assert!(SystemCmd.run(&sh("true")).unwrap().success());
-    }
-
-    #[test]
-    fn cwd_env_and_null_stdin() {
-        let dir = tempfile::tempdir().unwrap();
-        let spec = sh("pwd -P; echo $KANBOT_T; cat")
-            .cwd(dir.path())
-            .env("KANBOT_T", "yes");
-        let out = SystemCmd.run(&spec).unwrap();
-        let real = dir.path().canonicalize().unwrap();
-        assert_eq!(out.stdout, format!("{}\nyes\n", real.display()));
-    }
-
-    #[test]
-    fn missing_program_is_an_error() {
-        assert!(SystemCmd.run(&CmdSpec::new("/no/such/kanbot-bin")).is_err());
-    }
-
-    #[test]
-    fn timeout_terminates_the_command() {
-        let start = Instant::now();
-        let out = SystemCmd
-            .run(&sh("sleep 30").timeout(Duration::from_millis(200)))
-            .unwrap();
-        assert!(out.timed_out);
-        assert!(!out.success());
-        assert!(start.elapsed() < Duration::from_secs(10));
-    }
-
-    #[test]
-    fn detached_command_writes_to_its_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("logs/job.log");
-        let job = SystemCmd
-            .spawn_detached(&sh("echo started; echo oops >&2; exit 75"), &log)
-            .unwrap();
-        assert!(job.pid > 0);
-        assert_eq!(job.wait(), Some(75));
-        assert_eq!(job.poll(), Some(Some(75)));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let text = std::fs::read_to_string(&log).unwrap_or_default();
-            if text.contains("started") && text.contains("oops") {
-                break;
-            }
-            assert!(Instant::now() < deadline, "log never filled: {text:?}");
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    #[test]
-    fn detached_handle_reports_running_then_exit() {
-        let (job, tx) = Detached::pending(7);
-        assert_eq!(job.poll(), None);
-        tx.send(Some(0)).unwrap();
-        assert_eq!(job.poll(), Some(Some(0)));
-        assert_eq!(job.wait(), Some(0));
-        assert_eq!(Detached::exited(8, None).poll(), Some(None));
-    }
-
-    #[test]
-    fn line_joins_program_and_args() {
-        assert_eq!(
-            CmdSpec::new("gh").args(["pr", "view"]).arg("u").line(),
-            "gh pr view u"
-        );
-    }
-}
+#[path = "cmd_tests.rs"]
+mod tests;
