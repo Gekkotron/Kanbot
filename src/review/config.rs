@@ -87,12 +87,7 @@ impl ReviewConfig {
 
     /// Settings for tests: a fixed identity, everything under `dir`.
     pub fn for_tests(dir: &Path) -> Self {
-        let mut c = Self::from_lookup(
-            dir,
-            |_| None,
-            Some(Path::new("/home/test")),
-            "kanbot".into(),
-        );
+        let mut c = Self::from_lookup(dir, |_| None, Some(&dir.join("home")), "kanbot".into());
         c.gh_user = Some("bot".into());
         c.git_name = Some("Bot Name".into());
         c.git_email = Some("bot@example.test".into());

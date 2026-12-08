@@ -105,7 +105,10 @@ src/
                           brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
                           caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks)
   review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
-                          flow.rs, ci.rs, fix.rs, merge.rs, claude.rs, deps.rs
+                          start.rs (detached spawn), serve.rs (queue loop, CI sweep),
+                          hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
+                          cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
+                          fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs
   plan/                   parse.rs, import.rs, scan.rs (candidates)
   stats.rs
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs
