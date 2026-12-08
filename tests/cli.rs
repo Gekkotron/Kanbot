@@ -37,10 +37,77 @@ fn help_lists_every_subcommand() {
 #[test]
 fn unbuilt_subcommand_fails_loudly() {
     kanbot()
-        .arg("doctor")
+        .arg("serve")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("kanbot doctor: not built yet"));
+        .stderr(predicate::str::contains("kanbot serve: not built yet"));
+}
+
+/// A throwaway database created by the store, so doctor and vacuum have a file to read.
+fn temp_db() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("tasks.db");
+    kanbot::store::Store::open(&path, kanbot::store::OpenMode::Create).expect("create db");
+    (dir, path)
+}
+
+#[test]
+fn doctor_prints_a_json_report() {
+    let (_dir, db) = temp_db();
+    let out = kanbot()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .env_remove("KANBAN_DB")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&out).expect("doctor prints JSON");
+    assert_eq!(report["schema_version"], "14");
+    assert_eq!(report["rows"]["projects"], 1);
+    assert_eq!(report["problems"], serde_json::json!([]));
+    assert!(String::from_utf8(out).unwrap().contains("\n  \"db\": "));
+}
+
+#[test]
+fn doctor_reads_kanban_db_from_the_environment() {
+    let (_dir, db) = temp_db();
+    kanbot()
+        .arg("doctor")
+        .env("KANBAN_DB", &db)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"schema_version\": \"14\""));
+}
+
+#[test]
+fn doctor_on_a_missing_file_fails_without_creating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("missing.db");
+    kanbot()
+        .args(["doctor", "--db"])
+        .arg(&db)
+        .assert()
+        .code(1)
+        .stderr(predicate::str::starts_with("database not found: "));
+    assert!(!db.exists());
+}
+
+#[test]
+fn vacuum_prints_sizes() {
+    let (_dir, db) = temp_db();
+    let out = kanbot()
+        .args(["vacuum", "--db"])
+        .arg(&db)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&out).expect("vacuum prints JSON");
+    assert!(report["before_mb"].is_number());
+    assert!(report["after_mb"].is_number());
 }
 
 #[test]

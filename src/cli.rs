@@ -44,9 +44,17 @@ pub enum Command {
         apply: bool,
     },
     /// Read-only health report of the database.
-    Doctor,
+    Doctor {
+        /// SQLite file (default: KANBAN_DB, else <data dir>/tasks.db).
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+    },
     /// Reclaim database space (stop the server first).
-    Vacuum,
+    Vacuum {
+        /// SQLite file (default: KANBAN_DB, else <data dir>/tasks.db).
+        #[arg(long, value_name = "PATH")]
+        db: Option<PathBuf>,
+    },
     /// Install, remove or inspect the background service (launchd or systemd).
     Service {
         #[command(subcommand)]
@@ -82,8 +90,8 @@ impl Command {
             Command::Mcp => "mcp",
             Command::Review { .. } => "review",
             Command::Connect { .. } => "connect",
-            Command::Doctor => "doctor",
-            Command::Vacuum => "vacuum",
+            Command::Doctor { .. } => "doctor",
+            Command::Vacuum { .. } => "vacuum",
             Command::Service { .. } => "service",
         }
     }

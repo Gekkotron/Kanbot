@@ -1,0 +1,26 @@
+//! Pure domain values: no I/O. One `parse_*` function per value, used by REST and MCP
+//! alike, so every error text exists once (docs/BEHAVIOR.md, B.1.4).
+
+pub mod actor;
+pub mod agent;
+pub mod ids;
+pub mod links;
+pub mod priority;
+pub mod pyrepr;
+pub mod settings;
+pub mod status;
+pub mod time;
+pub mod worker;
+
+/// A value a caller sent that the domain refuses. The message is the client-facing text
+/// (it ends up in `{"detail": ...}` or an MCP `error`), so its wording is part of the
+/// contract.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct Invalid(pub String);
+
+impl Invalid {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Invalid(msg.into())
+    }
+}
