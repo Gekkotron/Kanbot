@@ -70,7 +70,7 @@ service) create a blank worktree:
 1. `se worktree create --workspace <id> --project <id> --label "<card> <title>"
    --worktree-name kb-<card>-<slug> --background --json`
 2. `se layout run tabs --worktree <path> --provider claude --label "<card> <title>"
-   --from-file <brief> --output json`
+   --prompt "<brief text>" --output json`
 
 The answer of step 1 is not documented: `src/ext/se.rs` (`parse_created`) looks for the
 worktree path under `worktree_path`, `path` or `worktree`, and otherwise the path is read
@@ -86,8 +86,8 @@ Failures are visible on the card and in `GET /api/autopilot/status` (`dispatch.l
   `se` access, then use **Run now**.
 - `could not start a worker: ...`: the card is back in Approved and is retried after 10
   minutes; the third failure in a row blocks it.
-- `worktree <path> was created but the worker did not start`: the card is blocked. Look at
-  the worktree and start the agent by hand or delete the worktree, then move the card back.
+- `worktree <path> was created but the worker did not start`: the card is blocked and the
+  pass stops. Fix the cause, then move the card back to Approved: its worktree is reused.
 
 If a worktree is created but the agent never starts, or the stored worktree is wrong,
 stop the autopilot and report it.

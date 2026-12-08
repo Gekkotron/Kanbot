@@ -116,7 +116,7 @@ fn a_launch_failure_after_the_create_blocks_the_card_and_is_not_retried() {
         CmdOutput::fail(2, "no such provider"),
     );
     let out = start(&c);
-    assert!(matches!(out, Start::Blocked(_)), "{out:?}");
+    assert!(matches!(out, Start::HalfStarted(_)), "{out:?}");
     let id = &c.cand.card_id;
     assert_eq!(c.f.status(id), "blocked");
     let row = &rows(&c)[0];
@@ -157,5 +157,57 @@ fn a_refusal_from_se_puts_the_card_back_silently() {
     assert!(
         !c.f.ctx.backoff.skip(id),
         "a refusal is not the card's failure"
+    );
+}
+
+#[test]
+fn a_worktree_left_by_an_earlier_attempt_is_reused() {
+    let c = case("Add the thing");
+    let name = format!("kb-{}-add-the-thing", c.cand.card_id.to_lowercase());
+    c.f.fake.on(
+        "/fake/bin/se worktree create",
+        CmdOutput::fail(1, "a worktree with that name already exists"),
+    );
+    c.f.fake
+        .on("/fake/bin/se workspace list", listing(&c, &name));
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("kb-branch"));
+    assert!(
+        matches!(start(&c), Start::Started(_)),
+        "the old worktree is used"
+    );
+    let calls = c.f.fake.calls();
+    assert!(calls[2].starts_with(&format!("/fake/bin/se layout run tabs --worktree {}", c.wt)));
+    assert_eq!(rows(&c)[0].worktree.as_deref(), Some(c.wt.as_str()));
+}
+
+#[test]
+fn a_create_failure_without_a_leftover_worktree_is_still_a_start_failure() {
+    let c = case("Add the thing");
+    c.f.fake
+        .on("/fake/bin/se worktree create", CmdOutput::fail(1, "boom"));
+    c.f.fake
+        .on("/fake/bin/se workspace list", listing(&c, "kb-other"));
+    assert!(matches!(start(&c), Start::Failed(_)));
+    assert_eq!(calls_with(&c, "layout run"), 0);
+}
+
+#[test]
+fn the_brief_is_passed_as_the_prompt_text() {
+    let c = case("Add the thing");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("b"));
+    assert!(matches!(start(&c), Start::Started(_)));
+    let run =
+        c.f.fake
+            .calls()
+            .into_iter()
+            .find(|l| l.contains("layout run"))
+            .unwrap();
+    assert!(!run.contains("--from-file"), "{run}");
+    assert!(
+        run.contains("--prompt ") && run.contains("Add the thing"),
+        "{run}"
     );
 }
