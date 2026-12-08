@@ -251,3 +251,29 @@ fn the_se_map_is_cached_for_the_project_problem() {
     let cache = f.ctx.se_cache.get().unwrap();
     assert_eq!(cache[&real_path(&repo)], "se-demo");
 }
+
+#[test]
+fn a_launch_failure_stops_the_pass() {
+    let f = Fixture::new();
+    enabled(&f);
+    let repo = f.project("demo", "normal");
+    let first = f.card_in("demo", "first", "approved", "critical");
+    let second = f.card_in("demo", "second", "approved", "normal");
+    f.fake.on(
+        "/fake/bin/se workspace list",
+        se_list(&[(&repo, "se-demo")]),
+    );
+    f.fake
+        .once("/fake/bin/se layout run", CmdOutput::fail(2, "bad layout"));
+    answer_creates(&f);
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 1, "the second card is not tried");
+    assert!(
+        r.error
+            .as_deref()
+            .unwrap()
+            .starts_with(&format!("{first}: could not start"))
+    );
+    assert_eq!(f.status(&first), "blocked");
+    assert_eq!(f.status(&second), "approved");
+}

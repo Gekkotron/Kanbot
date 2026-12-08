@@ -139,6 +139,11 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
                 ));
                 break;
             }
+            Start::HalfStarted(why) => {
+                tracing::warn!("dispatch: {}: worker did not start: {why}", cand.card_id);
+                error = Some(format!("{}: could not start a worker: {why}", cand.card_id));
+                break;
+            }
             Start::Failed(why) | Start::Blocked(why) => {
                 tracing::warn!("dispatch: {}: could not start: {why}", cand.card_id);
                 error.get_or_insert(format!("{}: could not start a worker: {why}", cand.card_id));

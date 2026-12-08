@@ -43,6 +43,9 @@ pub enum Start {
     /// `se` refuses or is unavailable. The card went back to Approved without a comment and
     /// the pass must stop.
     SeRefused(String),
+    /// The worktree exists but the agent did not start: the card was blocked. The launch is
+    /// the same for every card, so the pass must stop.
+    HalfStarted(String),
 }
 
 /// The first [`SHORT_TITLE`] characters of a title, cut at a word.
@@ -276,7 +279,7 @@ fn block_half_started(
     let comment =
         format!("autopilot: worktree {worktree} was created but the worker did not start: {error}");
     block(ctx, card_id, row_id, &comment, Some((worktree, label)));
-    Start::Blocked(format!("worktree {worktree}: {error}"))
+    Start::HalfStarted(format!("worktree {worktree}: {error}"))
 }
 
 /// Move the card to `blocked` and release its row `blocked` (nothing retries it).

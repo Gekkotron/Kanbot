@@ -360,14 +360,14 @@ impl<'a> Se<'a> {
     }
 
     /// Step two: start the agent in an existing worktree: `se layout run tabs --worktree
-    /// <path> --provider claude --label <l> --from-file <brief> --output json`.
+    /// <path> --provider claude --label <l> --prompt <brief text> --output json`. Its
+    /// `--from-file` takes a JSON-lines layout, not a prompt.
     pub fn layout_run_tabs(
         &self,
         worktree: &str,
         label: &str,
-        brief: &Path,
+        prompt: &str,
     ) -> Result<Value, String> {
-        let brief = brief.to_string_lossy();
         let args = [
             "layout",
             "run",
@@ -378,8 +378,8 @@ impl<'a> Se<'a> {
             "claude",
             "--label",
             label,
-            "--from-file",
-            &brief,
+            "--prompt",
+            prompt,
         ];
         let reply = self.exec(&args, &["--output", "json"], WORKTREE_TIMEOUT)?;
         match reply.json {

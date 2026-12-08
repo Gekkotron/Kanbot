@@ -75,12 +75,19 @@ pub fn launch(
             "no super.engineering workspace for this project".into(),
         ));
     };
+    let prompt = std::fs::read_to_string(brief)
+        .map_err(|e| LaunchError::Create(format!("brief {}: {e}", brief.display())))?;
     let name = worktree_name(names.0, names.1);
     let se = ctx.se();
-    let answer = se
-        .worktree_create(workspace, se_project, label, &name)
-        .map_err(refusal_or(LaunchError::Create))?;
-    let (mut path, target) = parse_created(&answer);
+    let (mut path, target) = match se.worktree_create(workspace, se_project, label, &name) {
+        Ok(answer) => parse_created(&answer),
+        // A worktree of that name left by an earlier attempt is reused.
+        Err(e) if !is_refusal(&e) => match existing(ctx, se_project, &name) {
+            Some(found) => (Some(found), None),
+            None => return Err(LaunchError::Create(e)),
+        },
+        Err(e) => return Err(LaunchError::Refused(e)),
+    };
     let mut branch = None;
     if path.is_none() {
         for attempt in 0..LIST_TRIES {
@@ -102,7 +109,7 @@ pub fn launch(
             "worktree {name} not found in super.engineering after creating it"
         )));
     };
-    match se.layout_run_tabs(&worktree, label, brief) {
+    match se.layout_run_tabs(&worktree, label, &prompt) {
         Ok(answer) => Ok(Launched {
             target: parse_created(&answer).1.or(target),
             worktree,
@@ -110,6 +117,12 @@ pub fn launch(
         }),
         Err(error) => Err(LaunchError::Launch { worktree, error }),
     }
+}
+
+/// The path of the worktree `name` of `se_project`, if `se` already lists it.
+fn existing(ctx: &Ctx, se_project: &str, name: &str) -> Option<String> {
+    let list = ctx.se().workspace_list(AGENT_TIMEOUT).ok()?;
+    find_worktree(&list, se_project, name).map(|f| f.path)
 }
 
 /// Turn an `se` error into [`LaunchError::Refused`] when `se` refuses, else `other`.

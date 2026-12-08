@@ -201,18 +201,18 @@ fn layout_run_tabs_launches_the_agent_in_an_existing_worktree() {
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
     let ok = se
-        .layout_run_tabs("/wt/a", "T-1 Title", Path::new("/b/T-1.md"))
+        .layout_run_tabs("/wt/a", "T-1 Title", "Do the thing")
         .unwrap();
     assert_eq!(parse_created(&ok).1.as_deref(), Some("t:1"));
     assert_eq!(
-        se.layout_run_tabs("/wt/b", "T-1 Title", Path::new("/b/T-1.md"))
+        se.layout_run_tabs("/wt/b", "T-1 Title", "Do the thing")
             .unwrap_err(),
         "se layout run failed (2): no such tab"
     );
     assert_eq!(
         fake.calls()[0],
         "/bin/se layout run tabs --worktree /wt/a --provider claude --label T-1 Title \
-         --from-file /b/T-1.md --output json"
+         --prompt Do the thing --output json"
     );
 }
 

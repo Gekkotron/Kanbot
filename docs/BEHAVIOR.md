@@ -295,7 +295,7 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer; else `se workspace list --json`, the item of the project with `project_id ==
      <se_project>` and `worktree == <name>`: its `path` and `branch`. The list is read up to 3
      times, 1 s apart.
-   - Launch (step two): `se layout run tabs --worktree <path> --provider claude --label "<label>" --from-file <brief-file> --output json`.
+   - Launch (step two): `se layout run tabs --worktree <path> --provider claude --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused. A launch failure blocks the card (below) and ends the pass.
    - On success: store the worktree path, the `stable_target_id` of the launch answer, and the
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`), and comment
      `autopilot: worker started in worktree <basename> (label "<label>")`.
@@ -637,7 +637,7 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   entry: `project_id`, `blank_worktree_creation` and `items[]` (with `worktree`, `path`,
   `branch`); the workspace id is the `id` of the `workspaces[]` entry.
 - `se worktree create --workspace <ws_id> --project <se_project_id> --label "<card> <title>" --worktree-name <name> --background --json` (exact blank mode, allowed from an external process).
-- `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --from-file <brief.md> --output json` (starts the agent in an existing worktree).
+- `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --prompt "<brief text>" --output json` (starts the agent in an existing worktree).
 - gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
   number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
   --json url --limit 1`; `gh pr checks <url> --json name,state,bucket`; `gh run

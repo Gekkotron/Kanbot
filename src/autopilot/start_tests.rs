@@ -105,9 +105,9 @@ fn a_started_card_gets_a_worktree_a_label_and_two_comments() {
         c.f.fake.calls()[1],
         format!(
             "/fake/bin/se layout run tabs --worktree {} --provider claude --label {label} \
-             --from-file {} --output json",
+             --prompt {} --output json",
             c.wt,
-            brief.display()
+            std::fs::read_to_string(&brief).unwrap()
         )
     );
     assert_eq!(
