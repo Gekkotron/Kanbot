@@ -9,88 +9,69 @@ fn exe(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn plain(path: &Path) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, "x").unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+fn lookup(claude_bin: Option<&Path>, home: Option<&Path>, path: &str) -> Lookup {
+    Lookup {
+        claude_bin: claude_bin.map(|p| p.to_string_lossy().into_owned()),
+        home: home.map(Path::to_path_buf),
+        path: path.into(),
+    }
 }
 
 #[test]
-fn claude_bin_wins_when_executable() {
+fn claude_bin_wins_when_it_is_an_executable_file() {
     let d = tempfile::tempdir().unwrap();
     let bin = d.path().join("mine/claude");
     exe(&bin);
-    exe(&d.path().join("home/.local/bin/claude"));
-    let s = ClaudeSearch {
-        env_bin: Some(bin.clone()),
-        home: Some(d.path().join("home")),
-        ..ClaudeSearch::default()
-    };
-    assert_eq!(s.resolve(), Some(bin));
+    let fake = FakeCmd::new();
+    let l = lookup(Some(&bin), Some(d.path()), "/bin");
+    assert_eq!(find_bin(&fake, &l), Some(bin));
+    assert!(fake.calls().is_empty());
 }
 
 #[test]
-fn a_non_executable_claude_bin_is_skipped() {
+fn a_claude_bin_that_is_not_executable_is_skipped() {
     let d = tempfile::tempdir().unwrap();
-    let bin = d.path().join("mine/claude");
-    plain(&bin);
-    let local = d.path().join("home/.local/bin/claude");
+    let plain = d.path().join("claude");
+    fs::write(&plain, "x").unwrap();
+    fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
+    let fake = FakeCmd::new();
+    let l = lookup(Some(&plain), Some(d.path()), "/bin");
+    assert_eq!(find_bin(&fake, &l), None);
+    // The search went on (and `which` found nothing: the fake does not know it).
+    assert_eq!(fake.calls(), ["which claude"]);
+}
+
+#[test]
+fn the_path_is_widened_with_the_usual_install_directories() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.on("which claude", CmdOutput::ok("/opt/homebrew/bin/claude\n"));
+    let l = lookup(None, Some(d.path()), "/usr/bin:/bin");
+    assert_eq!(
+        find_bin(&fake, &l),
+        Some(PathBuf::from("/opt/homebrew/bin/claude"))
+    );
+    let path = fake.specs()[0].env[0].1.to_string_lossy().into_owned();
+    assert_eq!(
+        path,
+        format!(
+            "{0}/.local/bin:{0}/.npm-global/bin:/opt/homebrew/bin:/usr/bin:/bin",
+            d.path().display()
+        )
+    );
+}
+
+#[test]
+fn local_bin_is_found_without_asking_which() {
+    let d = tempfile::tempdir().unwrap();
+    let local = d.path().join(".local/bin/claude");
     exe(&local);
-    let s = ClaudeSearch {
-        env_bin: Some(bin),
-        home: Some(d.path().join("home")),
-        ..ClaudeSearch::default()
-    };
-    assert_eq!(s.resolve(), Some(local));
-    let missing = ClaudeSearch {
-        env_bin: Some(d.path().join("nope")),
-        ..ClaudeSearch::default()
-    };
-    assert_eq!(missing.resolve(), None);
-}
-
-#[test]
-fn well_known_directories_come_before_path() {
-    let d = tempfile::tempdir().unwrap();
-    let home = d.path().join("home");
-    let npm = home.join(".npm-global/bin/claude");
-    let on_path = d.path().join("bin/claude");
-    exe(&npm);
-    exe(&on_path);
-    let s = ClaudeSearch {
-        home: Some(home.clone()),
-        path: Some(format!(":{}", d.path().join("bin").display())),
-        ..ClaudeSearch::default()
-    };
-    assert_eq!(s.resolve(), Some(npm));
-    let only_path = ClaudeSearch {
-        path: Some(format!("/nonexistent::{}", d.path().join("bin").display())),
-        ..ClaudeSearch::default()
-    };
-    assert_eq!(only_path.resolve(), Some(on_path));
-}
-
-#[test]
-fn the_newest_macos_bundle_is_the_last_resort() {
-    let d = tempfile::tempdir().unwrap();
-    let home = d.path().join("home");
-    let root = home.join(MAC_BUNDLE_DIR);
-    let old = root.join("1.0.9/claude.app/Contents/MacOS/claude");
-    let new = root.join("1.2.0/claude.app/Contents/MacOS/claude");
-    exe(&old);
-    exe(&new);
-    let mut s = ClaudeSearch {
-        home: Some(home),
-        mac_bundle: true,
-        ..ClaudeSearch::default()
-    };
-    assert_eq!(s.resolve(), Some(new.clone()));
-    s.mac_bundle = false;
-    assert_eq!(s.resolve(), None);
-    // A newer bundle without a binary is passed over.
-    fs::create_dir_all(root.join("9.9.9")).unwrap();
-    s.mac_bundle = true;
-    assert_eq!(s.resolve(), Some(new));
+    let fake = FakeCmd::new();
+    assert_eq!(
+        find_bin(&fake, &lookup(None, Some(d.path()), "")),
+        Some(local)
+    );
+    assert!(fake.calls().is_empty());
 }
 
 fn status(out: CmdOutput) -> (Value, Vec<String>) {

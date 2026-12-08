@@ -4,7 +4,7 @@
 
 pub mod checkout;
 pub mod claude;
-pub mod claude_bin;
+pub mod claude_auth;
 pub mod cmd;
 pub mod fake;
 pub mod gh;
