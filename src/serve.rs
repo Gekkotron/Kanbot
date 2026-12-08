@@ -95,6 +95,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         hooks: Arc::clone(&review_hooks),
         att_dir: config.attachments_dir.clone(),
         se_cache: Arc::new(SeCache::default()),
+        backoff: Arc::default(),
     });
     let hooks = Combined {
         review: review_hooks,

@@ -331,32 +331,73 @@ impl<'a> Se<'a> {
             .map(|_| ())
     }
 
-    /// Start a worker: `se worktree create --project <p> --from-file <brief> --label <l>
-    /// --provider claude --background --json`.
+    /// Step one of a worker start: an exact blank worktree, which `se` allows from an
+    /// external process: `se worktree create --workspace <ws> --project <p> --label <l>
+    /// --worktree-name <name> --background --json`.
     pub fn worktree_create(
         &self,
+        workspace: &str,
         project: &str,
-        brief: &Path,
         label: &str,
+        name: &str,
     ) -> Result<Value, String> {
-        let brief = brief.to_string_lossy();
         self.call_json(
             &[
                 "worktree",
                 "create",
+                "--workspace",
+                workspace,
                 "--project",
                 project,
-                "--from-file",
-                &brief,
                 "--label",
                 label,
-                "--provider",
-                "claude",
+                "--worktree-name",
+                name,
                 "--background",
             ],
             CREATE_TIMEOUT,
         )
     }
+
+    /// Step two: start the agent in an existing worktree: `se layout run tabs --worktree
+    /// <path> --provider claude --label <l> --from-file <brief> --output json`.
+    pub fn layout_run_tabs(
+        &self,
+        worktree: &str,
+        label: &str,
+        brief: &Path,
+    ) -> Result<Value, String> {
+        let brief = brief.to_string_lossy();
+        let args = [
+            "layout",
+            "run",
+            "tabs",
+            "--worktree",
+            worktree,
+            "--provider",
+            "claude",
+            "--label",
+            label,
+            "--from-file",
+            &brief,
+        ];
+        let reply = self.exec(&args, &["--output", "json"], WORKTREE_TIMEOUT)?;
+        match reply.json {
+            Some(j) if reply.out.success() && j.is_object() => Ok(j),
+            _ => Err(Self::failure(&args, &reply)),
+        }
+    }
+}
+
+/// Whether a failed `se` call says that `se` itself refuses or is unavailable (exit code 3,
+/// or text with `forbidden`, `permission` or `unavailable`), as opposed to one card's start
+/// failing: no card can start until that is fixed.
+pub fn is_refusal(error: &str) -> bool {
+    let low = error.to_lowercase();
+    low.contains("failed (3)")
+        || ["forbidden", "permission", "unavailable"]
+            .iter()
+            .any(|w| low.contains(w))
 }
 
 #[cfg(test)]

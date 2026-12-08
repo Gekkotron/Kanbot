@@ -5,7 +5,7 @@ use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdOutput;
 use crate::store::workers;
 
-fn se_list(repos: &[(&str, &str)]) -> CmdOutput {
+pub(super) fn se_list(repos: &[(&str, &str)]) -> CmdOutput {
     let items: Vec<_> = repos
         .iter()
         .map(|(path, project)| {
@@ -25,14 +25,15 @@ fn answer_creates(f: &Fixture) {
             CmdOutput::ok(serde_json::json!({"path": wt}).to_string()),
         );
     }
+    f.fake.on("/fake/bin/se layout run", CmdOutput::ok("{}"));
     f.fake.on("git -C", CmdOutput::fail(128, "no origin/HEAD"));
 }
 
-fn enabled(f: &Fixture) {
+pub(super) fn enabled(f: &Fixture) {
     f.settings(&[("autopilot_enabled", 1)]);
 }
 
-fn creates(f: &Fixture) -> Vec<String> {
+pub(super) fn creates(f: &Fixture) -> Vec<String> {
     f.fake
         .calls()
         .into_iter()
@@ -198,6 +199,7 @@ fn a_failed_start_is_reported_and_the_next_card_still_goes() {
         "/fake/bin/se worktree create",
         CmdOutput::ok(serde_json::json!({"path": wt}).to_string()),
     );
+    f.fake.on("/fake/bin/se layout run", CmdOutput::ok("{}"));
     f.fake.on("git -C", CmdOutput::ok("b"));
     let r = run_dispatch(&f.ctx);
     assert_eq!(r.result, format!("started {good}"));

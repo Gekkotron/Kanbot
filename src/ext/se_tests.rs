@@ -170,7 +170,7 @@ fn worktree_commands_use_json_flag_and_report_failures() {
         se.worktree_close("w1").unwrap_err(),
         "se worktree close failed (3): has changes"
     );
-    se.worktree_create("p1", Path::new("/b/T-1.md"), "T-1 Title")
+    se.worktree_create("ws1", "p1", "T-1 Title", "kb-t-1-title")
         .unwrap();
     assert!(
         se.workspace_list(WORKTREE_TIMEOUT)
@@ -182,8 +182,48 @@ fn worktree_commands_use_json_flag_and_report_failures() {
         [
             "/bin/se worktree delete w1 --json",
             "/bin/se worktree close w1 --json",
-            "/bin/se worktree create --project p1 --from-file /b/T-1.md --label T-1 Title --provider claude --background --json",
+            "/bin/se worktree create --workspace ws1 --project p1 --label T-1 Title --worktree-name kb-t-1-title --background --json",
             "/bin/se workspace list --json",
         ]
     );
+}
+
+#[test]
+fn layout_run_tabs_launches_the_agent_in_an_existing_worktree() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "/bin/se layout run tabs --worktree /wt/a",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
+    );
+    fake.on(
+        "/bin/se layout run tabs --worktree /wt/b",
+        CmdOutput::fail(2, "no such tab"),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    let ok = se
+        .layout_run_tabs("/wt/a", "T-1 Title", Path::new("/b/T-1.md"))
+        .unwrap();
+    assert_eq!(parse_created(&ok).1.as_deref(), Some("t:1"));
+    assert_eq!(
+        se.layout_run_tabs("/wt/b", "T-1 Title", Path::new("/b/T-1.md"))
+            .unwrap_err(),
+        "se layout run failed (2): no such tab"
+    );
+    assert_eq!(
+        fake.calls()[0],
+        "/bin/se layout run tabs --worktree /wt/a --provider claude --label T-1 Title \
+         --from-file /b/T-1.md --output json"
+    );
+}
+
+#[test]
+fn refusals_are_exit_3_or_forbidden_permission_unavailable() {
+    assert!(is_refusal("se worktree create failed (3): anything"));
+    assert!(is_refusal(
+        "se x failed (1): must run from a session (Forbidden)"
+    ));
+    assert!(is_refusal("se x failed (1): permission denied"));
+    assert!(is_refusal("se x failed (1): service unavailable"));
+    assert!(!is_refusal("se worktree create failed (1): name taken"));
+    assert!(!is_refusal("se worktree create failed (30): x"));
 }

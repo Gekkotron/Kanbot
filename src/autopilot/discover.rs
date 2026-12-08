@@ -8,6 +8,7 @@ use std::path::Path;
 use super::caps::Candidate;
 use super::{Ctx, es, real_path};
 use crate::ext::git;
+use crate::ext::se_workspace::SeProjectMeta;
 use crate::store::projects;
 use crate::store::tasks::{self, ListQuery};
 
@@ -31,6 +32,23 @@ pub fn project_problem(
     gh_user.is_none().then(|| NO_GH_USER.into())
 }
 
+/// The project problem for a `blank_worktree_creation` that is not `available`.
+pub fn blank_problem(value: &str) -> Option<String> {
+    (value != "available")
+        .then(|| format!("super.engineering cannot create worktrees for this project ({value})"))
+}
+
+/// The `blank_worktree_creation` values that are not `available`, by super.engineering
+/// project id.
+pub fn blocked_blank(meta: &HashMap<String, SeProjectMeta>) -> HashMap<String, String> {
+    meta.iter()
+        .filter_map(|(id, m)| {
+            let v = m.blank_worktree_creation.as_deref()?;
+            (v != "available").then(|| (id.clone(), v.to_string()))
+        })
+        .collect()
+}
+
 /// A board project as the dispatcher sees it.
 #[derive(Debug, Clone)]
 pub struct ProjectInfo {
@@ -43,6 +61,8 @@ pub struct ProjectInfo {
     pub goal: String,
     /// The super.engineering project id, for `--project`.
     pub se_project: Option<String>,
+    /// The super.engineering workspace that holds the project, for `--workspace`.
+    pub se_workspace: Option<String>,
     pub target: String,
     pub problem: Option<String>,
     pub approved: Vec<Candidate>,
@@ -50,11 +70,22 @@ pub struct ProjectInfo {
 
 /// Every project that is not archived and not excluded, with its Approved cards. A project
 /// with a problem keeps no target branch and its cards stay where they are.
-pub fn discover(ctx: &Ctx, se: &HashMap<String, String>) -> Result<Vec<ProjectInfo>, String> {
+pub fn discover(
+    ctx: &Ctx,
+    se: &HashMap<String, String>,
+    meta: &HashMap<String, SeProjectMeta>,
+) -> Result<Vec<ProjectInfo>, String> {
     let list = ctx.store.read(|c| projects::list(c, false)).map_err(es)?;
     let mut out = Vec::new();
     for p in list.into_iter().filter(|p| !ctx.cfg.excluded(&p.id)) {
-        let problem = project_problem(p.path.as_deref(), Some(se), ctx.cfg.gh_user.as_deref());
+        let mut problem = project_problem(p.path.as_deref(), Some(se), ctx.cfg.gh_user.as_deref());
+        let se_id = p.path.as_deref().and_then(|path| se.get(&real_path(path)));
+        let project_meta = se_id.and_then(|id| meta.get(id));
+        if problem.is_none() {
+            problem = project_meta
+                .and_then(|m| m.blank_worktree_creation.as_deref())
+                .and_then(blank_problem);
+        }
         let q = ListQuery {
             status: Some("approved"),
             project_id: Some(&p.id),
@@ -93,6 +124,7 @@ pub fn discover(ctx: &Ctx, se: &HashMap<String, String>) -> Result<Vec<ProjectIn
             description: p.description,
             goal: p.goal,
             se_project,
+            se_workspace: project_meta.and_then(|m| m.workspace_id.clone()),
             target,
             problem,
             approved,
@@ -167,12 +199,21 @@ mod tests {
             CmdOutput::ok("origin/develop\n"),
         );
         let se: HashMap<String, String> = [(real_path(&repo), "se-1".to_string())].into();
-        let list = discover(&f.ctx, &se).unwrap();
+        let meta: HashMap<String, SeProjectMeta> = [(
+            "se-1".to_string(),
+            SeProjectMeta {
+                workspace_id: Some("ws-1".into()),
+                blank_worktree_creation: Some("available".into()),
+            },
+        )]
+        .into();
+        let list = discover(&f.ctx, &se, &meta).unwrap();
         let ids: Vec<_> = list.iter().map(|p| p.id.as_str()).collect();
         assert!(ids.contains(&"demo") && ids.contains(&"norepo") && ids.contains(&"default"));
         assert!(!ids.contains(&"skipped"), "excluded projects are left out");
         let demo = list.iter().find(|p| p.id == "demo").unwrap();
         assert_eq!(demo.se_project.as_deref(), Some("se-1"));
+        assert_eq!(demo.se_workspace.as_deref(), Some("ws-1"));
         assert_eq!(demo.target, "develop");
         assert_eq!(demo.problem, None);
         assert_eq!(demo.approved.len(), 1);
@@ -183,5 +224,36 @@ mod tests {
         assert_eq!(high_candidates(&list), ["demo"]);
         // only the project that can start a worker asked git for its branch
         assert_eq!(f.fake.calls().len(), 1);
+    }
+
+    #[test]
+    fn a_project_that_cannot_get_blank_worktrees_has_a_problem() {
+        let f = Fixture::new();
+        let repo = f.project("demo", "normal");
+        f.card_in("demo", "x", "approved", "normal");
+        let se: HashMap<String, String> = [(real_path(&repo), "se-1".to_string())].into();
+        let meta_with = |v: Option<&str>| -> HashMap<String, SeProjectMeta> {
+            [(
+                "se-1".to_string(),
+                SeProjectMeta {
+                    workspace_id: Some("ws-1".into()),
+                    blank_worktree_creation: v.map(String::from),
+                },
+            )]
+            .into()
+        };
+        let problem = |v: Option<&str>| {
+            let list = discover(&f.ctx, &se, &meta_with(v)).unwrap();
+            list.into_iter().find(|p| p.id == "demo").unwrap().problem
+        };
+        assert_eq!(problem(None), None, "absent: no problem");
+        assert_eq!(problem(Some("available")), None);
+        assert_eq!(
+            problem(Some("needs_setup")).as_deref(),
+            Some("super.engineering cannot create worktrees for this project (needs_setup)")
+        );
+        let blocked = blocked_blank(&meta_with(Some("needs_setup")));
+        assert_eq!(blocked["se-1"], "needs_setup");
+        assert!(blocked_blank(&meta_with(Some("available"))).is_empty());
     }
 }

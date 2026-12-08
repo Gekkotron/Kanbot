@@ -2,14 +2,14 @@ use super::*;
 use crate::autopilot::testutil::Fixture;
 use crate::ext::cmd::CmdOutput;
 
-struct Case {
-    f: Fixture,
-    project: ProjectInfo,
-    cand: Candidate,
-    wt: String,
+pub(super) struct Case {
+    pub(super) f: Fixture,
+    pub(super) project: ProjectInfo,
+    pub(super) cand: Candidate,
+    pub(super) wt: String,
 }
 
-fn case(title: &str) -> Case {
+pub(super) fn case(title: &str) -> Case {
     let f = Fixture::new();
     let repo = f.project("demo", "normal");
     let id = f.card_in("demo", title, "approved", "high");
@@ -22,6 +22,7 @@ fn case(title: &str) -> Case {
         description: String::new(),
         goal: "ship it".into(),
         se_project: Some("se-1".into()),
+        se_workspace: Some("ws-1".into()),
         target: "develop".into(),
         problem: None,
         approved: Vec::new(),
@@ -43,7 +44,7 @@ fn case(title: &str) -> Case {
     }
 }
 
-fn created(wt: &str) -> CmdOutput {
+pub(super) fn created(wt: &str) -> CmdOutput {
     CmdOutput::ok(
         serde_json::json!({"response": {"worktree": {"path": wt},
             "agent": {"stable_target_id": "terminal:1"}}})
@@ -51,11 +52,11 @@ fn created(wt: &str) -> CmdOutput {
     )
 }
 
-fn start(c: &Case) -> Start {
+pub(super) fn start(c: &Case) -> Start {
     start_card(&c.f.ctx, &Caps::default(), &[], &c.project, &c.cand)
 }
 
-fn rows(c: &Case) -> Vec<crate::store::workers::Worker> {
+pub(super) fn rows(c: &Case) -> Vec<crate::store::workers::Worker> {
     c.f.ctx.store.read(workers::list).unwrap()
 }
 
@@ -82,6 +83,10 @@ fn short_titles_are_cut_at_a_word() {
 fn a_started_card_gets_a_worktree_a_label_and_two_comments() {
     let c = case("Add the thing");
     c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"terminal:2"}}"#),
+    );
     c.f.fake.on("git -C", CmdOutput::ok("feat/t-001\n"));
     let label = format!("{} Add the thing", c.cand.card_id);
     assert_eq!(start(&c), Start::Started(label.clone()));
@@ -91,13 +96,22 @@ fn a_started_card_gets_a_worktree_a_label_and_two_comments() {
     assert_eq!(
         c.f.fake.calls()[0],
         format!(
-            "/fake/bin/se worktree create --project se-1 --from-file {} --label {label} \
-             --provider claude --background --json",
-            brief.display()
+            "/fake/bin/se worktree create --workspace ws-1 --project se-1 --label {label} \
+             --worktree-name kb-{}-add-the-thing --background --json",
+            id.to_lowercase()
         )
     );
     assert_eq!(
         c.f.fake.calls()[1],
+        format!(
+            "/fake/bin/se layout run tabs --worktree {} --provider claude --label {label} \
+             --from-file {} --output json",
+            c.wt,
+            brief.display()
+        )
+    );
+    assert_eq!(
+        c.f.fake.calls()[2],
         format!("git -C {} rev-parse --abbrev-ref HEAD", c.wt)
     );
     let row = &rows(&c)[0];
@@ -112,7 +126,7 @@ fn a_started_card_gets_a_worktree_a_label_and_two_comments() {
         (
             WorkerState::Running,
             Some(c.wt.as_str()),
-            Some("terminal:1"),
+            Some("terminal:2"),
             Some("feat/t-001"),
             label.as_str()
         )
@@ -159,13 +173,13 @@ fn a_se_failure_sends_the_card_back_to_approved_with_the_reason() {
     let c = case("Will fail");
     c.f.fake.on(
         "/fake/bin/se worktree create",
-        CmdOutput::fail(3, "no capacity"),
+        CmdOutput::fail(1, "no capacity"),
     );
     let out = start(&c);
     let Start::Failed(msg) = out else {
         panic!("{out:?}")
     };
-    assert_eq!(msg, "se worktree create failed (3): no capacity");
+    assert_eq!(msg, "se worktree create failed (1): no capacity");
     let id = &c.cand.card_id;
     assert_eq!(c.f.status(id), "approved");
     assert!(rows(&c).is_empty());
@@ -173,7 +187,7 @@ fn a_se_failure_sends_the_card_back_to_approved_with_the_reason() {
     assert_eq!(last.0, "autopilot");
     assert_eq!(
         last.1,
-        "autopilot: could not start a worker: se worktree create failed (3): no capacity"
+        "autopilot: could not start a worker: se worktree create failed (1): no capacity"
     );
 }
 
@@ -183,26 +197,6 @@ fn se_missing_is_a_failure_too() {
     c.f.fake.missing("/fake/bin/se");
     assert!(matches!(start(&c), Start::Failed(m) if m.contains("se not runnable")));
     assert_eq!(c.f.status(&c.cand.card_id), "approved");
-}
-
-#[test]
-fn an_answer_without_a_path_blocks_the_card_instead_of_starting_twice() {
-    let c = case("Odd answer");
-    c.f.fake.on(
-        "/fake/bin/se worktree create",
-        CmdOutput::ok(r#"{"ok":true}"#),
-    );
-    assert!(matches!(start(&c), Start::Blocked(_)));
-    let id = &c.cand.card_id;
-    assert_eq!(c.f.status(id), "blocked");
-    assert_eq!(rows(&c)[0].state, WorkerState::Blocked);
-    assert!(
-        c.f.comments(id)
-            .pop()
-            .unwrap()
-            .1
-            .contains("worktree is unknown")
-    );
 }
 
 #[test]

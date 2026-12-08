@@ -190,7 +190,9 @@ Additive only.
 The dispatcher starts workers for Approved cards.
 
 **When it runs:**
-- when a card's status changes to `approved` (seen by the history tail)
+- when a card's status changes to `approved` (seen by the history tail), unless a machine
+  actor moved it: the autopilot's own move back after a failed start must not wake it, or
+  it would retry in a tight loop
 - after every sync pass (60 s)
 - when settings or project caps change
 - when a worker is released
@@ -201,12 +203,13 @@ one is active, it runs once more after it.
 
 **One run:**
 1. **Projects.** Take projects that are not archived and not in `KANBAN_AUTOPILOT_EXCLUDE`.
-   Each gets its repo path, super.engineering project id (from `se workspace list --json`,
-   primary items) and target branch (`git symbolic-ref`, fallback `main`). It may also get a
+   Each gets its repo path, super.engineering project id and workspace id (from `se
+   workspace list --json`, primary items) and target branch (`git symbolic-ref`, fallback `main`). It may also get a
    `problem`:
    - no path
    - repo not in super.engineering
    - missing gh user
+   - `blank_worktree_creation` present and not `available` in the workspace list
 
    A project with a problem shows a warning (`⚠ autopilot: <problem>`) on its project row in
    the UI, from the `problem` field in `GET /api/projects`. It gets no card comment, and its
@@ -223,16 +226,30 @@ one is active, it runs once more after it.
      refused, delete the row and skip the card.
    - **Brief.** Render `templates/worker-brief.md` from the card, the project and the target
      branch. Write it to `<data dir>/briefs/<card>.md`.
-   - **Create.** `se worktree create --project <se_project> --from-file <brief> --label
-     "<card> <short title>" --provider claude --background --json`. Short title: first 40
-     chars of the title, cut at a word.
-   - **On success:** store the worktree path and target from the JSON answer. Store the
-     branch from `git -C <worktree> rev-parse --abbrev-ref HEAD`, which the sync needs for
-     `gh pr list --head`. Comment `autopilot: worker started in worktree <basename> (label
-     "<label>")`.
-   - **On failure:** move the card `analyst → approved` with `autopilot: could not start a
-     worker: <error>`, delete the row, and record the error in
-     `/api/autopilot/status.last_error`.
+   - **Create.** `se worktree create --workspace <se_workspace> --project <se_project>
+     --label "<card> <short title>" --worktree-name kb-<card>-<slug> --background --json`.
+     `se` refuses the task-bearing form (`--from-file`, `--provider`) from a process that
+     super.engineering did not launch, so the worktree is created blank first. Short title:
+     first 40 chars of the title, cut at a word.
+   - **Locate.** The worktree path from the answer, else from `se workspace list --json`
+     (the project's item with `worktree == <name>`, read up to 3 times, 1 s apart), which
+     also gives the branch.
+   - **Launch.** `se layout run tabs --worktree <path> --provider claude --label "<label>"
+     --from-file <brief> --output json`.
+   - **On success:** store the worktree path, the target (`stable_target_id`) and the branch
+     (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`, which the sync
+     needs for `gh pr list --head`). Comment `autopilot: worker started in worktree
+     <basename> (label "<label>")`.
+   - **On failure before a worktree exists:** move the card `analyst → approved` with
+     `autopilot: could not start a worker: <error>`, delete the row, record the error in
+     `/api/autopilot/status.last_error` and skip the card for 10 minutes (in-memory
+     back-off, `autopilot/backoff.rs`). The third failure in a row blocks the card instead.
+   - **On failure after the worktree exists:** block the card with a comment naming the
+     worktree and release the row `blocked`; a half-started worker needs a human.
+   - **If `se` refuses** (exit 3, `forbidden`, `permission`, `unavailable`): stop the pass,
+     set `last_error`, and put the claimed card back to `approved` without a comment. The
+     claim happens before the create so that the cap check and the row stay atomic; the cost
+     is two history rows per pass while `se` refuses.
 5. **Dead workers.** The sync sets `gone_since` when it finds no worker and clears it when it
    finds one. A running worker gone for **15 minutes** whose card is still in `analyst` or
    `in_progress` is handled as follows:

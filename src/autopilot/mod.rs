@@ -2,6 +2,7 @@
 //! main agent (docs/ARCHITECTURE.md, "Dispatcher"; docs/BEHAVIOR.md, A.1). Everything that
 //! touches the outside goes through [`crate::ext::Cmd`], so tests use a fake.
 
+pub mod backoff;
 pub mod brief;
 pub mod caps;
 pub mod cleanup;
@@ -9,6 +10,7 @@ pub mod cleanup_run;
 pub mod config;
 pub mod discover;
 pub mod dispatch;
+pub mod launch;
 pub mod plan;
 pub mod pr;
 pub mod reconcile;
@@ -36,16 +38,37 @@ use crate::store::Store;
 /// The primary checkouts super.engineering knows (realpath -> its project id) as of the last
 /// pass that could read them. `GET /api/projects` reads it for the project `problem`.
 #[derive(Debug, Default)]
-pub struct SeCache(Mutex<Option<HashMap<String, String>>>);
+pub struct SeCache {
+    primaries: Mutex<Option<HashMap<String, String>>>,
+    /// super.engineering project id -> `blank_worktree_creation`, when it is not `available`.
+    blocked: Mutex<HashMap<String, String>>,
+}
 
 impl SeCache {
     pub fn set(&self, map: HashMap<String, String>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+        *self.primaries.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
     }
 
     /// `None` until a pass has read super.engineering.
     pub fn get(&self) -> Option<HashMap<String, String>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.primaries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_blocked(&self, map: HashMap<String, String>) {
+        *self.blocked.lock().unwrap_or_else(|e| e.into_inner()) = map;
+    }
+
+    /// The `blank_worktree_creation` value that keeps super.engineering project `se_project`
+    /// from getting worktrees.
+    pub fn blocked(&self, se_project: &str) -> Option<String> {
+        self.blocked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(se_project)
+            .cloned()
     }
 }
 
@@ -61,6 +84,8 @@ pub struct Ctx {
     pub hooks: Arc<dyn Hooks>,
     pub att_dir: PathBuf,
     pub se_cache: Arc<SeCache>,
+    /// Cards whose start failed recently.
+    pub backoff: Arc<backoff::Backoff>,
 }
 
 impl Ctx {

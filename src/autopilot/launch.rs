@@ -1,0 +1,150 @@
+//! The two-step worker start (docs/BEHAVIOR.md, A.1.8, step 4): `se` only lets an external
+//! process create a blank worktree, so the worktree is created first and the agent is
+//! launched into it second.
+
+use std::path::Path;
+
+use super::Ctx;
+use super::discover::ProjectInfo;
+use crate::ext::se::{AGENT_TIMEOUT, is_refusal, parse_created};
+use crate::ext::se_workspace::find_worktree;
+
+/// Longest worktree name.
+const NAME_MAX: usize = 40;
+
+/// Looks at the workspace list this many times for a new worktree.
+const LIST_TRIES: u32 = 3;
+#[cfg(not(test))]
+const LIST_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const LIST_DELAY: std::time::Duration = std::time::Duration::ZERO;
+
+/// A worker that runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launched {
+    pub worktree: String,
+    pub target: Option<String>,
+    /// `None` when `se` did not say; the caller asks git.
+    pub branch: Option<String>,
+}
+
+/// Why a start did not complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchError {
+    /// No worktree (the create failed, or it cannot be found): the card may be retried.
+    Create(String),
+    /// `se` refuses or is unavailable: no card can start until that is fixed.
+    Refused(String),
+    /// The worktree exists but the agent did not start: a human has to look.
+    Launch { worktree: String, error: String },
+}
+
+/// `kb-<card>-<slug of the short title>`: lowercase `[a-z0-9-]`, at most [`NAME_MAX`]
+/// characters. The card id keeps it unique per card.
+pub fn worktree_name(card_id: &str, short_title: &str) -> String {
+    let mut slug = String::new();
+    for c in short_title.to_lowercase().chars() {
+        let c = if c.is_ascii_alphanumeric() { c } else { '-' };
+        if c != '-' || !slug.ends_with('-') {
+            slug.push(c);
+        }
+    }
+    let id: String = card_id
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let mut name = format!("kb-{id}-{}", slug.trim_matches('-'));
+    name.truncate(NAME_MAX);
+    name.trim_end_matches('-').to_string()
+}
+
+/// Create the worktree, find its path and launch the agent in it.
+pub fn launch(
+    ctx: &Ctx,
+    project: &ProjectInfo,
+    names: (&str, &str),
+    label: &str,
+    brief: &Path,
+) -> Result<Launched, LaunchError> {
+    let (Some(se_project), Some(workspace)) = (
+        project.se_project.as_deref(),
+        project.se_workspace.as_deref(),
+    ) else {
+        return Err(LaunchError::Create(
+            "no super.engineering workspace for this project".into(),
+        ));
+    };
+    let name = worktree_name(names.0, names.1);
+    let se = ctx.se();
+    let answer = se
+        .worktree_create(workspace, se_project, label, &name)
+        .map_err(refusal_or(LaunchError::Create))?;
+    let (mut path, target) = parse_created(&answer);
+    let mut branch = None;
+    if path.is_none() {
+        for attempt in 0..LIST_TRIES {
+            if attempt > 0 {
+                std::thread::sleep(LIST_DELAY);
+            }
+            let list = se
+                .workspace_list(AGENT_TIMEOUT)
+                .map_err(refusal_or(LaunchError::Create))?;
+            if let Some(found) = find_worktree(&list, se_project, &name) {
+                path = Some(found.path);
+                branch = found.branch;
+                break;
+            }
+        }
+    }
+    let Some(worktree) = path else {
+        return Err(LaunchError::Create(format!(
+            "worktree {name} not found in super.engineering after creating it"
+        )));
+    };
+    match se.layout_run_tabs(&worktree, label, brief) {
+        Ok(answer) => Ok(Launched {
+            target: parse_created(&answer).1.or(target),
+            worktree,
+            branch,
+        }),
+        Err(error) => Err(LaunchError::Launch { worktree, error }),
+    }
+}
+
+/// Turn an `se` error into [`LaunchError::Refused`] when `se` refuses, else `other`.
+fn refusal_or(other: fn(String) -> LaunchError) -> impl Fn(String) -> LaunchError {
+    move |e| {
+        if is_refusal(&e) {
+            LaunchError::Refused(e)
+        } else {
+            other(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_lowercase_slugs_of_at_most_40_characters() {
+        assert_eq!(
+            worktree_name("T-012", "Fix the Dispatcher: two-step!"),
+            "kb-t-012-fix-the-dispatcher-two-step"
+        );
+        assert_eq!(worktree_name("T-7", "  "), "kb-t-7");
+        assert_eq!(
+            worktree_name("T-7", "Ünïcode ✓ title"),
+            "kb-t-7-n-code-title"
+        );
+        let long = worktree_name("T-1234", &"word ".repeat(20));
+        assert!(long.len() <= 40, "{long}");
+        assert!(long.starts_with("kb-t-1234-word-word"));
+        assert!(!long.ends_with('-'));
+        assert!(
+            long.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        );
+    }
+}

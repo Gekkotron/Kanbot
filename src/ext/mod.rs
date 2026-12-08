@@ -12,6 +12,7 @@ pub mod gh_pr;
 pub mod git;
 pub mod picker;
 pub mod se;
+pub mod se_workspace;
 
 pub use cmd::{Cmd, CmdOutput, CmdSpec, Detached, SystemCmd};
 pub use fake::FakeCmd;
