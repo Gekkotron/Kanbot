@@ -88,6 +88,17 @@ pub fn release(
     Ok(n > 0)
 }
 
+/// A new agent was started for a running worker: store its target (`None`: the next sync
+/// takes the worktree's claude agent) and restart the gone clock at `now`, so the next
+/// resume waits its full delay. `false` when the row is not running any more.
+pub fn set_resumed(conn: &Connection, id: i64, target: Option<&str>, now: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE workers SET target=?2, gone_since=?3 WHERE id=?1 AND state='running'",
+        params![id, target, now],
+    )?;
+    Ok(n > 0)
+}
+
 /// Set (or clear) `gone_since`. Sets only when it is still empty, so the first pass that
 /// found no worker keeps its time.
 pub fn set_gone_since(conn: &Connection, id: i64, gone: Option<&str>) -> Result<()> {

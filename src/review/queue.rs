@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::requeue;
 use super::{Mode, REVIEW_KEY, REVIEW_MAX_RUNS, REVIEW_RULE, ReviewConfig};
 use crate::domain::time::{now_iso, parse_iso};
 use crate::ext::Cmd;
@@ -301,8 +302,9 @@ impl ReviewService {
     }
 
     /// After a restart: running jobs are kept only when their pid is alive and started at
-    /// the recorded time (the next tick follows them); queued jobs of a deleted or archived
-    /// card, or older than seven days, are dropped; then the queue is drained.
+    /// the recorded time (the next tick follows them); a lost one of a Testing card is
+    /// queued again once ([`requeue`]); queued jobs of a deleted or archived card, or older
+    /// than seven days, are dropped; then the queue is drained.
     pub fn restore(&self) {
         let _gate = lock(&self.gate);
         let rows = self
@@ -313,6 +315,7 @@ impl ReviewService {
         for row in rows {
             let keep = if row.running {
                 self.same_process(row.pid, row.proc_start.as_deref())
+                    || requeue::requeue_lost(&self.store, &self.att_dir, &row)
             } else {
                 self.queued_job_is_live(&row, cutoff)
             };

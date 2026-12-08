@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card};
-use super::{Ctx, PassResult, reconcile};
+use super::{Ctx, PassResult, reconcile, resume};
 use crate::domain::settings::Settings;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
@@ -45,13 +45,22 @@ fn queue(projects: &[ProjectInfo]) -> Vec<Candidate> {
 }
 
 /// What a run did, as the status line.
-fn summary(started: &[String], cancelled: &[String], blocked: &[String], skipped: usize) -> String {
+fn summary(
+    started: &[String],
+    cancelled: &[String],
+    resumed: &[String],
+    blocked: &[String],
+    skipped: usize,
+) -> String {
     let mut parts = Vec::new();
     if !started.is_empty() {
         parts.push(format!("started {}", started.join(", ")));
     }
     if !cancelled.is_empty() {
         parts.push(format!("released {} (cancelled)", cancelled.join(", ")));
+    }
+    if !resumed.is_empty() {
+        parts.push(format!("resumed {} (worker gone)", resumed.join(", ")));
     }
     if !blocked.is_empty() {
         parts.push(format!("blocked {} (worker gone)", blocked.join(", ")));
@@ -95,6 +104,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         tracing::warn!("dispatch: reconcile failed: {e}");
         Vec::new()
     });
+    let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
         Vec::new()
@@ -151,7 +161,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         }
     }
     PassResult {
-        result: summary(&started, &cancelled, &blocked, skipped),
+        result: summary(&started, &cancelled, &resumed, &blocked, skipped),
         error,
     }
 }

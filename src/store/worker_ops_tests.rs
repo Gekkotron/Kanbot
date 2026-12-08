@@ -69,6 +69,31 @@ fn launch_target_release_and_delete() {
 }
 
 #[test]
+fn a_resume_replaces_the_target_and_restarts_the_gone_clock() {
+    let (_d, s) = temp_store();
+    add_task(&s, "T-001");
+    let id = claim(&s, "T-001", Some("/wt/a"));
+    s.write(|tx| set_gone_since(tx, id, Some("2026-12-01T00:00:00+00:00")))
+        .unwrap();
+    let now = "2026-12-02T00:00:00+00:00";
+    assert!(
+        s.write(|tx| set_resumed(tx, id, Some("terminal:2"), now))
+            .unwrap()
+    );
+    let w = s.read(|c| get(c, id)).unwrap().unwrap();
+    assert_eq!(w.target.as_deref(), Some("terminal:2"));
+    assert_eq!(w.gone_since.as_deref(), Some(now));
+    assert!(s.write(|tx| set_resumed(tx, id, None, now)).unwrap());
+    assert_eq!(s.read(|c| get(c, id)).unwrap().unwrap().target, None);
+    s.write(|tx| release(tx, id, WorkerState::Done, "x", now))
+        .unwrap();
+    assert!(
+        !s.write(|tx| set_resumed(tx, id, None, now)).unwrap(),
+        "released"
+    );
+}
+
+#[test]
 fn gone_since_keeps_the_first_time_until_cleared() {
     let (_d, s) = temp_store();
     add_task(&s, "T-001");

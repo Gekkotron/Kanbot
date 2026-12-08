@@ -89,7 +89,8 @@ src/
   config.rs               env + defaults + data dir
   domain/                 pure, no I/O: status.rs (normalize, aliases), priority.rs,
                           ids.rs, actor.rs, links.rs, ci.rs (ci_state, both inputs),
-                          glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN)
+                          glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN),
+                          retry.rs (retry count and delays)
   store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
                           tasks.rs, projects.rs, history.rs, attachments.rs,
                           blockers.rs, settings.rs, agent_status.rs, workers.rs, jobs.rs
@@ -101,14 +102,16 @@ src/
                           http.rs, connect.rs (.mcp.json + CLAUDE.md block)
   autopilot/              sync.rs (+ plan.rs, pure), relay.rs, release.rs, cleanup.rs (pure
                           decide) + cleanup_run.rs, dispatch.rs, discover.rs (projects,
-                          problems), reconcile.rs (cancelled, dead workers), start.rs (claim,
+                          problems), reconcile.rs (cancelled, dead workers), resume.rs (gone
+                          workers get a new agent), start.rs (claim,
                           brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
                           caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks)
   review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
                           start.rs (detached spawn), serve.rs (queue loop, CI sweep),
                           hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
                           cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
-                          fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs
+                          fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs,
+                          retry.rs (transient blocks retried)
   plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
@@ -253,12 +256,16 @@ one is active, it runs once more after it.
      set `last_error`, and put the claimed card back to `approved` without a comment. The
      claim happens before the create so that the cap check and the row stay atomic; the cost
      is two history rows per pass while `se` refuses.
-5. **Dead workers.** The sync sets `gone_since` when it finds no worker and clears it when it
-   finds one. A running worker gone for **15 minutes** whose card is still in `analyst` or
-   `in_progress` is handled as follows:
-   - its card moves to `blocked` (`autopilot: the worker is gone (no agent in <worktree> for
-     15 min)`)
-   - its row is released `blocked`
+5. **Gone workers** (`autopilot/resume.rs`). The sync sets `gone_since` when it finds no
+   worker and clears it when it finds one. A running worker whose card is still in `analyst`
+   or `in_progress` and whose agent is gone is handled as follows:
+   - **Resume.** If its worktree is still on disk, a new agent is launched in it (`se layout
+     run tabs`, with a resume prompt and the original brief), up to **5 times** per start,
+     with growing waits so that a failing card does not flood the board: gone for 15, 15, 20,
+     40, then 60 minutes. The schedule lives in `domain/retry.rs`.
+   - **Block.** After that, or without a worktree on disk, a worker gone for **15 minutes**
+     blocks its card (`autopilot: the worker is gone (no agent in <worktree> for 15 min)`) and
+     its row is released `blocked`.
 
    15 minutes covers a super.engineering restart, after which the sync re-finds workers.
 
@@ -283,7 +290,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
     buckets) in one module, with tests for both.
 - **The review job** is `kanbot review <card> <button|auto>`, started by the server in its own
   session, with these queue semantics: one per card, FIFO, cap `max_reviewers`, `max_runs=3`,
-  exit 75 not counted, re-attach by pid and start time after a restart. It uses the
+  exit 75 not counted, re-attach by pid and start time after a restart. A job whose process
+  died while the server was down is queued again once.
+- **Transient review blocks** (`claude timed out`, a failed checkout) are retried by the 60 s
+  sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).

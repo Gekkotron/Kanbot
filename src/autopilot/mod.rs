@@ -16,6 +16,7 @@ pub mod pr;
 pub mod reconcile;
 pub mod relay;
 pub mod release;
+pub mod resume;
 pub mod runner;
 pub mod start;
 pub mod sync;

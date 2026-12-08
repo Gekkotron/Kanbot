@@ -11,6 +11,7 @@ pub mod policy;
 pub mod priority;
 pub mod pyrepr;
 pub mod question;
+pub mod retry;
 pub mod settings;
 pub mod status;
 pub mod time;
