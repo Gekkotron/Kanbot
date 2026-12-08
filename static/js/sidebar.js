@@ -3,7 +3,12 @@
 import { $, $$, LS, state, api, toast, escapeHTML, emit } from "./core.js";
 import { syncAutoMerge } from "./review.js";
 
+// A project drag in progress or its PATCHes in flight: renders wait (a live
+// reload would wipe the list under the pointer or show a half-saved order).
+const projDrag = { busy: false, pending: false };
+
 export function renderSidebar() {
+  if (projDrag.busy) { projDrag.pending = true; return; }
   const list = $("#proj-list");
   list.innerHTML = "";
   const active = state.projects.filter(p => !p.archived);
@@ -80,6 +85,7 @@ export function projectEl(p) {
   `;
   setRunningBadge(a, runningWorkers(p.id));
   a.addEventListener("click", (e) => {
+    if (projDrag.busy) { e.preventDefault(); return; }
     if (e.target.closest(".proj__menu")) {
       e.preventDefault();
       e.stopPropagation();
@@ -135,8 +141,59 @@ export async function loadProjects() {
   }
 }
 
+// The PATCHes that move `movedId` to `newIndex` among the active projects:
+// the active list is renumbered 0..n-1 and only changed rows are sent.
+// Archived projects keep their sort_order and do not count in the index.
+export function reorderPatches(projects, movedId, newIndex) {
+  const active = projects.filter(p => !p.archived);
+  const from = active.findIndex(p => p.id === movedId);
+  if (from < 0) return [];
+  const [moved] = active.splice(from, 1);
+  active.splice(Math.max(0, Math.min(newIndex, active.length)), 0, moved);
+  return active
+    .map((p, i) => ({ p, i }))
+    .filter(({ p, i }) => p.sort_order !== i)
+    .map(({ p, i }) => ({ id: p.id, sort_order: i }));
+}
+
+async function handleProjectDrop(evt) {
+  const patches = reorderPatches(state.projects, evt.item.dataset.proj, evt.newDraggableIndex);
+  if (patches.length === 0) {
+    projDrag.busy = false;
+    if (projDrag.pending) { projDrag.pending = false; renderSidebar(); }
+    return;
+  }
+  // Show the new order now; the server's answer replaces it below.
+  for (const { id, sort_order } of patches) {
+    const p = state.projects.find(x => x.id === id);
+    if (p) p.sort_order = sort_order;
+  }
+  state.projects.sort((a, b) => a.sort_order - b.sort_order || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  try {
+    await Promise.all(patches.map(({ id, sort_order }) =>
+      api("PATCH", `/api/projects/${encodeURIComponent(id)}`, { sort_order })));
+  } catch (e) {
+    toast(`Failed to reorder projects: ${e.message}`, "err");
+  } finally {
+    projDrag.busy = false;
+    projDrag.pending = false;
+    await loadProjects();
+  }
+}
+
 export function initSidebar() {
   $("#btn-sidebar").addEventListener("click", toggleSidebar);
+  // Drag a project row to reorder the active list (the archive is not sortable).
+  if (window.Sortable) {
+    window.Sortable.create($("#proj-list"), {
+      draggable: ".proj",
+      filter: ".proj__menu",
+      preventOnFilter: false,
+      animation: 140,
+      onStart: () => { projDrag.busy = true; },
+      onEnd: handleProjectDrop,
+    });
+  }
   $("#btn-archive-toggle").addEventListener("click", () => {
     const box = $("#proj-archive");
     const list = $("#proj-archive-list");
