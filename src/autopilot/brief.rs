@@ -1,0 +1,195 @@
+//! The worker brief: `templates/worker-brief.md` filled from the card, its project and the
+//! repo's target branch (docs/BEHAVIOR.md, A.1.8). The identity parts come from the
+//! environment; without a git name and email the commit-identity line is left out.
+
+const TEMPLATE: &str = include_str!("../../templates/worker-brief.md");
+
+/// What goes into a brief.
+#[derive(Debug, Clone, Default)]
+pub struct BriefInput<'a> {
+    pub card_id: &'a str,
+    pub project_name: &'a str,
+    pub board_url: &'a str,
+    pub board_id: &'a str,
+    /// The project's goal; blank leaves the goal line out.
+    pub goal: &'a str,
+    pub title: &'a str,
+    pub priority: &'a str,
+    pub description: &'a str,
+    /// Blank becomes "none given: define it in your plan".
+    pub acceptance: &'a str,
+    /// Absolute paths of the card's attachments.
+    pub images: &'a [String],
+    pub target: &'a str,
+    pub git_name: Option<&'a str>,
+    pub git_email: Option<&'a str>,
+    pub coauthor: &'a str,
+    pub gh_user: Option<&'a str>,
+}
+
+/// Placeholders whose line is dropped when they render empty.
+const OPTIONAL: [&str; 3] = ["goal_line", "images_line", "identity_line"];
+
+fn value(input: &BriefInput, key: &str) -> String {
+    match key {
+        "card_id" => input.card_id.into(),
+        "project_name" => input.project_name.into(),
+        "board_url" => input.board_url.into(),
+        "board_id" => input.board_id.into(),
+        "title" => input.title.into(),
+        "priority" => input.priority.into(),
+        "description" => input.description.into(),
+        "target" => input.target.into(),
+        "coauthor" => input.coauthor.into(),
+        "acceptance" if input.acceptance.trim().is_empty() => {
+            "none given: define it in your plan".into()
+        }
+        "acceptance" => input.acceptance.into(),
+        "goal_line" if input.goal.trim().is_empty() => String::new(),
+        "goal_line" => format!(
+            "Project goal: {} (keep the change in line with it)",
+            input.goal.trim()
+        ),
+        "images_line" if input.images.is_empty() => String::new(),
+        "images_line" => format!(
+            "Images (open each with your Read tool):\n{}",
+            input.images.join("\n")
+        ),
+        "identity_line" => match (input.git_name, input.git_email) {
+            (Some(name), Some(email)) => format!(
+                "   Commit as {name} <{email}>: `git -c user.name={name} -c user.email={email} commit`."
+            ),
+            _ => String::new(),
+        },
+        "gh_token" => input
+            .gh_user
+            .map(|u| format!(" with `GH_TOKEN=$(gh auth token --user {u})`"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Replace every `{{name}}` of `template` in one pass (values are never scanned again), and
+/// drop a line that holds only an optional placeholder that came out empty.
+fn fill(template: &str, input: &BriefInput) -> String {
+    let mut out = String::with_capacity(template.len() + 512);
+    for line in template.split_inclusive('\n') {
+        let bare = line.trim_end_matches('\n');
+        if let Some(key) = bare.strip_prefix("{{").and_then(|r| r.strip_suffix("}}"))
+            && OPTIONAL.contains(&key)
+        {
+            let v = value(input, key);
+            if v.is_empty() {
+                continue;
+            }
+            out.push_str(&v);
+            out.push_str(&line[bare.len()..]);
+            continue;
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find("{{") {
+            let Some(len) = rest[start + 2..].find("}}") else {
+                break;
+            };
+            out.push_str(&rest[..start]);
+            out.push_str(&value(input, &rest[start + 2..start + 2 + len]));
+            rest = &rest[start + 2 + len + 2..];
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
+/// The brief for one card.
+pub fn render(input: &BriefInput) -> String {
+    fill(TEMPLATE, input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input<'a>(images: &'a [String]) -> BriefInput<'a> {
+        BriefInput {
+            card_id: "T-012",
+            project_name: "Demo",
+            board_url: "http://127.0.0.1:7777",
+            board_id: "demo",
+            goal: "ship the thing",
+            title: "Add {{target}} support",
+            priority: "high",
+            description: "Do it.\nCarefully.",
+            acceptance: "It works.",
+            images,
+            target: "main",
+            git_name: Some("Bot Name"),
+            git_email: Some("bot@example.test"),
+            coauthor: "Claude <noreply@anthropic.com>",
+            gh_user: Some("bot"),
+        }
+    }
+
+    #[test]
+    fn fills_the_card_project_and_target() {
+        let imgs = vec!["/att/a.png".to_string(), "/att/b.png".to_string()];
+        let b = render(&input(&imgs));
+        assert!(b.starts_with(
+            "You are a worker on kanban card T-012 from the Demo board (http://127.0.0.1:7777, project `demo`).\n\
+             Project goal: ship the thing (keep the change in line with it)\n"
+        ));
+        assert!(b.contains("`X-Kanban-Actor: claude:T-012`"));
+        assert!(
+            b.contains("Card title: Add {{target}} support\n"),
+            "values are not re-scanned"
+        );
+        assert!(b.contains(
+            "Priority: high\nDescription:\nDo it.\nCarefully.\nAcceptance:\nIt works.\n"
+        ));
+        assert!(b.contains("Images (open each with your Read tool):\n/att/a.png\n/att/b.png\n"));
+        assert!(b.contains("POST /api/tasks/T-012/links {\"type\":\"pr\",\"value\":url}"));
+        assert!(b.contains("check target_branch is main."));
+        assert!(b.contains("`gh pr create --base main`"));
+        assert!(b.contains("never push to main"));
+        assert!(!b.contains("{{goal_line}}") && !b.contains("{{coauthor}}"));
+    }
+
+    #[test]
+    fn identity_comes_from_the_variables() {
+        let b = render(&input(&[]));
+        assert!(b.contains("`Co-Authored-By: Claude <noreply@anthropic.com>`"));
+        assert!(b.contains(
+            "Commit as Bot Name <bot@example.test>: `git -c user.name=Bot Name -c user.email=bot@example.test commit`."
+        ));
+        assert!(b.contains(
+            "Push your branch with `GH_TOKEN=$(gh auth token --user bot)` and open a PR"
+        ));
+    }
+
+    #[test]
+    fn missing_identity_leaves_the_lines_out() {
+        let mut i = input(&[]);
+        i.git_name = None;
+        i.gh_user = None;
+        i.goal = "  ";
+        i.acceptance = "";
+        let b = render(&i);
+        assert!(
+            !b.contains("Commit as"),
+            "no identity line without a git name"
+        );
+        assert!(b.contains("Push your branch and open a PR with `gh pr create"));
+        assert!(!b.contains("GH_TOKEN"));
+        assert!(!b.contains("Project goal"));
+        assert!(!b.contains("Images"));
+        assert!(b.contains("Acceptance:\nnone given: define it in your plan\n"));
+        // the dropped optional lines leave no blank line behind
+        assert!(b.contains("`demo`).\nWork only in this worktree"), "{b}");
+    }
+
+    #[test]
+    fn the_template_has_no_home_paths_or_personal_names() {
+        for bad in ["/Users/", "/home/", "Gekkotron"] {
+            assert!(!TEMPLATE.contains(bad), "{bad}");
+        }
+    }
+}

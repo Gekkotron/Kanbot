@@ -1,0 +1,234 @@
+//! `gh`, the GitHub command line, as the autopilot uses it (docs/BEHAVIOR.md, A.4).
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::Cmd;
+use super::cmd::CmdSpec;
+
+pub const GH_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// A pull request as `gh pr view` reports it for the sync.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrView {
+    pub number: Option<i64>,
+    pub checks: Vec<Value>,
+}
+
+/// `gh` run through a [`Cmd`]. The token of `gh auth token --user <user>` is read on the
+/// first call and kept for the life of this value (one sync pass).
+pub struct Gh<'a> {
+    cmd: &'a dyn Cmd,
+    path: String,
+    user: Option<String>,
+    token: Mutex<Option<String>>,
+}
+
+impl<'a> Gh<'a> {
+    /// `path` is the `PATH` the command gets; `user` the account to push and read as.
+    pub fn new(cmd: &'a dyn Cmd, path: String, user: Option<String>) -> Self {
+        Gh {
+            cmd,
+            path,
+            user,
+            token: Mutex::new(None),
+        }
+    }
+
+    fn base(&self) -> CmdSpec {
+        CmdSpec::new("gh")
+            .env("PATH", &self.path)
+            .timeout(GH_TIMEOUT)
+    }
+
+    /// The token for `GH_TOKEN`: empty when there is no user or `gh` refuses.
+    fn token(&self) -> String {
+        let mut cached = self.token.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(t) = cached.as_ref() {
+            return t.clone();
+        }
+        let token = match &self.user {
+            None => String::new(),
+            Some(user) => {
+                let spec = self.base().args(["auth", "token", "--user", user]);
+                match self.cmd.run(&spec) {
+                    Ok(out) if out.success() => out.stdout.trim().to_string(),
+                    _ => String::new(),
+                }
+            }
+        };
+        *cached = Some(token.clone());
+        token
+    }
+
+    fn json(&self, args: &[&str], cwd: Option<&Path>) -> Result<Value, String> {
+        let mut spec = self.base().args(args);
+        let token = self.token();
+        if !token.is_empty() {
+            spec = spec.env("GH_TOKEN", token);
+        }
+        if let Some(dir) = cwd {
+            spec = spec.cwd(dir);
+        }
+        let out = self
+            .cmd
+            .run(&spec)
+            .map_err(|e| format!("gh not runnable ({e})"))?;
+        if !out.success() {
+            let err: String = out.stderr.trim().chars().take(200).collect();
+            return Err(format!(
+                "gh {} failed: {err}",
+                args[..2.min(args.len())].join(" ")
+            ));
+        }
+        let text = if out.stdout.trim().is_empty() {
+            "null"
+        } else {
+            &out.stdout
+        };
+        serde_json::from_str(text).map_err(|e| format!("gh gave bad JSON: {e}"))
+    }
+
+    /// `gh pr view <url> --json number,state,statusCheckRollup`.
+    pub fn pr_view(&self, url: &str) -> Result<Option<PrView>, String> {
+        let v = self.json(
+            &[
+                "pr",
+                "view",
+                url,
+                "--json",
+                "number,state,statusCheckRollup",
+            ],
+            None,
+        )?;
+        if v.is_null() {
+            return Ok(None);
+        }
+        Ok(Some(PrView {
+            number: v.get("number").and_then(Value::as_i64),
+            checks: v
+                .get("statusCheckRollup")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default(),
+        }))
+    }
+
+    /// `gh pr view <url> --json state`: `OPEN`, `MERGED` or `CLOSED`.
+    pub fn pr_state(&self, url: &str) -> Result<Option<String>, String> {
+        let v = self.json(&["pr", "view", url, "--json", "state"], None)?;
+        Ok(v.get("state").and_then(Value::as_str).map(String::from))
+    }
+
+    /// `gh pr list --head <branch> --json url --limit 1`, run in the worktree.
+    pub fn pr_for_branch(&self, worktree: &Path, branch: &str) -> Result<Option<String>, String> {
+        let v = self.json(
+            &[
+                "pr", "list", "--head", branch, "--json", "url", "--limit", "1",
+            ],
+            Some(worktree),
+        )?;
+        Ok(v.get(0)
+            .and_then(|p| p.get("url"))
+            .and_then(Value::as_str)
+            .map(String::from))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ext::FakeCmd;
+    use crate::ext::cmd::CmdOutput;
+
+    fn gh<'a>(fake: &'a FakeCmd, user: Option<&str>) -> Gh<'a> {
+        Gh::new(fake, "/bin".into(), user.map(String::from))
+    }
+
+    #[test]
+    fn pr_view_reads_number_and_checks_with_a_cached_token() {
+        let fake = FakeCmd::new();
+        fake.once("gh auth token --user bot", CmdOutput::ok("tok\n"));
+        fake.on(
+            "gh pr view",
+            CmdOutput::ok(
+                r#"{"number":7,"state":"OPEN","statusCheckRollup":[{"conclusion":"SUCCESS"}]}"#,
+            ),
+        );
+        let gh = gh(&fake, Some("bot"));
+        let url = "https://github.com/o/r/pull/7";
+        let v = gh.pr_view(url).unwrap().unwrap();
+        assert_eq!((v.number, v.checks.len()), (Some(7), 1));
+        gh.pr_view(url).unwrap();
+        assert_eq!(
+            fake.calls(),
+            [
+                "gh auth token --user bot".to_string(),
+                format!("gh pr view {url} --json number,state,statusCheckRollup"),
+                format!("gh pr view {url} --json number,state,statusCheckRollup"),
+            ]
+        );
+        let env: Vec<_> = fake.specs()[1]
+            .env
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        assert!(env.contains(&("GH_TOKEN".into(), "tok".into())));
+    }
+
+    #[test]
+    fn without_a_user_gh_uses_its_own_login() {
+        let fake = FakeCmd::new();
+        fake.on("gh pr view", CmdOutput::ok(r#"{"state":"MERGED"}"#));
+        let gh = gh(&fake, None);
+        assert_eq!(gh.pr_state("u").unwrap().as_deref(), Some("MERGED"));
+        assert_eq!(fake.calls(), ["gh pr view u --json state"]);
+        assert!(fake.specs()[0].env.iter().all(|(k, _)| k != "GH_TOKEN"));
+    }
+
+    #[test]
+    fn branch_lookup_runs_in_the_worktree() {
+        let fake = FakeCmd::new();
+        fake.once("gh pr list", CmdOutput::ok("[]"));
+        fake.on(
+            "gh pr list",
+            CmdOutput::ok(r#"[{"url":"https://github.com/o/r/pull/3"}]"#),
+        );
+        let gh = gh(&fake, None);
+        assert_eq!(gh.pr_for_branch(Path::new("/wt"), "feat/x").unwrap(), None);
+        assert_eq!(
+            gh.pr_for_branch(Path::new("/wt"), "feat/x")
+                .unwrap()
+                .as_deref(),
+            Some("https://github.com/o/r/pull/3")
+        );
+        assert_eq!(
+            fake.calls()[0],
+            "gh pr list --head feat/x --json url --limit 1"
+        );
+        assert_eq!(fake.specs()[0].cwd.as_deref(), Some(Path::new("/wt")));
+    }
+
+    #[test]
+    fn failures_carry_the_command_and_stderr() {
+        let fake = FakeCmd::new();
+        fake.on("gh pr view", CmdOutput::fail(1, "no such pr"));
+        let err = gh(&fake, None).pr_view("u").unwrap_err();
+        assert_eq!(err, "gh pr view failed: no such pr");
+        let fake = FakeCmd::new();
+        assert!(
+            gh(&fake, None)
+                .pr_view("u")
+                .unwrap_err()
+                .starts_with("gh not runnable")
+        );
+    }
+}

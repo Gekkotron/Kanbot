@@ -9,7 +9,13 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+use std::sync::Arc;
+
 use super::{ApiConfig, AppState, router};
+use crate::autopilot::runner::{AutopilotHooks, Runner};
+use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
+use crate::ext::FakeCmd;
+use crate::hooks::NoHooks;
 use crate::store::task_ops::{self, NewTask};
 use crate::store::{DefaultProject, OpenMode, Store};
 
@@ -37,6 +43,33 @@ impl Harness {
             state: AppState::new(store, cfg),
             _dir: dir,
         }
+    }
+
+    /// Start an autopilot runner on this board whose every external command goes to the
+    /// returned fake. Nothing runs by itself: tests call the routes.
+    pub fn with_autopilot(
+        mut self,
+        tweak: impl FnOnce(&mut AutopilotConfig),
+    ) -> (Self, Arc<FakeCmd>) {
+        let mut cfg = AutopilotConfig::for_tests(self._dir.path());
+        tweak(&mut cfg);
+        let fake = Arc::new(FakeCmd::new());
+        let ctx = Ctx {
+            store: self.state.store.clone(),
+            cmd: fake.clone(),
+            cfg: Arc::new(cfg),
+            hub: self.state.hub.clone(),
+            hooks: Arc::new(NoHooks),
+            att_dir: self.state.cfg.attachments_dir.clone(),
+            se_cache: Arc::new(SeCache::default()),
+        };
+        let runner = Runner::standard(ctx);
+        self.state = self
+            .state
+            .clone()
+            .with_hooks(Arc::new(AutopilotHooks::new(runner.clone())))
+            .with_autopilot(runner);
+        (self, fake)
     }
 
     pub fn app(&self) -> Router {

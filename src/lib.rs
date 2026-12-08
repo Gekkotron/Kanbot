@@ -3,6 +3,7 @@
 //! contract.
 
 pub mod api;
+pub mod autopilot;
 pub mod config;
 pub mod domain;
 pub mod ext;

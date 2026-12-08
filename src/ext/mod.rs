@@ -1,9 +1,12 @@
 //! External programs. Nothing outside this module spawns processes (docs/ARCHITECTURE.md,
-//! "Conventions"); wrappers for `se`, `gh`, `git` and `claude` come with the phases that
-//! need them, all on top of [`cmd::Cmd`].
+//! "Conventions"); typed wrappers for `se`, `gh` and `git` sit on top of [`cmd::Cmd`], and
+//! the `claude` wrapper comes with the review phase.
 
 pub mod cmd;
 pub mod fake;
+pub mod gh;
+pub mod git;
+pub mod se;
 
 pub use cmd::{Cmd, CmdOutput, CmdSpec, Detached, SystemCmd};
 pub use fake::FakeCmd;

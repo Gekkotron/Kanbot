@@ -1,0 +1,167 @@
+//! Worktree cleanup after the release (docs/BEHAVIOR.md, A.1.7): find the released workers
+//! whose card is final, decide, act, record the result and say so on the card.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use super::cleanup::{self, FINAL, Outcome};
+use super::pr::{PrSources, known_pr_url};
+use super::sync::post_comment;
+use super::{Ctx, basename, es};
+use crate::ext::gh::Gh;
+use crate::ext::se::{WORKTREE_TIMEOUT, workspace_items};
+use crate::store::tasks::{self, Task};
+use crate::store::workers::Worker;
+use crate::store::{projects, worker_ops};
+
+/// Whether the card's PR is merged on GitHub. Unknown counts as not merged: close, never
+/// delete.
+fn merged_on_github(gh: &Gh, w: &Worker, card: &Task) -> bool {
+    let src = PrSources {
+        worker_pr: w.pr.as_deref(),
+        links: &card.links,
+        agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
+    };
+    let Some(url) = known_pr_url(&src) else {
+        return false;
+    };
+    match gh.pr_state(&url) {
+        Ok(state) => state.is_some_and(|s| s.eq_ignore_ascii_case("MERGED")),
+        Err(e) => {
+            tracing::warn!("sync: PR state of {url} unavailable: {e}");
+            false
+        }
+    }
+}
+
+fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
+    match result {
+        "deleted" => Some(format!("worktree {name} deleted")),
+        "closed" => Some(format!(
+            "worktree {name} closed, files kept on disk: {reason}"
+        )),
+        "failed" => Some(format!(
+            "worktree {name} cleanup failed: {reason}. Clean it up by hand."
+        )),
+        _ => None,
+    }
+}
+
+/// Clean up every pending released worktree. Returns `(card, worktree name, result)` for
+/// each result that changed. A `closed` or `failed` result is looked at again after an
+/// hour and reported only when it changes.
+pub fn cleanup_released(
+    ctx: &Ctx,
+    gh: &Gh,
+    now: &str,
+) -> Result<Vec<(String, String, String)>, String> {
+    let pending = ctx
+        .store
+        .read(|c| worker_ops::pending_cleanup(c, now))
+        .map_err(es)?;
+    let mut done = Vec::new();
+    let mut repos: Option<HashMap<String, String>> = None;
+    let mut items: Option<Result<Vec<Value>, String>> = None;
+    for w in pending {
+        let wt = w.worktree.clone().unwrap_or_default();
+        let name = basename(&wt);
+        let seen = w.worktree_cleanup.clone();
+        let card = match ctx
+            .store
+            .read(|c| tasks::get(c, &ctx.att_dir, &w.task_id, Some(0)))
+        {
+            Ok(Some(card)) => card,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(
+                    "sync: {}: cannot read the card, cleanup later: {e}",
+                    w.task_id
+                );
+                continue;
+            }
+        };
+        let not_final = !FINAL.contains(&card.status.as_str())
+            || (seen.as_deref() == Some("closed") && card.status != "done");
+        if not_final {
+            if let Some(s) = &seen {
+                // not final: look again in an hour
+                ctx.store
+                    .write(|tx| worker_ops::record_cleanup(tx, w.id, &wt, Some(s), s, now))
+                    .map_err(es)?;
+            }
+            continue;
+        }
+        let still = ctx
+            .store
+            .read(|c| worker_ops::still_pending(c, w.id, &wt, seen.as_deref()))
+            .map_err(es)?;
+        if !still {
+            continue;
+        }
+        if repos.is_none() {
+            match ctx.store.read(|c| projects::list(c, true)) {
+                Ok(list) => {
+                    repos = Some(
+                        list.into_iter()
+                            .map(|p| (p.id, p.path.unwrap_or_default()))
+                            .collect(),
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!("sync: board projects unavailable, cleanup later: {e}");
+                    return Ok(done);
+                }
+            }
+        }
+        let repo = repos
+            .as_ref()
+            .and_then(|r| r.get(&card.project_id))
+            .map_or("", String::as_str);
+        let items = items.get_or_insert_with(|| {
+            ctx.se()
+                .workspace_list(WORKTREE_TIMEOUT)
+                .map(|data| workspace_items(&data))
+        });
+        let outcome = cleanup::evaluate(&wt, repo, items, &card.status, seen.as_deref(), || {
+            merged_on_github(gh, &w, &card)
+        });
+        let (mut result, reason) = match outcome {
+            Outcome::Result(r, why) => (r, why),
+            Outcome::Act {
+                action,
+                item_id,
+                reason,
+            } => cleanup::act(&ctx.se(), action, &item_id, reason),
+        };
+        if seen.as_deref() == Some("closed") && result == "failed" {
+            result = "closed";
+        }
+        ctx.store
+            .write(|tx| worker_ops::record_cleanup(tx, w.id, &wt, seen.as_deref(), result, now))
+            .map_err(es)?;
+        if seen.as_deref() == Some(result) {
+            continue;
+        }
+        tracing::info!(
+            "sync: {}: worktree {name} {result}{}",
+            w.task_id,
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            }
+        );
+        done.push((w.task_id.clone(), name.clone(), result.to_string()));
+        if let Some(text) = comment_for(&name, result, &reason)
+            && let Err(e) = post_comment(ctx, &w.task_id, &text)
+        {
+            tracing::warn!("sync: {}: cleanup comment not posted: {e}", w.task_id);
+        }
+    }
+    Ok(done)
+}
+
+#[cfg(test)]
+#[path = "cleanup_run_tests.rs"]
+mod tests;

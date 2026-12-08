@@ -4,7 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::api::{ApiConfig, AppState, router, split_list};
+use crate::autopilot::runner::{AutopilotHooks, Runner};
+use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::config::{Config, env_var};
+use crate::ext::SystemCmd;
+use crate::hooks::NoHooks;
 use crate::live::Tail;
 use crate::store::{OpenMode, Store, import};
 
@@ -46,6 +50,15 @@ pub fn events_interval(raw: Option<&str>) -> Duration {
     Duration::from_secs_f64(secs)
 }
 
+/// The board's URL as workers should call it: the address it listens on, with a wildcard
+/// host replaced by the loopback one.
+pub fn board_url_for(addr: &str) -> String {
+    let addr = addr
+        .replace("0.0.0.0", "127.0.0.1")
+        .replace("[::]", "127.0.0.1");
+    format!("http://{addr}")
+}
+
 /// Run the board until Ctrl-C.
 pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let store = Store::open(&config.db_path, OpenMode::Create).map_err(|e| e.to_string())?;
@@ -54,6 +67,22 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         Err(e) => return Err(format!("worker import failed: {e}")),
     }
     let state = AppState::new(store.clone(), ApiConfig::from_env(&config));
+    let mut autopilot_cfg = AutopilotConfig::from_env(&config.data_dir);
+    if env_var("KANBAN_URL").is_none() {
+        autopilot_cfg.board_url = board_url_for(&addr);
+    }
+    let runner = Runner::standard(Ctx {
+        store: store.clone(),
+        cmd: Arc::new(SystemCmd),
+        cfg: Arc::new(autopilot_cfg),
+        hub: state.hub.clone(),
+        hooks: Arc::new(NoHooks),
+        att_dir: config.attachments_dir.clone(),
+        se_cache: Arc::new(SeCache::default()),
+    });
+    let state = state
+        .with_hooks(Arc::new(AutopilotHooks::new(Arc::clone(&runner))))
+        .with_autopilot(Arc::clone(&runner));
     let quiet = split_list(
         &std::env::var("KANBAN_EVENTS_QUIET_ACTORS")
             .unwrap_or_else(|_| DEFAULT_QUIET_ACTORS.into()),
@@ -67,6 +96,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    let runner_task = tokio::spawn(Arc::clone(&runner).run());
     eprintln!(
         "kanbot: board at http://{addr} (database {})",
         config.db_path.display()
@@ -76,6 +106,8 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
             let _ = tokio::signal::ctrl_c().await;
         })
         .await;
+    runner.stop();
+    runner_task.abort();
     tail_task.abort();
     served.map_err(|e| e.to_string())
 }
@@ -116,6 +148,14 @@ mod tests {
         );
         let err = listen_addr(None, None, env(&[("KANBAN_PORT", "abc")])).unwrap_err();
         assert_eq!(err, "KANBAN_PORT is not a port number: abc");
+    }
+
+    #[test]
+    fn board_url_uses_the_listen_address() {
+        assert_eq!(board_url_for("127.0.0.1:7777"), "http://127.0.0.1:7777");
+        assert_eq!(board_url_for("0.0.0.0:9000"), "http://127.0.0.1:9000");
+        assert_eq!(board_url_for("[::]:9000"), "http://127.0.0.1:9000");
+        assert_eq!(board_url_for("[::1]:9000"), "http://[::1]:9000");
     }
 
     #[test]

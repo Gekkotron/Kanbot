@@ -30,7 +30,8 @@ pub struct Project {
     pub priority: String,
     pub description: String,
     pub goal: String,
-    /// The autopilot problem text; set by the autopilot phase, absent until then.
+    /// Why the autopilot cannot start workers here; set by `GET /api/projects` when the
+    /// autopilot runs, absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

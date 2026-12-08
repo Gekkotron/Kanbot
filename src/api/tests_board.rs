@@ -304,7 +304,6 @@ async fn routes_of_later_phases_answer_501() {
         ("POST", "/api/system/claude-auth-login"),
         ("POST", "/api/system/pick-folder"),
         ("POST", "/api/system/pick-file"),
-        ("POST", "/api/autopilot/run"),
     ];
     for (method, uri) in cases {
         let (code, body) = h.req(method, uri, None).await;

@@ -305,19 +305,3 @@ async fn automation_status_and_pause() {
         .await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
 }
-
-#[tokio::test]
-async fn autopilot_status_is_a_stub_and_run_is_refused() {
-    let h = Harness::new();
-    let (code, s) = h.get("/api/autopilot/status").await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(keys(&s), ["enabled", "paused", "sync", "dispatch"]);
-    assert_eq!(
-        keys(&s["sync"]),
-        ["last_at", "last_result", "last_error", "running"]
-    );
-    let (code, _) = h.req("POST", "/api/autopilot/run", None).await;
-    assert_eq!(code, StatusCode::NOT_IMPLEMENTED);
-    let (code, _) = h.req("POST", "/api/autopilot/tick", None).await;
-    assert_eq!(code, StatusCode::NOT_FOUND);
-}

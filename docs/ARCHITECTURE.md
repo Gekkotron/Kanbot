@@ -99,8 +99,11 @@ src/
   live/                   ws.rs (hub, origin check), tail.rs (history tail -> messages)
   mcp/                    tools.rs (16 tools), args.rs (strict args + hints), stdio.rs,
                           http.rs, connect.rs (.mcp.json + CLAUDE.md block)
-  autopilot/              sync.rs, relay.rs, cleanup.rs, dispatch.rs, brief.rs,
-                          caps.rs (caps, pick order, hold rule), runner.rs (loops)
+  autopilot/              sync.rs (+ plan.rs, pure), relay.rs, release.rs, cleanup.rs (pure
+                          decide) + cleanup_run.rs, dispatch.rs, discover.rs (projects,
+                          problems), reconcile.rs (cancelled, dead workers), start.rs (claim,
+                          brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
+                          caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks)
   review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
                           flow.rs, ci.rs, fix.rs, merge.rs, claude.rs, deps.rs
   plan/                   parse.rs, import.rs, scan.rs (candidates)
