@@ -1,0 +1,218 @@
+use super::*;
+use crate::ext::FakeCmd;
+use crate::ext::cmd::CmdOutput;
+
+const URL: &str = "https://github.com/o/r/pull/7";
+
+fn gh(fake: &FakeCmd) -> Gh<'_> {
+    Gh::new(fake, "/bin".into(), Some("bot".into()))
+}
+
+const PR_JSON: &str = r#"{"number":7,"state":"OPEN","isDraft":false,"headRefName":"feat/x","headRefOid":"abc1234def","baseRefName":"main","mergeable":"MERGEABLE","url":"u","files":[{"path":"a.rs"},{"path":"b/c.rs"}],"changedFiles":2}"#;
+
+#[test]
+fn the_token_comes_from_gh_auth_token_dash_u_and_is_reused() {
+    let fake = FakeCmd::new();
+    fake.once("gh auth token -u bot", CmdOutput::ok("tok\n"));
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    let g = gh(&fake);
+    assert_eq!(g.review_token().unwrap(), "tok");
+    g.pr(URL).unwrap();
+    let specs = fake.specs();
+    assert_eq!(specs[0].line(), "gh auth token -u bot");
+    let token_env = specs[1].env.iter().find(|(k, _)| k == "GH_TOKEN").unwrap();
+    assert_eq!(token_env.1, "tok");
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[test]
+fn a_missing_token_is_an_error_naming_the_user() {
+    let fake = FakeCmd::new();
+    fake.once("gh auth token -u bot", CmdOutput::fail(1, "not logged in"));
+    assert_eq!(
+        gh(&fake).review_token().unwrap_err(),
+        "no gh token for bot: not logged in"
+    );
+    let fake = FakeCmd::new();
+    fake.once("gh auth token -u bot", CmdOutput::ok("  \n"));
+    assert!(
+        gh(&fake)
+            .review_token()
+            .unwrap_err()
+            .starts_with("no gh token for bot")
+    );
+    let none = Gh::new(&fake, "/bin".into(), None);
+    assert!(none.review_token().is_err());
+}
+
+#[test]
+fn pr_view_reads_the_fields_the_review_needs() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    let pr = gh(&fake).pr(URL).unwrap();
+    assert_eq!(
+        fake.calls()[0],
+        format!(
+            "gh pr view {URL} --json number,state,isDraft,headRefName,headRefOid,baseRefName,mergeable,url,files,changedFiles"
+        )
+    );
+    assert_eq!(
+        (pr.number, pr.state.as_str(), pr.is_draft),
+        (7, "OPEN", false)
+    );
+    assert_eq!(
+        (pr.head_ref_name.as_str(), pr.head_ref_oid.as_str()),
+        ("feat/x", "abc1234def")
+    );
+    assert_eq!(pr.files, ["a.rs", "b/c.rs"]);
+    assert_eq!(pr.changed_files, 2);
+}
+
+#[test]
+fn changed_files_falls_back_to_the_listed_count() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "gh pr view",
+        CmdOutput::ok(r#"{"number":1,"state":"OPEN","files":[{"path":"a"}],"changedFiles":null}"#),
+    );
+    assert_eq!(gh(&fake).pr(URL).unwrap().changed_files, 1);
+}
+
+#[test]
+fn view_errors_carry_the_command_and_stderr() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::fail(1, "not found"));
+    assert_eq!(
+        gh(&fake).pr(URL).unwrap_err(),
+        "gh pr view failed: not found"
+    );
+}
+
+#[test]
+fn checks_are_read_even_on_a_failing_exit_code() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "gh pr checks",
+        CmdOutput {
+            code: Some(8),
+            stdout: r#"[{"name":"ci","state":"PENDING","bucket":"pending"}]"#.into(),
+            ..Default::default()
+        },
+    );
+    fake.once(
+        "gh pr checks",
+        CmdOutput::fail(1, "no checks reported on the 'x' branch"),
+    );
+    fake.once("gh pr checks", CmdOutput::fail(1, "HTTP 502"));
+    let g = gh(&fake);
+    assert_eq!(g.checks(URL).unwrap().len(), 1);
+    assert_eq!(
+        fake.calls()[0],
+        format!("gh pr checks {URL} --json name,state,bucket")
+    );
+    assert!(g.checks(URL).unwrap().is_empty());
+    assert_eq!(
+        g.checks(URL).unwrap_err(),
+        "gh pr checks failed (rc=1): HTTP 502"
+    );
+}
+
+#[test]
+fn reruns_target_bad_runs_of_the_head_commit_only() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    fake.on(
+        "gh run list",
+        CmdOutput::ok(
+            r#"[{"databaseId":1,"conclusion":"failure","headSha":"abc1234def"},
+                {"databaseId":2,"conclusion":"success","headSha":"abc1234def"},
+                {"databaseId":3,"conclusion":"cancelled","headSha":"abc1234def"},
+                {"databaseId":4,"conclusion":"failure","headSha":"old"}]"#,
+        ),
+    );
+    fake.on("gh run rerun", CmdOutput::ok(""));
+    gh(&fake).rerun_failed(URL).unwrap();
+    let calls = fake.calls();
+    assert!(calls.contains(
+        &"gh run list -R o/r --branch feat/x --json databaseId,conclusion,headSha".to_string()
+    ));
+    assert!(calls.contains(&"gh run rerun 1 --failed -R o/r".to_string()));
+    assert!(calls.contains(&"gh run rerun 3 --failed -R o/r".to_string()));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("gh run rerun"))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn failed_logs_keep_the_last_1500_chars_of_each_run() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    fake.on(
+        "gh run list",
+        CmdOutput::ok(r#"[{"databaseId":9,"conclusion":"failure","headSha":"abc1234def"}]"#),
+    );
+    fake.on(
+        "gh run view 9 --log-failed -R o/r",
+        CmdOutput::ok(format!("{}END", "x".repeat(3000))),
+    );
+    let logs = gh(&fake).failed_logs(URL).unwrap();
+    assert_eq!(logs.chars().count(), 1500);
+    assert!(logs.ends_with("END"));
+}
+
+#[test]
+fn merge_methods_follow_the_repository_flags() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "gh api repos/o/r",
+        CmdOutput::ok(r#"{"allow_merge_commit":false,"allow_squash_merge":true}"#),
+    );
+    fake.once("gh api repos/o/r", CmdOutput::ok(r#"{"name":"r"}"#));
+    fake.once(
+        "gh api repos/o/r",
+        CmdOutput::ok(
+            r#"{"allow_merge_commit":false,"allow_squash_merge":false,"allow_rebase_merge":true}"#,
+        ),
+    );
+    let g = gh(&fake);
+    assert_eq!(g.merge_methods(URL).unwrap(), ["squash"]);
+    assert_eq!(g.merge_methods(URL).unwrap(), ["merge", "squash"]);
+    assert!(g.merge_methods(URL).unwrap().is_empty());
+}
+
+#[test]
+fn merge_pins_the_reviewed_commit_and_classifies_failures() {
+    let fake = FakeCmd::new();
+    fake.once("gh pr merge", CmdOutput::ok("merged"));
+    fake.once(
+        "gh pr merge",
+        CmdOutput::fail(
+            1,
+            "Head branch was modified. Review and try the merge again.",
+        ),
+    );
+    fake.once("gh pr merge", CmdOutput::fail(1, "not mergeable"));
+    let g = gh(&fake);
+    assert_eq!(g.merge(URL, "squash", "abc").unwrap(), MergeOutcome::Merged);
+    assert_eq!(
+        fake.calls()[0],
+        format!("gh pr merge {URL} --squash --match-head-commit abc")
+    );
+    assert!(matches!(
+        g.merge(URL, "merge", "abc").unwrap(),
+        MergeOutcome::HeadMoved(_)
+    ));
+    assert_eq!(
+        g.merge(URL, "merge", "abc").unwrap(),
+        MergeOutcome::Refused("not mergeable".into())
+    );
+    assert!(matches!(
+        g.merge(URL, "rebase", "abc").unwrap(),
+        MergeOutcome::Refused(_)
+    ));
+    assert_eq!(fake.calls().len(), 3);
+}

@@ -1,0 +1,117 @@
+use serde_json::json;
+
+use super::*;
+
+fn finding(sev: &str, file: &str, line: Option<i64>, summary: &str) -> Finding {
+    Finding {
+        severity: sev.into(),
+        file: file.into(),
+        line,
+        summary: summary.into(),
+    }
+}
+
+#[test]
+fn schema_is_the_documented_one() {
+    assert_eq!(
+        verdict_schema().to_string(),
+        r#"{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}"#
+    );
+}
+
+#[test]
+fn prompts_carry_the_url_number_and_coauthor() {
+    let p = review_prompt("https://github.com/o/r/pull/7", 7);
+    assert!(p.starts_with("Review pull request https://github.com/o/r/pull/7 for correctness"));
+    assert!(p.contains("`gh pr diff 7`"));
+    assert!(p.ends_with("do not post anything to GitHub."));
+    let f = fix_prompt("[important] a.rs:3 — bad", "Co <c@x.test>");
+    assert!(f.starts_with("[important] a.rs:3 — bad\n\nFix only these."));
+    assert!(f.contains("ending with the line `Co-Authored-By: Co <c@x.test>`."));
+    assert!(f.ends_with("do not rebase, do not post to GitHub."));
+}
+
+#[test]
+fn a_clean_verdict_has_no_findings() {
+    let v = parse_verdict(&json!({"structured_output": {"findings": []}}));
+    assert_eq!(v, Verdict::Findings(vec![]));
+}
+
+#[test]
+fn findings_are_read_with_optional_lines() {
+    let v = parse_verdict(&json!({"structured_output": {"findings": [
+        {"severity": "important", "file": "a.rs", "line": 4, "summary": "boom"},
+        {"severity": "nit", "file": "b.rs", "line": null, "summary": "style"},
+        {"severity": "nit", "file": "c.rs", "summary": "no line"},
+        {"severity": "nit", "file": "d.rs", "line": true, "summary": "bool line"},
+    ]}}));
+    let Verdict::Findings(f) = v else {
+        panic!("unreadable")
+    };
+    assert_eq!(f[0].line, Some(4));
+    assert_eq!((f[1].line, f[2].line, f[3].line), (None, None, None));
+}
+
+#[test]
+fn unreadable_verdicts_say_why() {
+    let err = |v: serde_json::Value| match parse_verdict(&v) {
+        Verdict::Unreadable(e) => e,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        err(json!({"is_error": true, "result": "boom"})),
+        "boom".to_string()
+    );
+    assert_eq!(err(json!({})), "no structured_output");
+    assert_eq!(
+        err(json!({"structured_output": {"findings": "x"}, "result": "odd"})),
+        "odd"
+    );
+    // One bad item fails the whole verdict.
+    let bad = json!({"structured_output": {"findings": [
+        {"severity": "nit", "file": "a", "summary": "ok"},
+        {"severity": "major", "file": "a", "summary": "bad severity"},
+    ]}});
+    assert_eq!(err(bad), "no structured_output");
+    let long = "x".repeat(500);
+    assert_eq!(err(json!({"is_error": true, "result": long})).len(), 300);
+}
+
+#[test]
+fn comments_list_findings_and_blocking_ones_are_important() {
+    let fs = [
+        finding("important", "a.rs", Some(4), "boom"),
+        finding("nit", "b.rs", None, "style"),
+    ];
+    assert_eq!(findings_comment(2, &[]), "🔍 review round 2: clean");
+    assert_eq!(
+        findings_comment(1, &fs),
+        "🔍 review round 1:\n[important] a.rs:4 — boom\n[nit] b.rs — style"
+    );
+    assert_eq!(blocking(&fs), vec![fs[0].clone()]);
+    assert_eq!(findings_text(&blocking(&fs)), "[important] a.rs:4 — boom");
+}
+
+#[test]
+fn usage_limits_are_recognised() {
+    for yes in [
+        "Claude AI usage limit reached|1700000000",
+        "You've hit your session limit",
+        "You have hit your weekly opus-4 limit",
+        "the limit will reset at 5pm",
+        "API Error: rate_limit_exceeded",
+        "Rate limited error from upstream",
+        "429 Too Many Requests",
+        "{\"type\":\"overloaded_error\"}",
+    ] {
+        assert!(is_usage_limit(yes), "{yes}");
+    }
+    for no in [
+        "all good",
+        "an accurate_limit check",
+        "fixed the rate limiter",
+        "hit your head",
+    ] {
+        assert!(!is_usage_limit(no), "{no}");
+    }
+}

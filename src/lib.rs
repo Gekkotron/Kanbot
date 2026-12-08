@@ -11,5 +11,6 @@ pub mod hooks;
 pub mod live;
 pub mod maintenance;
 pub mod mcp;
+pub mod review;
 pub mod serve;
 pub mod store;

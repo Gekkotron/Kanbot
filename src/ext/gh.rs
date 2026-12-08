@@ -21,10 +21,10 @@ pub struct PrView {
 /// `gh` run through a [`Cmd`]. The token of `gh auth token --user <user>` is read on the
 /// first call and kept for the life of this value (one sync pass).
 pub struct Gh<'a> {
-    cmd: &'a dyn Cmd,
-    path: String,
-    user: Option<String>,
-    token: Mutex<Option<String>>,
+    pub(super) cmd: &'a dyn Cmd,
+    pub(super) path: String,
+    pub(super) user: Option<String>,
+    pub(super) token: Mutex<Option<String>>,
 }
 
 impl<'a> Gh<'a> {
@@ -38,7 +38,7 @@ impl<'a> Gh<'a> {
         }
     }
 
-    fn base(&self) -> CmdSpec {
+    pub(super) fn base(&self) -> CmdSpec {
         CmdSpec::new("gh")
             .env("PATH", &self.path)
             .timeout(GH_TIMEOUT)

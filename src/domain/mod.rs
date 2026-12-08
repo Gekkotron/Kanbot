@@ -4,6 +4,7 @@
 pub mod actor;
 pub mod agent;
 pub mod ci;
+pub mod glob;
 pub mod ids;
 pub mod links;
 pub mod policy;

@@ -1,10 +1,13 @@
 //! External programs. Nothing outside this module spawns processes (docs/ARCHITECTURE.md,
 //! "Conventions"); typed wrappers for `se`, `gh` and `git` sit on top of [`cmd::Cmd`], and
-//! the `claude` wrapper comes with the review phase.
+//! the review phase adds `claude`, the PR calls of `gh` and the PR checkout.
 
+pub mod checkout;
+pub mod claude;
 pub mod cmd;
 pub mod fake;
 pub mod gh;
+pub mod gh_pr;
 pub mod git;
 pub mod se;
 

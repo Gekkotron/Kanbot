@@ -1,0 +1,207 @@
+//! `git` as the review runner uses it (docs/BEHAVIOR.md, A.2.3 and A.4): a detached
+//! worktree of the PR branch in the run dir, its head, push and refresh. Every call carries
+//! the review's git identity and a `PATH` that finds node and the package managers.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use super::Cmd;
+use super::cmd::{CmdOutput, CmdSpec};
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(300);
+const ERROR_CHARS: usize = 300;
+
+/// The refspec that mirrors a remote branch into `refs/remotes/origin`.
+fn refspec(head: &str) -> String {
+    format!("+refs/heads/{head}:refs/remotes/origin/{head}")
+}
+
+fn combined(out: &CmdOutput) -> String {
+    format!("{}{}", out.stdout, out.stderr)
+}
+
+/// `git` over a [`Cmd`]. `env` is set on every call (identity, `PATH`).
+pub struct ReviewGit<'a> {
+    cmd: &'a dyn Cmd,
+    run_dir: PathBuf,
+    env: Vec<(String, String)>,
+}
+
+impl<'a> ReviewGit<'a> {
+    pub fn new(cmd: &'a dyn Cmd, run_dir: &Path, env: Vec<(String, String)>) -> Self {
+        ReviewGit {
+            cmd,
+            run_dir: run_dir.to_path_buf(),
+            env,
+        }
+    }
+
+    /// Run any program with the review's environment, in `cwd`.
+    pub fn exec<I, S>(
+        &self,
+        program: &str,
+        args: I,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> io::Result<CmdOutput>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        let mut spec = CmdSpec::new(program).args(args).cwd(cwd).timeout(timeout);
+        for (k, v) in &self.env {
+            spec = spec.env(k, v);
+        }
+        self.cmd.run(&spec)
+    }
+
+    /// `git -C <dir> <args>`: success flag and stdout+stderr.
+    fn git(&self, dir: &Path, args: &[&str]) -> (bool, String) {
+        let mut spec = CmdSpec::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .timeout(GIT_TIMEOUT);
+        for (k, v) in &self.env {
+            spec = spec.env(k, v);
+        }
+        match self.cmd.run(&spec) {
+            Ok(out) => (out.success(), combined(&out)),
+            Err(e) => (false, format!("git not runnable ({e})")),
+        }
+    }
+
+    fn must(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
+        let (ok, text) = self.git(dir, args);
+        if ok {
+            return Ok(text);
+        }
+        let short: String = text.trim().chars().take(ERROR_CHARS).collect();
+        Err(format!(
+            "git {} failed: {short}",
+            args.first().unwrap_or(&"")
+        ))
+    }
+
+    /// Fetch the PR branch into the repo and add a detached worktree of it under the run
+    /// dir. The worktree path is returned.
+    pub fn checkout(&self, repo: &Path, head: &str) -> Result<PathBuf, String> {
+        let wt = self.run_dir.join("wt");
+        self.must(repo, &["fetch", "origin", &refspec(head)])?;
+        let wt_arg = wt.to_string_lossy().into_owned();
+        self.must(
+            repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                &wt_arg,
+                &format!("origin/{head}"),
+            ],
+        )?;
+        Ok(wt)
+    }
+
+    /// `git rev-parse HEAD`.
+    pub fn head_sha(&self, wt: &Path) -> Result<String, String> {
+        Ok(self.must(wt, &["rev-parse", "HEAD"])?.trim().to_string())
+    }
+
+    /// Subjects of the first-parent commits made since `since`.
+    pub fn subjects(&self, wt: &Path, since: &str) -> Result<Vec<String>, String> {
+        let range = format!("{since}..HEAD");
+        let out = self.must(wt, &["log", "--first-parent", "--format=%s", &range])?;
+        Ok(out
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(String::from)
+            .collect())
+    }
+
+    /// `git push origin HEAD:<head>`: success and the trimmed output.
+    pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
+        let (ok, text) = self.git(wt, &["push", "origin", &format!("HEAD:{head}")]);
+        (ok, text.trim().to_string())
+    }
+
+    /// Bring the checkout to the remote branch: fetch, then a detached checkout.
+    pub fn refresh(&self, wt: &Path, head: &str) -> Result<(), String> {
+        self.must(wt, &["fetch", "origin", &refspec(head)])?;
+        self.must(wt, &["checkout", "--detach", &format!("origin/{head}")])?;
+        Ok(())
+    }
+
+    /// Remove the worktree and prune; best effort.
+    pub fn remove(&self, repo: &Path, wt: &Path) {
+        let wt_arg = wt.to_string_lossy().into_owned();
+        self.git(repo, &["worktree", "remove", "--force", &wt_arg]);
+        self.git(repo, &["worktree", "prune"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ext::FakeCmd;
+
+    fn git<'a>(fake: &'a FakeCmd) -> ReviewGit<'a> {
+        ReviewGit::new(
+            fake,
+            Path::new("/runs/T-1/review-x"),
+            vec![("GIT_AUTHOR_NAME".into(), "Bot".into())],
+        )
+    }
+
+    #[test]
+    fn checkout_fetches_then_adds_a_detached_worktree() {
+        let fake = FakeCmd::new();
+        fake.on("git -C /repo", CmdOutput::ok(""));
+        let wt = git(&fake).checkout(Path::new("/repo"), "feat/x").unwrap();
+        assert_eq!(wt, Path::new("/runs/T-1/review-x/wt"));
+        assert_eq!(
+            fake.calls(),
+            [
+                "git -C /repo fetch origin +refs/heads/feat/x:refs/remotes/origin/feat/x",
+                "git -C /repo worktree add --detach /runs/T-1/review-x/wt origin/feat/x",
+            ]
+        );
+        assert!(
+            fake.specs()[0]
+                .env
+                .iter()
+                .any(|(k, _)| k == "GIT_AUTHOR_NAME")
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_names_the_subcommand() {
+        let fake = FakeCmd::new();
+        fake.on("git -C /repo", CmdOutput::fail(128, "no such remote"));
+        let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
+        assert_eq!(err, "git fetch failed: no such remote");
+    }
+
+    #[test]
+    fn head_subjects_push_refresh_and_remove() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /wt rev-parse HEAD", CmdOutput::ok("abc123\n"));
+        fake.once("git -C /wt log", CmdOutput::ok("one\n\ntwo\n"));
+        fake.once("git -C /wt push", CmdOutput::fail(1, " ! [rejected] x\n"));
+        fake.on("git -C", CmdOutput::ok(""));
+        let g = git(&fake);
+        assert_eq!(g.head_sha(Path::new("/wt")).unwrap(), "abc123");
+        assert_eq!(g.subjects(Path::new("/wt"), "old").unwrap(), ["one", "two"]);
+        let (ok, text) = g.push(Path::new("/wt"), "feat/x");
+        assert!(!ok && text == "! [rejected] x");
+        g.refresh(Path::new("/wt"), "feat/x").unwrap();
+        g.remove(Path::new("/repo"), Path::new("/wt"));
+        let calls = fake.calls();
+        assert!(calls.contains(&"git -C /wt log --first-parent --format=%s old..HEAD".to_string()));
+        assert!(calls.contains(&"git -C /wt push origin HEAD:feat/x".to_string()));
+        assert!(calls.contains(&"git -C /wt checkout --detach origin/feat/x".to_string()));
+        assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
+        assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
+    }
+}
