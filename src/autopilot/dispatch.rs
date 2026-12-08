@@ -6,11 +6,12 @@
 use std::collections::{HashMap, HashSet};
 
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
-use super::discover::{ProjectInfo, discover, high_candidates};
+use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card};
 use super::{Ctx, PassResult, reconcile};
 use crate::domain::settings::Settings;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
+use crate::ext::se_workspace::project_meta;
 use crate::store::settings as store_settings;
 
 /// The caps, from the settings; the built-in ones when the settings cannot be read.
@@ -75,14 +76,18 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     if settings.automation_paused {
         return PassResult::ok("skip: automation is paused");
     }
-    let se_map = match ctx.se().workspace_list(AGENT_TIMEOUT) {
-        Ok(data) => primary_projects(&data, super::real_path),
+    let (se_map, meta) = match ctx.se().workspace_list(AGENT_TIMEOUT) {
+        Ok(data) => (
+            primary_projects(&data, super::real_path),
+            project_meta(&data),
+        ),
         Err(e) => {
             return PassResult::classify(format!("skip: super.engineering not reachable ({e})"));
         }
     };
     ctx.se_cache.set(se_map.clone());
-    let projects = match discover(ctx, &se_map) {
+    ctx.se_cache.set_blocked(blocked_blank(&meta));
+    let projects = match discover(ctx, &se_map, &meta) {
         Ok(p) => p,
         Err(e) => return PassResult::classify(format!("error: {e}")),
     };
@@ -102,6 +107,13 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         if closed_projects.contains(&cand.project_id) {
             continue;
         }
+        if ctx.backoff.skip(&cand.card_id) {
+            tracing::debug!(
+                "dispatch: {}: in back-off after a failed start",
+                cand.card_id
+            );
+            continue;
+        }
         let project = by_id[cand.project_id.as_str()];
         match start_card(ctx, &caps, &high, project, &cand) {
             Start::Started(_) => started.push(cand.card_id.clone()),
@@ -117,6 +129,16 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
                 tracing::info!("dispatch: {}: skipped ({why})", cand.card_id);
                 skipped += 1;
             }
+            Start::SeRefused(why) => {
+                tracing::warn!(
+                    "dispatch: {}: super.engineering refused: {why}",
+                    cand.card_id
+                );
+                error = Some(format!(
+                    "super.engineering refused to create a worktree: {why}"
+                ));
+                break;
+            }
             Start::Failed(why) | Start::Blocked(why) => {
                 tracing::warn!("dispatch: {}: could not start: {why}", cand.card_id);
                 error.get_or_insert(format!("{}: could not start a worker: {why}", cand.card_id));
@@ -129,6 +151,9 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     }
 }
 
+#[cfg(test)]
+#[path = "dispatch_backoff_tests.rs"]
+mod backoff_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;

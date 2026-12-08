@@ -52,6 +52,22 @@ fn review_candidates_skip_quiet_actors_and_other_actions() {
     assert!(!approved_in(&rows));
 }
 
+#[test]
+fn machine_actors_moving_a_card_into_approved_do_not_wake_the_dispatcher() {
+    for actor in ["autopilot", "agent:review", "claude:T-1", "plan-import"] {
+        let rows = [row(1, "T-1", actor, "move", Some("approved"))];
+        assert!(!approved_in(&rows), "{actor}");
+    }
+    let mixed = [
+        row(1, "T-1", "autopilot", "move", Some("approved")),
+        row(2, "T-2", "alice", "move", Some("approved")),
+    ];
+    assert!(
+        approved_in(&mixed),
+        "a person's move in the same batch still wakes it"
+    );
+}
+
 #[derive(Default)]
 struct Recorder(Mutex<Vec<String>>);
 

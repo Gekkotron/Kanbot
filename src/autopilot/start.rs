@@ -1,21 +1,22 @@
 //! Starting one worker (docs/ARCHITECTURE.md, "Dispatcher", step 4; docs/BEHAVIOR.md,
-//! A.1.8): claim, brief, `se worktree create`, then record the worktree. Writes use the
-//! actor `autopilot`.
+//! A.1.8): claim, brief, create the worktree, launch the agent in it, then record it. Writes
+//! use the actor `autopilot`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
+use super::backoff::MAX_FAILURES;
 use super::brief::{BriefInput, render};
 use super::caps::{Candidate, Caps, Refusal, check_claim, held_slots};
 use super::discover::ProjectInfo;
+use super::launch::{LaunchError, Launched, launch};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
 use crate::ext::git;
-use crate::ext::se::parse_created;
 use crate::store::workers::NewWorker;
 use crate::store::{Result, StoreError, task_ops, tasks, worker_ops, workers};
 
@@ -36,9 +37,12 @@ pub enum Start {
     Skipped(String),
     /// `se` could not start it: the card went back to Approved.
     Failed(String),
-    /// A worker was started but its worktree is unknown: the card was blocked instead of
-    /// started twice.
+    /// The card was blocked: its worktree exists but the agent did not start, or it failed
+    /// [`MAX_FAILURES`] times in a row.
     Blocked(String),
+    /// `se` refuses or is unavailable. The card went back to Approved without a comment and
+    /// the pass must stop.
+    SeRefused(String),
 }
 
 /// The first [`SHORT_TITLE`] characters of a title, cut at a word.
@@ -130,17 +134,16 @@ fn write_brief(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<P
     Ok(file)
 }
 
-/// Undo a claim: the row goes, and the card goes `analyst -> approved` with the reason
-/// (unless someone moved it meanwhile).
-fn abandon(ctx: &Ctx, card_id: &str, row_id: i64, error: &str) {
-    let comment = format!("autopilot: could not start a worker: {error}");
+/// Undo a claim: the row goes, and the card goes `analyst -> approved` (unless someone moved
+/// it meanwhile), with the reason as a comment when there is one.
+fn abandon(ctx: &Ctx, card_id: &str, row_id: i64, comment: Option<&str>) {
     let done = ctx.store.write(|tx| {
         match task_ops::move_to(
             tx,
             card_id,
             "approved",
             AUTOPILOT_ACTOR,
-            Some(&comment),
+            comment,
             None,
             Some("analyst"),
         ) {
@@ -164,9 +167,9 @@ pub fn start_card(
     cand: &Candidate,
 ) -> Start {
     let card_id = cand.card_id.as_str();
-    let Some(se_project) = project.se_project.as_deref() else {
-        return Start::Skipped("no super.engineering project".into());
-    };
+    if project.se_project.is_none() || project.se_workspace.is_none() {
+        return Start::Skipped("no super.engineering project or workspace".into());
+    }
     let row_id = match ctx
         .store
         .write(|tx| claim_row(tx, caps, high, project, card_id))
@@ -191,78 +194,126 @@ pub fn start_card(
         let _ = ctx.store.write(|tx| worker_ops::delete(tx, row_id));
         return Start::Skipped(e.to_string());
     }
-    let label = {
-        let short = short_title(&cand.title);
-        format!("{card_id} {short}")
-    };
-    let created = ctx
+    let short = short_title(&cand.title);
+    let label = format!("{card_id} {short}");
+    let brief = ctx
         .store
         .read(|c| tasks::get_required(c, &ctx.att_dir, card_id, Some(0)))
         .map_err(es)
-        .and_then(|card| write_brief(ctx, project, &card))
-        .and_then(|brief| ctx.se().worktree_create(se_project, &brief, &label));
-    let answer = match created {
-        Ok(a) => a,
-        Err(e) => {
-            abandon(ctx, card_id, row_id, &e);
-            return Start::Failed(e);
+        .and_then(|card| write_brief(ctx, project, &card));
+    let launched = brief
+        .map_err(LaunchError::Create)
+        .and_then(|brief| launch(ctx, project, (card_id, &short), &label, &brief));
+    match launched {
+        Ok(l) => {
+            ctx.backoff.clear(card_id);
+            record_started(ctx, card_id, row_id, &label, l);
+            Start::Started(label)
         }
-    };
-    let (worktree, target) = parse_created(&answer);
-    let Some(worktree) = worktree else {
-        return block_unknown(ctx, card_id, row_id, &answer);
-    };
-    let branch = git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(&worktree))
-        .map_err(|e| tracing::warn!("dispatch: {card_id}: branch unknown: {e}"))
-        .ok();
+        Err(LaunchError::Create(e)) => start_failed(ctx, card_id, row_id, e),
+        Err(LaunchError::Refused(e)) => {
+            abandon(ctx, card_id, row_id, None);
+            Start::SeRefused(e)
+        }
+        Err(LaunchError::Launch { worktree, error }) => {
+            block_half_started(ctx, card_id, row_id, &label, &worktree, &error)
+        }
+    }
+}
+
+/// Store the worktree, the target and the branch, and comment.
+fn record_started(ctx: &Ctx, card_id: &str, row_id: i64, label: &str, l: Launched) {
+    let branch = l.branch.or_else(|| {
+        git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(&l.worktree))
+            .map_err(|e| tracing::warn!("dispatch: {card_id}: branch unknown: {e}"))
+            .ok()
+    });
     let comment = format!(
         "autopilot: worker started in worktree {} (label \"{label}\")",
-        basename(&worktree)
+        basename(&l.worktree)
     );
     let stored = ctx.store.write(|tx| {
         worker_ops::set_launch(
             tx,
             row_id,
-            &worktree,
-            target.as_deref(),
+            &l.worktree,
+            l.target.as_deref(),
             branch.as_deref(),
-            &label,
+            label,
         )?;
         task_ops::comment(tx, card_id, &comment, AUTOPILOT_ACTOR)
     });
     if let Err(e) = stored {
         tracing::error!("dispatch: {card_id}: worker started but not recorded: {e}");
     }
-    Start::Started(label)
 }
 
-/// `se` started a worker but did not say where: blocking the card and keeping the claim
-/// released stops the next pass from starting a second worker.
-fn block_unknown(ctx: &Ctx, card_id: &str, row_id: i64, answer: &serde_json::Value) -> Start {
-    let raw: String = answer.to_string().chars().take(200).collect();
-    let why = format!("se worktree create answered without a worktree path: {raw}");
-    let comment = format!("autopilot: worker started but its worktree is unknown ({why})");
-    let _ = ctx.store.write(|tx| {
-        let _ = task_ops::move_to(
+/// No worktree: back to Approved with the reason, and into the back-off. The
+/// [`MAX_FAILURES`]th failure in a row blocks the card instead.
+fn start_failed(ctx: &Ctx, card_id: &str, row_id: i64, error: String) -> Start {
+    if ctx.backoff.record_failure(card_id) < MAX_FAILURES {
+        let comment = format!("autopilot: could not start a worker: {error}");
+        abandon(ctx, card_id, row_id, Some(&comment));
+        return Start::Failed(error);
+    }
+    ctx.backoff.clear(card_id);
+    let comment =
+        format!("autopilot: could not start a worker {MAX_FAILURES} times in a row: {error}");
+    block(ctx, card_id, row_id, &comment, None);
+    Start::Blocked(error)
+}
+
+/// The worktree exists but the agent did not start. Retrying would create a second
+/// worktree, so the card is blocked for a human; the row keeps the worktree.
+fn block_half_started(
+    ctx: &Ctx,
+    card_id: &str,
+    row_id: i64,
+    label: &str,
+    worktree: &str,
+    error: &str,
+) -> Start {
+    let comment =
+        format!("autopilot: worktree {worktree} was created but the worker did not start: {error}");
+    block(ctx, card_id, row_id, &comment, Some((worktree, label)));
+    Start::Blocked(format!("worktree {worktree}: {error}"))
+}
+
+/// Move the card to `blocked` and release its row `blocked` (nothing retries it).
+fn block(ctx: &Ctx, card_id: &str, row_id: i64, comment: &str, worktree: Option<(&str, &str)>) {
+    let done = ctx.store.write(|tx| {
+        if let Some((worktree, label)) = worktree {
+            worker_ops::set_launch(tx, row_id, worktree, None, None, label)?;
+        }
+        match task_ops::move_to(
             tx,
             card_id,
             "blocked",
             AUTOPILOT_ACTOR,
-            Some(&comment),
+            Some(comment),
             None,
-            None,
-        );
+            Some("analyst"),
+        ) {
+            Ok(()) | Err(StoreError::Conflict(_)) => {}
+            Err(e) => return Err(e),
+        }
         worker_ops::release(
             tx,
             row_id,
             WorkerState::Blocked,
             AUTOPILOT_ACTOR,
             &now_iso(),
-        )
+        )?;
+        Ok(())
     });
-    Start::Blocked(why)
+    if let Err(e) = done {
+        tracing::error!("dispatch: {card_id}: cannot block the card: {e}");
+    }
 }
 
+#[cfg(test)]
+#[path = "start_launch_tests.rs"]
+mod launch_tests;
 #[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;

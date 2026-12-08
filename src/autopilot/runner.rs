@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::config::SYNC_EVERY;
-use super::discover::project_problem;
-use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, sync};
+use super::discover::{blank_problem, project_problem};
+use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, real_path, sync};
 use crate::domain::settings::Settings;
 use crate::domain::time::now_iso;
 use crate::hooks::Hooks;
@@ -195,11 +195,13 @@ impl Runner {
         if self.cfg.excluded(project_id) {
             return None;
         }
-        project_problem(
-            path,
-            self.se_cache.get().as_ref(),
-            self.cfg.gh_user.as_deref(),
-        )
+        let known = self.se_cache.get();
+        project_problem(path, known.as_ref(), self.cfg.gh_user.as_deref()).or_else(|| {
+            let se_project = known?.get(&real_path(path?))?.clone();
+            self.se_cache
+                .blocked(&se_project)
+                .and_then(|v| blank_problem(&v))
+        })
     }
 
     /// `GET /api/autopilot/status`.

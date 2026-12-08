@@ -60,6 +60,7 @@ impl Fixture {
             hooks: hooks.clone(),
             att_dir: dir.path().join("attachments"),
             se_cache: Arc::new(SeCache::default()),
+            backoff: Arc::default(),
         };
         Fixture {
             dir,

@@ -125,7 +125,7 @@ async fn run_starts_an_approved_card_with_the_fake_and_nothing_real() {
     fake.on(
         "/fake/bin/se workspace list",
         CmdOutput::ok(
-            json!({"w": [{"id": "w0", "project_id": "se-1", "path": real, "is_primary": true}]})
+            json!({"workspaces": [{"id": "w0", "project_id": "se-1", "path": real, "is_primary": true}]})
                 .to_string(),
         ),
     );
@@ -134,6 +134,7 @@ async fn run_starts_an_approved_card_with_the_fake_and_nothing_real() {
         "/fake/bin/se worktree create",
         CmdOutput::ok(json!({"worktree_path": wt, "stable_target_id": "t:1"}).to_string()),
     );
+    fake.on("/fake/bin/se layout run", CmdOutput::ok("{}"));
     fake.on("git -C", CmdOutput::ok("feat/x\n"));
     let (code, body) = h.req("POST", "/api/autopilot/run", None).await;
     assert_eq!(code, StatusCode::OK, "{body}");

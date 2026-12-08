@@ -264,11 +264,16 @@ The dispatcher starts workers; it is deterministic code, not an LLM. It runs whe
 to `approved`, after every sync pass, when settings or project caps change, when a worker is
 released, and on `POST /api/autopilot/run`. It never runs while the autopilot is off or paused,
 and runs never overlap (a run that comes due while one is active runs once more after it).
+A move into `approved` by a machine actor (the autopilot's own move back after a failed start,
+the review runner, an agent) does not wake it: only a person or an outside client does. The
+60 s sync pass still picks those cards up.
 
-1. **Projects.** Not archived and not in the exclude set. Each gets its repo path, se project id
-   and target branch (A.1.6). A project with a `problem` shows `⚠ autopilot: <problem>` on its
+1. **Projects.** Not archived and not in the exclude set. Each gets its repo path, se project id, se workspace id (the
+   `response.workspaces[]` entry that holds the project) and target branch (A.1.6). A project with a `problem` shows `⚠ autopilot: <problem>` on its
    project row (the `problem` field of `GET /api/projects`), gets no card comment, and its cards
-   are skipped. Problems are: no path, repo not in super.engineering, missing gh user.
+   are skipped. Problems are: no path, repo not in super.engineering, missing gh user, and a
+   project whose `blank_worktree_creation` is present and not `available` (`super.engineering
+   cannot create worktrees for this project (<value>)`).
 2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
    as `cancelled`.
 3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
@@ -280,13 +285,34 @@ and runs never overlap (a run that comes due while one is active runs once more 
    - Brief: fetch the card (`description`, `acceptance`, attachments' `path`) and the project
      (`description`, `goal`); render the worker brief (below) and write it to
      `<data dir>/briefs/<card>.md`.
-   - Create: `se worktree create --project <se_project> --from-file <brief-file> --label "<T-012> <short title>" --provider claude --background --json`.
-     Short title: first 40 chars of the title, cut at a word.
-   - On success: store the worktree path and target from the JSON answer, store the branch from
-     `git -C <worktree> rev-parse --abbrev-ref HEAD`, and comment `autopilot: worker started in
-     worktree <basename> (label "<label>")`.
-   - On failure: move `analyst -> approved` with `autopilot: could not start a worker:
-     <error>`, delete the row, and record the error in `status.last_error`.
+   - Create (step one): `se worktree create --workspace <se_workspace> --project <se_project> --label "<T-012> <short title>" --worktree-name kb-<t-012>-<slug> --background --json`.
+     Short title: first 40 chars of the title, cut at a word. The worktree name is `kb-` + the
+     lowercase card id + `-` + the slug of the short title (lowercase `[a-z0-9-]`), at most 40
+     characters; the branch is left to `se`. This is the "exact blank mode" that `se` allows an
+     external process; the task-bearing mode (`--from-file`, `--provider`) needs a session that
+     super.engineering launched and answers `forbidden` to the service.
+   - Resolve the path: the first absolute `worktree_path`/`path`/`worktree` string in the
+     answer; else `se workspace list --json`, the item of the project with `project_id ==
+     <se_project>` and `worktree == <name>`: its `path` and `branch`. The list is read up to 3
+     times, 1 s apart.
+   - Launch (step two): `se layout run tabs --worktree <path> --provider claude --label "<label>" --from-file <brief-file> --output json`.
+   - On success: store the worktree path, the `stable_target_id` of the launch answer, and the
+     branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`), and comment
+     `autopilot: worker started in worktree <basename> (label "<label>")`.
+   - On failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
+     could not start a worker: <error>`, delete the row, record the error in
+     `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
+     failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
+     in a row: <error>` and releases the row `blocked`; nothing retries it.
+   - On failure of step two (the worktree exists): the card moves to `blocked` with `autopilot:
+     worktree <path> was created but the worker did not start: <error>`; the row keeps the
+     worktree and is released `blocked`. It is never retried automatically.
+   - If `se` refuses (exit code 3, or an error with `forbidden`, `permission` or
+     `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
+     refused to create a worktree: <error>`, and the claimed card goes back to `approved`
+     without a comment (the claim comment stays in its history). No other card is touched and
+     nothing is put in back-off. While `se` refuses, each pass costs one claim and one move
+     back, so two history rows.
 5. **Dead workers.** A running worker whose `gone_since` is older than 15 minutes and whose card
    is still in `analyst` or `in_progress`: the card moves to `blocked` with `autopilot: the
    worker is gone (no agent in <worktree> for 15 min)`, and the row is released `blocked`.
@@ -303,14 +329,15 @@ Details the contract above leaves open, as implemented:
   super.engineering` (checked against the primary checkouts the last dispatcher run read, so it
   is skipped until one ran) and `set KANBAN_GH_USER to the GitHub account the workers push as`.
   Excluded projects show none.
-- `se worktree create --json` has no documented answer shape: the worktree path is the first
-  absolute string under `worktree_path`, `path` or `worktree`, and the target the first
-  `stable_target_id`. When no path is found the card is blocked (`autopilot: worker started but
-  its worktree is unknown (...)`) and its row released, rather than started a second time.
+- The `se worktree create --json` answer has no documented shape: the worktree path is the
+  first absolute string under `worktree_path`, `path` or `worktree`, and the target the first
+  `stable_target_id`; when there is no path the workspace list is searched (step 4). A
+  worktree that is still not found is a start failure, not a blocked card.
 - A running row that never got a worktree (a crash between the claim and the start) is
   released `blocked` after the same 15 minutes (`autopilot: the worker never started (no
   worktree after 15 min)`).
-- A card whose start failed is back in Approved and is tried again on the next pass.
+- A card whose start failed is back in Approved and is tried again after the 10 minute
+  back-off, at most 3 times in a row (step 4).
 - The sync follows each card's newest `workers` row, and only when that row has a worktree.
 
 **Worker brief** (`templates/worker-brief.md`). Placeholders: `<T-012>`, `<Project name>`,
@@ -606,7 +633,11 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - `se workspace list --json` (walk the whole JSON): items with `id, project_id, path,
   is_primary, worktree, pr{state}, local{uncommitted, unpushed}`.
 - `se worktree delete <id> --json`, `se worktree close <id> --json` (60 s timeout).
-- `se worktree create --project <se_project_id> --from-file <brief.md> --label "<card> <title>" --provider claude --background --json`.
+- `se workspace list --json` also gives, per `response.workspaces[].sections[].projects[]`
+  entry: `project_id`, `blank_worktree_creation` and `items[]` (with `worktree`, `path`,
+  `branch`); the workspace id is the `id` of the `workspaces[]` entry.
+- `se worktree create --workspace <ws_id> --project <se_project_id> --label "<card> <title>" --worktree-name <name> --background --json` (exact blank mode, allowed from an external process).
+- `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --from-file <brief.md> --output json` (starts the agent in an existing worktree).
 - gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
   number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
   --json url --limit 1`; `gh pr checks <url> --json name,state,bucket`; `gh run

@@ -64,12 +64,33 @@ keep working against the same database until then.
 
 ## Verify the first dispatch
 
-Kanbot starts workers with `se worktree create --json`, whose JSON answer is not
-documented. `src/ext/se.rs` (`parse_created`) looks for the worktree path under
-`worktree_path`, `path` or `worktree`, and for the target under `stable_target_id`. After
-the first real dispatch, open the card and check that the stored worktree is the checkout
-`se` actually created (and that the worker started in it). If it is empty or wrong,
-`se`'s answer uses another key: stop the autopilot and report it.
+Kanbot starts a worker in two steps, because `se` only lets an external process (the
+service) create a blank worktree:
+
+1. `se worktree create --workspace <id> --project <id> --label "<card> <title>"
+   --worktree-name kb-<card>-<slug> --background --json`
+2. `se layout run tabs --worktree <path> --provider claude --label "<card> <title>"
+   --from-file <brief> --output json`
+
+The answer of step 1 is not documented: `src/ext/se.rs` (`parse_created`) looks for the
+worktree path under `worktree_path`, `path` or `worktree`, and otherwise the path is read
+from `se workspace list --json` (`src/ext/se_workspace.rs`). After the first real dispatch,
+open the card and check that:
+
+- the worktree is named `kb-<card>-...` and is the one stored on the card;
+- an agent tab started in it with the brief.
+
+Failures are visible on the card and in `GET /api/autopilot/status` (`dispatch.last_error`):
+
+- `forbidden` from `se`: it refused the service. The pass stops and no card moves; fix the
+  `se` access, then use **Run now**.
+- `could not start a worker: ...`: the card is back in Approved and is retried after 10
+  minutes; the third failure in a row blocks it.
+- `worktree <path> was created but the worker did not start`: the card is blocked. Look at
+  the worktree and start the agent by hand or delete the worktree, then move the card back.
+
+If a worktree is created but the agent never starts, or the stored worktree is wrong,
+stop the autopilot and report it.
 
 ## Rollback
 
