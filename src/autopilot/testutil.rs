@@ -61,6 +61,7 @@ impl Fixture {
             att_dir: dir.path().join("attachments"),
             se_cache: Arc::new(SeCache::default()),
             backoff: Arc::default(),
+            forced: Arc::default(),
         };
         Fixture {
             dir,

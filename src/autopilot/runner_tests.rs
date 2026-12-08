@@ -319,3 +319,20 @@ async fn the_loop_runs_passes_wakes_and_stops() {
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn a_start_request_needs_the_autopilot_on_and_wakes_the_dispatcher() {
+    let r = rig(Duration::from_secs(3600));
+    assert_eq!(r.runner.request_start("T-1"), Err(RunError::Off));
+    set(&r, &[("autopilot_enabled", 1), ("automation_paused", 1)]);
+    assert_eq!(r.runner.request_start("T-1"), Err(RunError::Paused));
+    assert!(r.runner.forced.is_empty(), "nothing was asked");
+    set(&r, &[("automation_paused", 0)]);
+    r.runner.tick();
+    assert_eq!(n(&r.dispatches), 1);
+    assert_eq!(r.runner.request_start("T-1"), Ok(()));
+    assert!(r.runner.forced.contains("T-1"));
+    r.runner.tick();
+    assert_eq!(n(&r.dispatches), 2, "the request woke the dispatcher");
+    assert_eq!(n(&r.syncs), 1, "without a sync");
+}

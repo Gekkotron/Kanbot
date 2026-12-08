@@ -66,6 +66,7 @@ impl Harness {
             att_dir: self.state.cfg.attachments_dir.clone(),
             se_cache: Arc::new(SeCache::default()),
             backoff: Arc::default(),
+            forced: Arc::default(),
         };
         let runner = Runner::standard(ctx);
         self.state = self
