@@ -7,12 +7,13 @@ use std::collections::{HashMap, HashSet};
 
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
-use super::start::{Start, start_card};
+use super::start::{Start, start_card, start_forced};
 use super::{Ctx, PassResult, reconcile};
 use crate::domain::settings::Settings;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
 use crate::store::settings as store_settings;
+use crate::store::tasks;
 
 /// The caps, from the settings; the built-in ones when the settings cannot be read.
 fn read_settings(ctx: &Ctx) -> (Settings, Caps) {
@@ -42,6 +43,28 @@ fn queue(projects: &[ProjectInfo]) -> Vec<Candidate> {
         .collect();
     sort_queue(&mut q);
     q
+}
+
+/// Whether a card is still waiting in Approved (not archived), read now.
+fn still_approved(ctx: &Ctx, card_id: &str) -> bool {
+    ctx.store
+        .read(|c| tasks::get(c, &ctx.att_dir, card_id, Some(0)))
+        .ok()
+        .flatten()
+        .is_some_and(|t| t.status == "approved" && t.archived_at.is_none())
+}
+
+/// The queue with the forced cards first (in pick order), each flagged. Forced requests for
+/// cards that left Approved are dropped; those of a project with a problem wait in the set.
+fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
+    if !ctx.forced.is_empty() {
+        ctx.forced.retain(|id| still_approved(ctx, id));
+    }
+    let (forced, rest): (Vec<_>, Vec<_>) = queue
+        .into_iter()
+        .partition(|c| ctx.forced.contains(&c.card_id));
+    let forced = forced.into_iter().map(|c| (c, true));
+    forced.chain(rest.into_iter().map(|c| (c, false))).collect()
 }
 
 /// What a run did, as the status line.
@@ -103,11 +126,11 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
     let (mut started, mut skipped, mut error) = (Vec::new(), 0, None);
-    for cand in queue(&projects) {
-        if closed_projects.contains(&cand.project_id) {
+    for (cand, forced) in ordered(ctx, queue(&projects)) {
+        if !forced && closed_projects.contains(&cand.project_id) {
             continue;
         }
-        if ctx.backoff.skip(&cand.card_id) {
+        if !forced && ctx.backoff.skip(&cand.card_id) {
             tracing::debug!(
                 "dispatch: {}: in back-off after a failed start",
                 cand.card_id
@@ -115,7 +138,14 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
             continue;
         }
         let project = by_id[cand.project_id.as_str()];
-        match start_card(ctx, &caps, &high, project, &cand) {
+        let outcome = if forced {
+            ctx.forced.take(&cand.card_id);
+            tracing::info!("dispatch: {}: forced start", cand.card_id);
+            start_forced(ctx, project, &cand)
+        } else {
+            start_card(ctx, &caps, &high, project, &cand)
+        };
+        match outcome {
             Start::Started(_) => started.push(cand.card_id.clone()),
             Start::Refused(Refusal::Total(why)) => {
                 tracing::info!("dispatch: {why}");
@@ -134,6 +164,9 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
                     "dispatch: {}: super.engineering refused: {why}",
                     cand.card_id
                 );
+                if forced {
+                    ctx.forced.add(&cand.card_id);
+                }
                 error = Some(format!(
                     "super.engineering refused to create a worktree: {why}"
                 ));
@@ -159,6 +192,9 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
 #[cfg(test)]
 #[path = "dispatch_backoff_tests.rs"]
 mod backoff_tests;
+#[cfg(test)]
+#[path = "dispatch_forced_tests.rs"]
+mod forced_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;

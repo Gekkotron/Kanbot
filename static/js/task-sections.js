@@ -1,6 +1,6 @@
 /* The painted sections of the card dialog: worker, links, history. */
 
-import { $, STATUS_TITLE, state, api, escapeHTML, localTime, elapsedLong, AGENT_ICON, CI_ICON, agentStale, safeUrl } from "./core.js";
+import { $, STATUS_TITLE, state, api, escapeHTML, localTime, elapsedLong, AGENT_ICON, CI_ICON, agentStale, safeUrl, canStartNow } from "./core.js";
 import { renderImages } from "./images.js";
 import { renderReview } from "./review.js";
 
@@ -81,6 +81,8 @@ export function renderWorker(a, w) {
 export function renderApprove(t) {
   $("#m-approve-field").hidden = t.status !== "backlog";
   $("#btn-approve").disabled = false;
+  $("#m-start-field").hidden = !canStartNow(t);
+  $("#btn-start-now").disabled = false;
 }
 
 export function renderLinks(links) {

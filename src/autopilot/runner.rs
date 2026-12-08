@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 
 use super::config::SYNC_EVERY;
 use super::discover::{blank_problem, project_problem};
+use super::forced::Forced;
 use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, real_path, sync};
 use crate::domain::settings::Settings;
 use crate::domain::time::now_iso;
@@ -88,6 +89,8 @@ pub struct Runner {
     poll: Duration,
     /// What the last dispatcher run learned about super.engineering, for project problems.
     pub se_cache: Arc<SeCache>,
+    /// Cards a person asked to start now; the dispatcher's [`Ctx::forced`].
+    pub forced: Arc<Forced>,
     pub cfg: Arc<AutopilotConfig>,
 }
 
@@ -131,6 +134,7 @@ impl Runner {
             sync_every,
             poll,
             Arc::default(),
+            Arc::default(),
         )
     }
 
@@ -144,6 +148,7 @@ impl Runner {
         sync_every: Duration,
         poll: Duration,
         se_cache: Arc<SeCache>,
+        forced: Arc<Forced>,
     ) -> Arc<Runner> {
         Arc::new(Runner {
             store,
@@ -158,6 +163,7 @@ impl Runner {
             sync_every,
             poll,
             se_cache,
+            forced,
             cfg,
         })
     }
@@ -176,6 +182,7 @@ impl Runner {
             SYNC_EVERY,
             POLL,
             ctx.se_cache.clone(),
+            ctx.forced.clone(),
         )
     }
 
@@ -310,6 +317,21 @@ impl Runner {
             .dispatch()
             .unwrap_or_else(|| "queued behind the running pass".into());
         Ok(format!("sync: {synced}; dispatch: {dispatched}"))
+    }
+
+    /// `POST /api/tasks/{id}/start`: start the card on the next dispatcher run, regardless of
+    /// the caps. The caller checked the card.
+    pub fn request_start(&self, card_id: &str) -> Result<(), RunError> {
+        let s = self.settings();
+        if !s.autopilot_enabled {
+            return Err(RunError::Off);
+        }
+        if s.automation_paused {
+            return Err(RunError::Paused);
+        }
+        self.forced.add(card_id);
+        self.wake();
+        Ok(())
     }
 
     /// One look at the settings and the clock: run what is due.

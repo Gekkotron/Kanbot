@@ -43,6 +43,7 @@ use super::{
         settings::automation_pause,
         autopilot::status,
         autopilot::run,
+        autopilot::start_task,
         sources::plan_candidates,
         sources::list_md_files,
         sources::get_source,

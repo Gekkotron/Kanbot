@@ -103,7 +103,8 @@ src/
                           decide) + cleanup_run.rs, dispatch.rs, discover.rs (projects,
                           problems), reconcile.rs (cancelled, dead workers), start.rs (claim,
                           brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
-                          caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks)
+                          caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks),
+                          backoff.rs, forced.rs (forced start requests)
   review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
                           start.rs (detached spawn), serve.rs (queue loop, CI sweep),
                           hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
@@ -219,6 +220,9 @@ one is active, it runs once more after it.
 3. **Queue.** Take Approved cards in pick order: project priority, then card priority, then
    oldest `moved_at`. For each card, claim it if the caps and the hold rule allow
    (BEHAVIOR.md, A.1.6). Otherwise skip the rest of that project, or stop at the total cap.
+   Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
+   first and skip the caps, the hold rule and the back-off; the requests live in memory in
+   `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).
 4. **Start one card:**
    - **Claim.** Insert a `workers` row in `running` (in the same transaction as the cap
      check). Then move the card `approved → analyst` (`expected_from: approved`, actor
@@ -327,7 +331,8 @@ Plain JavaScript, embedded in the binary, no build step.
   `state` and a tiny event bus live in `core.js` to avoid import cycles.
 - **CSS** is split into area files under `static/css/`, loaded by `index.html` with `<link>`
   tags in a fixed order so the cascade is stable.
-- **Autopilot UI:** a project-row warning for autopilot problems, and **Run now**.
+- **Autopilot UI:** a project-row warning for autopilot problems, **Run now**, and a
+  **Start now** button on Approved cards.
 - **Pure helpers** (route parsing, filters, age labels, error formatting) have unit tests with
   `node --test` in CI only. Users never need Node.
 
