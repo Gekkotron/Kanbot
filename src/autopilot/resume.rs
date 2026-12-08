@@ -1,0 +1,197 @@
+//! Bringing back a worker whose agent is gone (docs/BEHAVIOR.md, A.1.8 step 5): after a
+//! restart of the machine or of super.engineering, a running worker whose worktree is still
+//! on disk gets a new agent in the same worktree, up to [`MAX_RETRIES`] times per start,
+//! each one later than the one before. Only when that is used up, or when the worktree is
+//! gone, is the card blocked.
+
+use std::path::Path;
+
+use chrono::Utc;
+
+use super::config::GONE_AFTER_SECS;
+use super::{Ctx, es};
+use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
+use crate::domain::time::{now_iso, parse_iso};
+use crate::domain::worker::WorkerState;
+use crate::ext::se::{is_refusal, parse_created};
+use crate::store::workers::Worker;
+use crate::store::{StoreError, history, task_ops, tasks, worker_ops, workers};
+
+/// How the comment of a resume starts; resumes are counted from these comments.
+const RESUMED: &str = "autopilot: the worker was gone, resumed it in ";
+
+/// What to do with a running worker whose agent is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoneStep {
+    Wait,
+    /// Start a new agent in the worktree; the number of this resume (1-based).
+    Resume(u32),
+    Block,
+}
+
+/// The step for a worker gone for `gone_secs` that was resumed `done` times. The first
+/// resume waits the usual [`GONE_AFTER_SECS`] (a super.engineering restart re-finds its
+/// agents in that time); later ones wait at least the retry delay. Blocking waits
+/// [`GONE_AFTER_SECS`] too.
+pub fn gone_step(gone_secs: i64, done: u32, worktree_on_disk: bool) -> GoneStep {
+    if done < MAX_RETRIES && worktree_on_disk {
+        let attempt = done + 1;
+        if gone_secs >= GONE_AFTER_SECS.max(retry_delay_secs(attempt)) {
+            return GoneStep::Resume(attempt);
+        }
+        return GoneStep::Wait;
+    }
+    if gone_secs >= GONE_AFTER_SECS {
+        GoneStep::Block
+    } else {
+        GoneStep::Wait
+    }
+}
+
+/// How often this start of the worker was resumed: the autopilot's resume comments on the
+/// card since the row started.
+fn resumes(ctx: &Ctx, w: &Worker) -> Result<u32, String> {
+    let rows = ctx
+        .store
+        .read(|c| history::for_task(c, &w.task_id, None))
+        .map_err(es)?;
+    let n = rows
+        .iter()
+        .filter(|r| r.actor == AUTOPILOT_ACTOR && r.ts >= w.started)
+        .filter(|r| r.comment.as_deref().is_some_and(|c| c.starts_with(RESUMED)))
+        .count();
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// The step for a running worker, `None` when it has no worktree or is not gone.
+pub fn step_for(ctx: &Ctx, w: &Worker) -> Result<Option<GoneStep>, String> {
+    let (Some(wt), Some(gone)) = (&w.worktree, &w.gone_since) else {
+        return Ok(None);
+    };
+    let Some(since) = parse_iso(gone) else {
+        return Ok(None);
+    };
+    let secs = (Utc::now() - since).num_seconds();
+    let on_disk = Path::new(wt).is_dir();
+    Ok(Some(gone_step(secs, resumes(ctx, w)?, on_disk)))
+}
+
+/// Whether the card is still being worked on (only those are resumed or blocked).
+fn working(ctx: &Ctx, task_id: &str) -> Result<bool, String> {
+    let card = ctx
+        .store
+        .read(|c| tasks::get(c, &ctx.att_dir, task_id, Some(0)))
+        .map_err(es)?;
+    Ok(card.is_some_and(|c| matches!(c.status.as_str(), "analyst" | "in_progress")))
+}
+
+/// The prompt of a resumed agent: what happened, where the card is, then the first brief.
+fn prompt(ctx: &Ctx, task_id: &str) -> String {
+    let brief = std::fs::read_to_string(ctx.cfg.data_dir.join(format!("briefs/{task_id}.md")))
+        .unwrap_or_default();
+    let mut text = format!(
+        "You are resuming card {task_id}: the agent working on it was lost (the app or the \
+         machine restarted). This is the same worktree, with the earlier work in it. Read the \
+         card and its history ({}/api/tasks/{task_id}) and `git log` to see what was already \
+         done, then continue from where it stopped.",
+        ctx.cfg.board_url
+    );
+    if !brief.trim().is_empty() {
+        text.push_str(" The original brief follows.\n\n");
+        text.push_str(brief.trim_end());
+    }
+    text
+}
+
+/// Start a new agent for `w`. `Ok(true)` when it runs; `Ok(false)` when the row moved
+/// meanwhile, or when the launch failed and the card was blocked instead. A refusal from
+/// `se` is an error: nothing changes and the next pass tries again.
+fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
+    let wt = w.worktree.as_deref().unwrap_or_default();
+    let answer = match ctx
+        .se()
+        .layout_run_tabs(wt, &w.label, &prompt(ctx, &w.task_id))
+    {
+        Ok(a) => a,
+        Err(e) if is_refusal(&e) => return Err(e),
+        Err(e) => {
+            let minutes = GONE_AFTER_SECS / 60;
+            let comment = format!(
+                "autopilot: the worker is gone (no agent in {wt} for {minutes} min) and could \
+                 not be resumed: {e}"
+            );
+            block(ctx, w, &comment)?;
+            return Ok(false);
+        }
+    };
+    let target = parse_created(&answer).1;
+    let comment = format!("{RESUMED}{wt} (attempt {attempt} of {MAX_RETRIES})");
+    ctx.store
+        .write(|tx| {
+            if !worker_ops::set_resumed(tx, w.id, target.as_deref(), &now_iso())? {
+                return Ok(false);
+            }
+            task_ops::comment(tx, &w.task_id, &comment, AUTOPILOT_ACTOR)?;
+            Ok(true)
+        })
+        .map_err(es)
+}
+
+/// Move the card of `w` to `blocked` with `comment` and release the row `blocked`, if the
+/// card is still in `analyst` or `in_progress`. `Ok(true)` when it was blocked.
+pub fn block(ctx: &Ctx, w: &Worker, comment: &str) -> Result<bool, String> {
+    ctx.store
+        .write(|tx| {
+            let Some(card) = tasks::get(tx, &ctx.att_dir, &w.task_id, Some(0))? else {
+                return Ok(false);
+            };
+            if !matches!(card.status.as_str(), "analyst" | "in_progress") {
+                return Ok(false);
+            }
+            match task_ops::move_to(
+                tx,
+                &w.task_id,
+                "blocked",
+                AUTOPILOT_ACTOR,
+                Some(comment),
+                None,
+                Some(&card.status),
+            ) {
+                Ok(()) => {}
+                Err(StoreError::Conflict(_)) => return Ok(false),
+                Err(e) => return Err(e),
+            }
+            worker_ops::release(tx, w.id, WorkerState::Blocked, AUTOPILOT_ACTOR, &now_iso())
+        })
+        .map_err(es)
+}
+
+/// Resume every running worker that is gone long enough and may still be resumed. Returns
+/// the card ids resumed. A card that cannot be resumed is blocked here (and not listed).
+pub fn resume_gone(ctx: &Ctx) -> Vec<String> {
+    let running = match ctx.store.read(workers::running) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("dispatch: cannot read the workers: {e}");
+            return Vec::new();
+        }
+    };
+    let mut resumed = Vec::new();
+    for w in running {
+        let outcome = step_for(ctx, &w).and_then(|step| match step {
+            Some(GoneStep::Resume(n)) if working(ctx, &w.task_id)? => resume(ctx, &w, n),
+            _ => Ok(false),
+        });
+        match outcome {
+            Ok(true) => resumed.push(w.task_id),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("dispatch: {}: cannot resume the worker: {e}", w.task_id),
+        }
+    }
+    resumed
+}
+
+#[cfg(test)]
+#[path = "resume_tests.rs"]
+mod tests;

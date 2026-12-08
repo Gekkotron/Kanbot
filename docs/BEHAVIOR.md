@@ -316,9 +316,31 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      without a comment (the claim comment stays in its history). No other card is touched and
      nothing is put in back-off. While `se` refuses, each pass costs one claim and one move
      back, so two history rows.
-5. **Dead workers.** A running worker whose `gone_since` is older than 15 minutes and whose card
-   is still in `analyst` or `in_progress`: the card moves to `blocked` with `autopilot: the
-   worker is gone (no agent in <worktree> for 15 min)`, and the row is released `blocked`.
+5. **Gone and dead workers.** Only running workers whose card is still in `analyst` or
+   `in_progress` are considered.
+   - **Resume.** A worker whose agent is gone (`gone_since` set) and whose worktree is still a
+     directory on disk gets a new agent in the same worktree: `se layout run tabs --worktree
+     <wt> --provider claude --label "<row label>" --prompt "<resume prompt>" --output json`.
+     The prompt says the earlier agent was lost, points to the card and its history
+     (`<board>/api/tasks/<card>`) and `git log`, then appends the brief from
+     `<data dir>/briefs/<card>.md` when there is one. On success the row's `target` becomes the
+     answer's `stable_target_id` (NULL when it has none) and `gone_since` restarts at now; the
+     card gets `autopilot: the worker was gone, resumed it in <worktree> (attempt N of 5)`.
+   - **Schedule.** At most 5 resumes per worker row, counted from those comments (actor
+     `autopilot`, since the row's `started`). Resume N happens once the worker has been gone
+     for max(15 min, retry delay N), the retry delay being 5, 10, 20, 40, then 60 minutes:
+     so 15, 15, 20, 40 and 60 minutes. The first one waits the full 15 minutes because a
+     super.engineering restart re-finds its agents in that time.
+   - **Block.** After the 5th resume, or when the worktree is no longer on disk, a worker gone
+     for 15 minutes blocks its card: `autopilot: the worker is gone (no agent in <worktree> for
+     15 min)`, and the row is released `blocked`. A resume whose launch fails blocks the card
+     at once with `autopilot: the worker is gone (no agent in <worktree> for 15 min) and could
+     not be resumed: <error>`. If `se` refuses (A.1.8 step 4), nothing changes and the next
+     pass tries again.
+   - A claim that never got a worktree in 15 minutes is blocked with `autopilot: the worker
+     never started (no worktree after 15 min)`.
+   - The run's result lists `resumed <cards> (worker gone)` and `blocked <cards> (worker
+     gone)`.
 
 **Forced start** (`POST /api/tasks/{id}/start`, Kanbot only). A person asks for one Approved
 card to start now, even when the caps, the hold rule, the pick order or the back-off would
@@ -427,9 +449,13 @@ parts come from variables, not constants:
   `last_rc`; delete the job row; keep the last 20 in `history`; drain the queue; publish live
   `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`.
 - Restart (`restore`): running rows are re-attached only if the pid is alive AND proc_start
-  matches (else the row is deleted); the watcher polls `kill(pid,0)` every 2 s. Queued rows are
-  resubmitted in order (card deleted/archived => row dropped; rows older than ORPHAN_TTL of 7
-  days are dropped).
+  matches; the watcher polls `kill(pid,0)` every 2 s. A running row whose process is gone is
+  queued again once when its card is still in `testing` and not archived: the row becomes
+  queued (pid, proc_start and started_at cleared, `queued_at` now, `"requeued": true` added to
+  its ctx), its run is not counted (`runs - 1`), and the card gets `review: the review was
+  interrupted by a restart, queued it again`. A row already requeued once, or whose card left
+  Testing, is deleted. Queued rows are resubmitted in order (card deleted/archived => row
+  dropped; rows older than ORPHAN_TTL of 7 days are dropped).
 - `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
   non-machine actor.
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
@@ -588,9 +614,29 @@ mode (a human click) never applies the gate and may merge when no CI checks exis
 if no checks ever seen).
 
 ### A.2.7 Card moves and comments summary (actor `agent:review`)
-- Moves: testing->done (merge or already-merged), testing->blocked (any Block). Comments: listed
-  above verbatim; plus the `automation` actor move to blocked on max_runs.
+- Moves: testing->done (merge or already-merged), testing->blocked (any Block),
+  blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
+  plus the `automation` actor move to blocked on max_runs.
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
+
+### A.2.8 Retry after a transient failure (every 60 s, with the GitHub CI sweep)
+Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
+- Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
+  `agent:review` with the comment `review: claude timed out` or a comment starting with
+  `review: could not check out the PR branch`. The reason is that comment without `review: `.
+- Retries of the episode: moves `blocked -> testing` by `agent:review` whose comment starts with
+  `review: retrying after a transient failure`, after the latest move into `testing` by any
+  other actor (a person or worker sending the card to Testing starts a new episode).
+- Retry N (at most 5) is due once the block is older than the retry delay N: 5, 10, 20, 40,
+  then 60 minutes. A card without a PR, or with no `KANBAN_GH_USER`, is left alone. Due: in one
+  transaction the card moves `blocked -> testing` (`expected_from: blocked`) with `review:
+  retrying after a transient failure (<reason>), attempt N of 5` and its `command_runs` row is
+  reset, so the max_runs budget does not stop the retries. Then a review is submitted: mode
+  `auto` when the project has Auto-merge on (and the `rule_firings` dedupe is recorded for the
+  new `moved_at`), else `button`.
+- After 5 retries the card stays blocked, and the comment `review: still failing after
+  automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
+  try again` is posted once for that block.
 
 ## A.3 Agents, live updates and stats
 

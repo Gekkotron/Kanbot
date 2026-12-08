@@ -145,6 +145,31 @@ pub fn bump_runs(conn: &Connection, key: &str, task_id: &str, delta: i64) -> Res
     Ok(())
 }
 
+/// Forget the run counter of the card, so the run budget starts again.
+pub fn reset_runs(conn: &Connection, key: &str, task_id: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM command_runs WHERE rule_key=?1 AND task_id=?2",
+        [key, task_id],
+    )?;
+    Ok(())
+}
+
+/// Put a job back in the queue: queued again at `queued_at`, with no process, and `ctx`.
+pub fn requeue(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    ctx: &str,
+    queued_at: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE command_jobs SET state='queued', pid=NULL, proc_start=NULL, started_at=NULL, \
+         ctx=?3, queued_at=?4 WHERE rule_key=?1 AND task_id=?2",
+        params![key, task_id, ctx, queued_at],
+    )?;
+    Ok(())
+}
+
 /// Remember how the last run ended.
 pub fn set_rc(conn: &Connection, key: &str, task_id: &str, rc: Option<i32>) -> Result<()> {
     conn.execute(

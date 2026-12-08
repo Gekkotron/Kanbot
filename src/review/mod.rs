@@ -19,6 +19,8 @@ pub mod flow;
 pub mod hooks;
 pub mod merge;
 pub mod queue;
+pub mod requeue;
+pub mod retry;
 pub mod serve;
 pub mod start;
 
