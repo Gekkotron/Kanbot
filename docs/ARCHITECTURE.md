@@ -109,9 +109,10 @@ src/
                           hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
                           cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
                           fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs
-  plan/                   parse.rs, import.rs, scan.rs (candidates)
-  stats.rs
-  ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs
+  plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
+  stats.rs                pure computation; store/stats_rows.rs reads the facts
+  ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
+                          claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
   service.rs              launchd plist / systemd unit
 static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js

@@ -26,7 +26,50 @@ const AP: &str = "Kanbot reports `sync` and `dispatch` loops instead of `tick`, 
 const PROBLEM: &str = "Kanbot reports a project's autopilot problem (such as a missing KANBAN_GH_USER); the Python board had a built-in GitHub user";
 const REDUCED: &str = "Kanbot's automation status is the pause flag and the version: no inbox, rule engine, event feed or webhooks";
 
+/// The Python note named its LLM main agent; Kanbot's workers come from the autopilot.
+const STATS_NOTE: &str = "the worker note names the autopilot instead of kanban-main";
+
 pub(crate) const ALLOW: &[Allow] = &[
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.totals.today.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.totals.7d.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.totals.30d.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.totals.all.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.projects[*].totals.today.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.projects[*].totals.7d.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.projects[*].totals.30d.workers_started.note",
+        reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.projects[*].totals.all.workers_started.note",
+        reason: STATS_NOTE,
+    },
     Allow {
         fixture: "rest/projects.json",
         path: "$.body.projects[*].problem",

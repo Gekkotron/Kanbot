@@ -17,7 +17,9 @@ mod pages;
 mod projects;
 mod review;
 mod settings;
-mod stubs;
+mod sources;
+mod stats;
+mod system;
 mod task_extras;
 mod tasks;
 
@@ -38,6 +40,8 @@ pub use errors::{ApiError, ApiResult};
 
 use crate::autopilot::runner::Runner;
 use crate::config::{Config, env_var};
+use crate::ext::claude_auth::Lookup;
+use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Hooks, NoHooks};
 use crate::live::ws::{self, Hub, origin_allowed};
 use crate::mcp::connect::ConnectEnv;
@@ -61,6 +65,8 @@ pub struct ApiConfig {
     pub version: &'static str,
     /// How `POST /api/projects/{id}/connect` writes entries: this binary, the board's URL.
     pub connect_env: ConnectEnv,
+    /// Where `/api/system/claude-auth-*` looks for the `claude` binary.
+    pub claude: Lookup,
 }
 
 impl ApiConfig {
@@ -78,6 +84,7 @@ impl ApiConfig {
             default_project_id: DefaultProject::from_env().id,
             version: env!("CARGO_PKG_VERSION"),
             connect_env: ConnectEnv::from_process(),
+            claude: Lookup::from_process(),
         }
     }
 
@@ -97,6 +104,7 @@ impl ApiConfig {
                 board_url: "http://board.test".into(),
                 home: None,
             },
+            claude: Lookup::default(),
         }
     }
 }
@@ -123,6 +131,8 @@ pub struct AppState {
     pub autopilot: Option<Arc<Runner>>,
     /// The review queue; `None` when it was not started.
     pub review: Option<Arc<ReviewService>>,
+    /// How the system routes run `claude` and the native pickers.
+    pub cmd: Arc<dyn Cmd>,
 }
 
 impl AppState {
@@ -135,7 +145,13 @@ impl AppState {
             cfg: Arc::new(cfg),
             autopilot: None,
             review: None,
+            cmd: Arc::new(SystemCmd),
         }
+    }
+
+    pub fn with_cmd(mut self, cmd: Arc<dyn Cmd>) -> Self {
+        self.cmd = cmd;
+        self
     }
 
     pub fn with_review(mut self, review: Arc<ReviewService>) -> Self {
@@ -222,7 +238,9 @@ pub fn router(state: AppState) -> Router {
         .merge(autopilot::routes())
         .merge(connect::routes())
         .merge(review::routes())
-        .merge(stubs::routes())
+        .merge(sources::routes())
+        .merge(stats::routes())
+        .merge(system::routes())
         .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
         .route("/ws", get(ws_route))
@@ -256,6 +274,14 @@ mod tests_misc;
 mod tests_projects;
 #[cfg(test)]
 mod tests_review;
+#[cfg(test)]
+mod tests_sources;
+#[cfg(test)]
+mod tests_sources_plan;
+#[cfg(test)]
+mod tests_stats;
+#[cfg(test)]
+mod tests_system;
 #[cfg(test)]
 mod tests_task_extras;
 #[cfg(test)]
