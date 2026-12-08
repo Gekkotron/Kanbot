@@ -279,6 +279,8 @@ mod tests_sources;
 #[cfg(test)]
 mod tests_sources_plan;
 #[cfg(test)]
+mod tests_start;
+#[cfg(test)]
 mod tests_stats;
 #[cfg(test)]
 mod tests_system;

@@ -165,6 +165,12 @@ export function agentStale(a) {
   return !isNaN(ts) && Date.now() - ts > STALE_MS;
 }
 
+// "Start now" (POST /api/tasks/{id}/start) applies to an Approved card that is not
+// archived and has no running worker yet (`worker` is set only while one runs).
+export function canStartNow(t) {
+  return !!t && t.status === "approved" && !t.archived_at && !t.worker;
+}
+
 export function safeUrl(u) {
   return /^https?:\/\//i.test(u || "") ? u : "";
 }

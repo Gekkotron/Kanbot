@@ -10,6 +10,7 @@ pub mod cleanup_run;
 pub mod config;
 pub mod discover;
 pub mod dispatch;
+pub mod forced;
 pub mod launch;
 pub mod plan;
 pub mod pr;
@@ -87,6 +88,8 @@ pub struct Ctx {
     pub se_cache: Arc<SeCache>,
     /// Cards whose start failed recently.
     pub backoff: Arc<backoff::Backoff>,
+    /// Cards a person asked to start now, regardless of the caps.
+    pub forced: Arc<forced::Forced>,
 }
 
 impl Ctx {

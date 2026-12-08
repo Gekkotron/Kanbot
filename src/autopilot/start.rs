@@ -77,11 +77,18 @@ enum Claim {
     Refused(Refusal),
 }
 
+/// What a claim must respect: the caps and the high-priority projects the hold rule keeps
+/// slots for. A forced start has none.
+#[derive(Clone, Copy)]
+struct Gate<'a> {
+    caps: &'a Caps,
+    high: &'a [String],
+}
+
 /// The claim: the cap check and the insert of the `running` row in one transaction.
 fn claim_row(
     conn: &Connection,
-    caps: &Caps,
-    high: &[String],
+    gate: Option<Gate>,
     project: &ProjectInfo,
     card_id: &str,
 ) -> Result<Claim> {
@@ -89,6 +96,10 @@ fn claim_row(
     if running.iter().any(|w| w.task_id == card_id) {
         return Ok(Claim::AlreadyRunning);
     }
+    let Some(Gate { caps, high }) = gate else {
+        let row = NewWorker::claim(card_id, &project.id, &now_iso());
+        return Ok(Claim::Row(workers::insert(conn, &row)?));
+    };
     let mut by_project: HashMap<String, i64> = HashMap::new();
     for w in &running {
         *by_project.entry(w.project_id.clone()).or_default() += 1;
@@ -161,7 +172,7 @@ fn abandon(ctx: &Ctx, card_id: &str, row_id: i64, comment: Option<&str>) {
     }
 }
 
-/// Claim a card, brief a worker and start it.
+/// Claim a card if the caps and the hold rule allow, brief a worker and start it.
 pub fn start_card(
     ctx: &Ctx,
     caps: &Caps,
@@ -169,14 +180,21 @@ pub fn start_card(
     project: &ProjectInfo,
     cand: &Candidate,
 ) -> Start {
+    start(ctx, Some(Gate { caps, high }), project, cand)
+}
+
+/// A start a person asked for (`POST /api/tasks/{id}/start`): the same as [`start_card`]
+/// without the caps and the hold rule.
+pub fn start_forced(ctx: &Ctx, project: &ProjectInfo, cand: &Candidate) -> Start {
+    start(ctx, None, project, cand)
+}
+
+fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate) -> Start {
     let card_id = cand.card_id.as_str();
     if project.se_project.is_none() || project.se_workspace.is_none() {
         return Start::Skipped("no super.engineering project or workspace".into());
     }
-    let row_id = match ctx
-        .store
-        .write(|tx| claim_row(tx, caps, high, project, card_id))
-    {
+    let row_id = match ctx.store.write(|tx| claim_row(tx, gate, project, card_id)) {
         Ok(Claim::Row(id)) => id,
         Ok(Claim::AlreadyRunning) => return Start::Skipped("already has a worker".into()),
         Ok(Claim::Refused(r)) => return Start::Refused(r),

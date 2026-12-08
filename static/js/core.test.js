@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   escapeHTML, safeUrl, ageLabel, elapsedMin, elapsedLong, elapsedShort,
-  httpErrorMessage, localTime, agentStale, ownerLabel, on, emit,
+  httpErrorMessage, localTime, agentStale, ownerLabel, on, emit, canStartNow,
 } from "./core.js";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
@@ -84,4 +84,13 @@ test("the event bus calls every handler and collects promises", async () => {
   await emit("test:evt", 7);
   assert.deepEqual(seen, [["a", 7], ["b", 7]]);
   await emit("test:nobody");
+});
+
+test("canStartNow is for an Approved card without a running worker", () => {
+  assert.equal(canStartNow({ status: "approved" }), true);
+  assert.equal(canStartNow({ status: "approved", worker: null }), true);
+  assert.equal(canStartNow({ status: "approved", worker: { worktree: "wt" } }), false);
+  assert.equal(canStartNow({ status: "approved", archived_at: "2026-01-01T00:00:00+00:00" }), false);
+  assert.equal(canStartNow({ status: "backlog" }), false);
+  assert.equal(canStartNow(null), false);
 });

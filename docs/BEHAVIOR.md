@@ -22,6 +22,7 @@ Kanbot-specific behavior in one place:
 | Pause flag | `settings.automation_paused` (0/1), set by `POST /api/automation/pause` |
 | Autopilot pass | `POST /api/autopilot/run` runs one sync + dispatch pass |
 | Worker start | the dispatcher starts workers itself (A.1.8) |
+| Forced start | `POST /api/tasks/{id}/start` starts one Approved card next, regardless of the caps (A.1.8) |
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
 
@@ -277,7 +278,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
 2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
    as `cancelled`.
 3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
-   allow; otherwise skip the rest of that project, or stop at the total cap.
+   allow; otherwise skip the rest of that project, or stop at the total cap. Forced cards
+   (below) come first, in pick order, and their claim skips the caps, the hold rule and the
+   back-off window.
 4. **Start one card.**
    - Claim: insert a `workers` row in `running` (same transaction as the cap check), then
      `POST /api/tasks/{id}/move {"to_status":"analyst","comment":"autopilot: claimed, starting a worktree","expected_from":"approved"}`
@@ -338,6 +341,26 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      never started (no worktree after 15 min)`.
    - The run's result lists `resumed <cards> (worker gone)` and `blocked <cards> (worker
      gone)`.
+
+**Forced start** (`POST /api/tasks/{id}/start`, Kanbot only). A person asks for one Approved
+card to start now, even when the caps, the hold rule, the pick order or the back-off would
+make it wait.
+- The route checks at once, in this order, and answers `{"detail"}` errors: 503 `autopilot
+  runner not started`; 404 `task <id> not found`; 409 `only an Approved card can be started;
+  this one is in <status>` (`the archive` for an archived card); 409 `its project is excluded
+  from the autopilot`; 409 `its project cannot start workers: <problem>`; 409 `this card
+  already has a running worker`; 409 `the autopilot is off` or `automation is paused`.
+- Otherwise it records the request, comments `start requested: the autopilot starts this card
+  next, regardless of the worker caps` with the caller's actor, wakes the dispatcher and
+  answers 200 `{"result": "start queued"}`.
+- The next run starts the card first (step 3) and the request is used up, whatever the
+  outcome: failures are handled as for any card (step 4), including the 3-in-a-row block. If
+  `se` refuses, the request stays for the next run. A request whose card left Approved (or
+  was archived) is dropped; one whose project has a problem waits until it is fixed.
+- The forced worker counts toward the caps like any other, so the other cards wait for slots
+  as usual. Requests are kept in memory, like the back-off: a restart forgets them and the
+  card stays in the normal queue.
+- No MCP tool: the 16 tools are unchanged.
 
 Worker rules (stated in the brief): never merge, never force-push, never push to the target
 branch, never use docker or an emulator.
@@ -980,6 +1003,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
 | GET /api/autopilot/status | | `{enabled,paused,sync{...},dispatch{...}}` (A.1.2) | 503 `autopilot runner not started` |
 | POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
+| POST /api/tasks/{id}/start | | `{result:"start queued"}`; comment by the actor; wakes the dispatcher | 503; 404; 409 not Approved/archived, excluded project, project problem, running worker, off/paused (A.1.8, forced start) |
 | GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker` | 404 |
 | GET /api/tasks/{id}/history | q: limit=100 (1..1000), before_id | `{items,total,next_before_id}` where next_before_id=items[0].id iff len(items)==limit | 404 |
 | POST /api/tasks | `{title,description?,acceptance?,status?=backlog,priority?=normal,size?=M,assignee?,external_blocker?,links?:[{type,value}],project_id?=default}` | 201 Task | 400 bad status/priority/size/title/link/unknown project (`unknown project: x`); 403 human-only (via mcp-http); `_kick` |
@@ -1172,7 +1196,7 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; blockers display; worker panel; Approve button; Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; POST …/archive; POST …/move (approve); POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |

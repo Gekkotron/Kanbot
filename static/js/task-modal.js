@@ -1,7 +1,7 @@
 /* The card dialog: opening, live refresh, saving, links, comments, approve, archive. */
 
 import { catchUpBoard, loadBoard } from "./board.js";
-import { $, $$, STATUS_TITLE, state, api, toast } from "./core.js";
+import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage } from "./core.js";
 import { parseTaskRoute } from "./router.js";
 import { loadProjects } from "./sidebar.js";
 import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
@@ -147,6 +147,20 @@ export async function approveTask() {
   await loadProjects();
 }
 
+// Force the card past the worker limits: the autopilot starts it on its next run.
+export async function startNow() {
+  const t = state.modalTask;
+  if (!t) return;
+  $("#btn-start-now").disabled = true;
+  try {
+    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/start`);
+    toast(`${t.id} starts next`);
+  } catch (e) {
+    toast(`Cannot start ${t.id}: ${httpErrorMessage(e)}`, "err");
+  }
+  await reloadOpenTask(t.id);
+}
+
 export function closeModal() {
   const wasOpen = !$("#modal").hidden;
   $("#modal").hidden = true;
@@ -221,6 +235,7 @@ export function initTaskModal() {
   $("#btn-add-link").addEventListener("click", addLink);
   $("#btn-add-comment").addEventListener("click", addComment);
   $("#btn-approve").addEventListener("click", approveTask);
+  $("#btn-start-now").addEventListener("click", startNow);
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
   $("#m-priority").addEventListener("change", syncModalPriority);
