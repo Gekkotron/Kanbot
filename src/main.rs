@@ -32,6 +32,7 @@ fn run(cli: Cli) -> ExitCode {
                 cli::ReviewMode::Review => Mode::ReviewOnly,
                 cli::ReviewMode::Fix => Mode::Fix,
             };
+            kanbot::logging::init_review(&card);
             // The exit code is the contract with the queue: 75 is not counted as a run.
             let code = kanbot::review::cli::run(&card, mode);
             ExitCode::from(u8::try_from(code).unwrap_or(1))
@@ -91,6 +92,7 @@ fn with_db<T: Serialize, E: std::fmt::Display>(
 
 /// Start the board on a multi-threaded runtime.
 fn serve(host: Option<String>, port: Option<u16>) -> ExitCode {
+    kanbot::logging::init_service();
     let addr = match listen_addr(host.as_deref(), port, env_var) {
         Ok(a) => a,
         Err(e) => return fail(e),
@@ -165,8 +167,13 @@ fn service(action: ServiceAction) -> ExitCode {
     }
 }
 
+/// Report `e` on stderr: as a log line once `serve` or `review` installed the logger.
 fn fail(e: impl std::fmt::Display) -> ExitCode {
-    eprintln!("{e}");
+    if tracing::dispatcher::has_been_set() {
+        tracing::error!("{e}");
+    } else {
+        eprintln!("{e}");
+    }
     ExitCode::FAILURE
 }
 

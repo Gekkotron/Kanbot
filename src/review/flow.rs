@@ -152,9 +152,9 @@ impl<'a> Run<'a> {
 
     // --- small helpers ---------------------------------------------------
 
-    /// A line in `runner.log` of the run dir and on stderr.
+    /// A line in `runner.log` of the run dir, and in `review.log` with the time and card.
     pub(super) fn log(&self, msg: &str) {
-        eprintln!("{msg}");
+        tracing::info!("{msg}");
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -369,6 +369,7 @@ and resolve them."
 
     /// Run to the end and return the exit code. The checkout is always removed.
     pub fn run(&mut self) -> i32 {
+        tracing::info!("review: {} run started", self.mode.as_str());
         let end = self
             .needs_brief()
             .and_then(|()| self.start())
@@ -390,6 +391,7 @@ and resolve them."
         if let Some(wt) = self.wt.take() {
             self.t.git.remove(&self.repo_path, &wt);
         }
+        tracing::info!("review: run ended (exit {code})");
         code
     }
 }
