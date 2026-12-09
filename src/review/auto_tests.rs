@@ -232,7 +232,7 @@ fn the_sweep_reviews_the_cards_whose_pr_is_green_on_github() {
     assert!(
         fx.fake
             .calls()
-            .contains(&format!("gh pr checks {PR} --json name,state,bucket"))
+            .contains(&format!("gh pr checks {PR} --json name,state,bucket,link"))
     );
     // Nothing left to do.
     assert!(fx.svc.sweep_github_ci(None).is_empty());

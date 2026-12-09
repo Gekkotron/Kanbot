@@ -2,7 +2,7 @@
 //! world" behind a [`FakeCmd`]. Nothing here can start a real `gh`, `git` or `claude`.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -70,6 +70,8 @@ pub struct World {
     pub pr_view_fails: bool,
     /// What `git remote get-url origin` prints in the project repo ("" = unknown).
     pub origin: String,
+    /// `gh api repos/bot/r/actions/jobs/<id>` answers; an unknown id is a 404.
+    pub jobs: HashMap<i64, Value>,
 }
 
 impl World {
@@ -96,6 +98,7 @@ impl World {
             review_moves_head: None,
             pr_view_fails: false,
             origin: String::new(),
+            jobs: HashMap::new(),
         }
     }
 
@@ -257,6 +260,14 @@ impl Harness {
             CmdOutput::ok(w.pr_json())
         });
         self.on("gh pr checks", |w, _| CmdOutput::ok(next(&mut w.checks)));
+        self.on("gh api repos/bot/r/actions/jobs/", |w, spec| {
+            let line = spec.line();
+            let id = line.rsplit('/').next().and_then(|t| t.parse::<i64>().ok());
+            match id.and_then(|id| w.jobs.get(&id)) {
+                Some(job) => CmdOutput::ok(job.to_string()),
+                None => CmdOutput::fail(1, "HTTP 404"),
+            }
+        });
         self.on("gh api repos/", |w, _| CmdOutput::ok(w.methods.clone()));
         self.on("gh pr merge", |w, _| w.merge.clone());
         self.on("gh run list", |w, _| CmdOutput::ok(w.runs.clone()));
