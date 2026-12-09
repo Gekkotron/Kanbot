@@ -120,13 +120,20 @@ export function restoreColumnScroll(saved) {
     if (!s || s.scrollTop === 0) continue;
     const card = s.taskId
       && $$(".card:not(.is-hidden)", list).find(c => c.dataset.taskId === s.taskId);
-    if (card) {
-      list.scrollTop += card.getBoundingClientRect().top
-        - list.getBoundingClientRect().top - s.offset;
-    } else {
-      list.scrollTop = s.scrollTop;
-    }
+    const tops = card
+      ? { cardTop: card.getBoundingClientRect().top, listTop: list.getBoundingClientRect().top }
+      : null;
+    list.scrollTop = restoredScrollTop(s, list.scrollTop, tops);
   }
+}
+
+// The scrollTop restoreColumnScroll gives a column: `saved` as saveColumnScroll
+// noted it, `tops` the saved card's and the list's tops now (null: card gone).
+// null leaves the column alone.
+export function restoredScrollTop(saved, scrollTop, tops) {
+  if (!saved || saved.scrollTop === 0) return null;
+  if (tops) return scrollTop + tops.cardTop - tops.listTop - saved.offset;
+  return saved.scrollTop;
 }
 
 // One lap of the working-card light. Must match --trace-duration in styles.css.
@@ -143,19 +150,25 @@ export function prioChipHTML(priority) {
   return c ? `<span class="chip chip--prio chip--prio-${priority}" title="${c[1]}">${c[0]}</span>` : "";
 }
 
+// The classes a card gets besides "card", from its priority, archive and work state.
+export function cardClasses(t, work) {
+  const classes = [];
+  if (t.priority === "high" || t.priority === "critical") classes.push("is-prio-high");
+  if (t.priority === "critical") classes.push("is-prio-critical");
+  if (t.archived_at) classes.push("is-archived");
+  if (work === "working") classes.push("is-working");
+  else if (work === "stale") classes.push("is-work-stale");
+  return classes;
+}
+
 export function cardEl(t) {
   const div = document.createElement("article");
   div.className = "card";
-  if (t.priority === "high" || t.priority === "critical") div.classList.add("is-prio-high");
-  if (t.priority === "critical") div.classList.add("is-prio-critical");
-  if (t.archived_at) div.classList.add("is-archived");
   const work = cardWorkState(t);
+  div.classList.add(...cardClasses(t, work));
   if (work === "working") {
-    div.classList.add("is-working");
     // Shared clock: a re-rendered card picks the light up where it was.
     div.style.setProperty("--trace-delay", `-${Date.now() % TRACE_MS}ms`);
-  } else if (work === "stale") {
-    div.classList.add("is-work-stale");
   }
   div.dataset.taskId = t.id;
   const running = (t.running || []).length > 0;
@@ -205,33 +218,34 @@ export function cardEl(t) {
 // This auto-collapses empty columns but still respects an explicit user choice
 // (click on the header).
 
+// `collapsed` and `expanded` are one project's manual lists (may be undefined).
+export function columnCollapsed(colId, hasTasks, collapsed, expanded) {
+  if ((collapsed || []).includes(colId)) return true;
+  if ((expanded || []).includes(colId)) return false;
+  return !hasTasks;
+}
+
+// New lists after a header click: colId leaves both lists (for cleanliness)
+// and joins the one opposite to its current state. The inputs are not changed.
+export function toggledCollapse(colId, hasTasks, collapsed, expanded) {
+  const wasCollapsed = columnCollapsed(colId, hasTasks, collapsed, expanded);
+  const c = (collapsed || []).filter(id => id !== colId);
+  const e = (expanded || []).filter(id => id !== colId);
+  if (wasCollapsed) e.push(colId);
+  else              c.push(colId);
+  return { collapsed: c, expanded: e };
+}
+
 export function isColEffectivelyCollapsed(colId, hasTasks) {
   const proj = state.projectId;
-  const manualC = (state.collapsedCols[proj] || []).includes(colId);
-  if (manualC) return true;
-  const manualE = (state.expandedCols[proj] || []).includes(colId);
-  if (manualE) return false;
-  return !hasTasks;
+  return columnCollapsed(colId, hasTasks, state.collapsedCols[proj], state.expandedCols[proj]);
 }
 
 export function toggleColCollapse(colId, hasTasks) {
   const proj = state.projectId;
-  const collapsedList = state.collapsedCols[proj] || [];
-  const expandedList = state.expandedCols[proj] || [];
-  const wasCollapsed = isColEffectivelyCollapsed(colId, hasTasks);
-
-  // remove colId from both lists (for cleanliness)
-  const cIdx = collapsedList.indexOf(colId);
-  if (cIdx >= 0) collapsedList.splice(cIdx, 1);
-  const eIdx = expandedList.indexOf(colId);
-  if (eIdx >= 0) expandedList.splice(eIdx, 1);
-
-  // add to the opposite list
-  if (wasCollapsed) expandedList.push(colId);
-  else              collapsedList.push(colId);
-
-  state.collapsedCols[proj] = collapsedList;
-  state.expandedCols[proj]  = expandedList;
+  const next = toggledCollapse(colId, hasTasks, state.collapsedCols[proj], state.expandedCols[proj]);
+  state.collapsedCols[proj] = next.collapsed;
+  state.expandedCols[proj]  = next.expanded;
   saveCollapsed();
 
   const colEl = $(`.col[data-status="${colId}"]`);
@@ -239,6 +253,13 @@ export function toggleColCollapse(colId, hasTasks) {
 }
 
 // ----------------------------------------------------------- Quick-add
+
+// The POST /api/tasks body for a quick-added title, or null when it is blank.
+export function quickAddPayload(title, status, projectId) {
+  const t = title.trim();
+  if (!t) return null;
+  return { title: t, status, priority: "normal", size: "M", project_id: projectId };
+}
 
 export function openQuickAdd(status, colEl) {
   // If a quickadd-form already exists — focus it
@@ -253,16 +274,10 @@ export function openQuickAdd(status, colEl) {
   input.focus();
   input.addEventListener("keydown", async (e) => {
     if (e.key === "Enter") {
-      const title = input.value.trim();
-      if (!title) return;
+      const payload = quickAddPayload(input.value, status, state.projectId);
+      if (!payload) return;
       try {
-        await api("POST", "/api/tasks", {
-          title,
-          status,
-          priority: "normal",
-          size: "M",
-          project_id: state.projectId,
-        });
+        await api("POST", "/api/tasks", payload);
         toast("Created");
         form.remove();
         await loadBoard();
@@ -282,17 +297,21 @@ export function openQuickAdd(status, colEl) {
 
 // ----------------------------------------------------------- Drag-drop
 
+// The card and move body of a Sortable drop.
+export function dropMove(evt) {
+  return {
+    taskId: evt.item.dataset.taskId,
+    // newDraggableIndex is among non-hidden; we pass newIndex relative to all elements
+    body: { to_status: evt.to.dataset.status, column_order: evt.newDraggableIndex },
+  };
+}
+
 export async function handleDrop(evt) {
   setTimeout(() => { state.isDragging = false; catchUpBoard(); }, 80);
-  const taskId = evt.item.dataset.taskId;
-  const toStatus = evt.to.dataset.status;
-  // newDraggableIndex is among non-hidden; we pass newIndex relative to all elements
-  const newOrder = evt.newDraggableIndex;
+  const { taskId, body } = dropMove(evt);
+  const toStatus = body.to_status;
   try {
-    await api("POST", `/api/tasks/${taskId}/move`, {
-      to_status: toStatus,
-      column_order: newOrder,
-    });
+    await api("POST", `/api/tasks/${taskId}/move`, body);
     toast(`${taskId} → ${STATUS_TITLE[toStatus] || toStatus}`);
     await loadBoard();
     await loadProjects();
@@ -305,6 +324,11 @@ export async function handleDrop(evt) {
 // A board reload skipped because a modal was open or a drag was running is
 // remembered here and replayed by catchUpBoard() once the blocker is gone.
 let boardDirty = false;
+
+export function boardQuery(projectId, showArchived) {
+  return `project=${encodeURIComponent(projectId)}` + (showArchived ? "&include_archived=true" : "");
+}
+
 export function catchUpBoard() {
   if (boardDirty) emit("board:schedule");
 }
@@ -326,9 +350,7 @@ export async function loadBoard() {
   // for a project that is no longer selected is dropped, not drawn.
   const asked = state.projectId;
   try {
-    const qs = `project=${encodeURIComponent(asked)}` +
-      (state.showArchived ? "&include_archived=true" : "");
-    const board = await api("GET", `/api/board?${qs}`);
+    const board = await api("GET", `/api/board?${boardQuery(asked, state.showArchived)}`);
     if (asked !== state.projectId) return;
     render(board);
   } catch (e) {

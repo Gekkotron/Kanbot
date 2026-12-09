@@ -8,8 +8,12 @@ export const STATS_TZ = (() => {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
 })();
 export const STATS_PERIODS = ["today", "7d", "30d", "all"];
+// The saved period if it is still a known one, else the last 7 days.
+export function statsPeriodFrom(stored) {
+  return STATS_PERIODS.includes(stored) ? stored : "7d";
+}
 export const statsView = {
-  period: STATS_PERIODS.includes(lsGet(LS.STATS_PERIOD)) ? lsGet(LS.STATS_PERIOD) : "7d",
+  period: statsPeriodFrom(lsGet(LS.STATS_PERIOD)),
   metric: "cards_done",
   project: "",
   data: null,
@@ -81,19 +85,30 @@ export function statsChart(daily, metric) {
     <text class="stats__axis" x="${W}" y="${H - 4}" text-anchor="end">Today</text></svg>`;
 }
 
-export function statsTable(d) {
+export function statsTable(d, period = statsView.period) {
   if (!d.projects.length) return "";
-  const rows = d.projects.filter((p) => d.metrics.some((m) => p.totals[statsView.period][m.key].value));
+  const rows = d.projects.filter((p) => d.metrics.some((m) => p.totals[period][m.key].value));
   const quiet = d.projects.length - rows.length;
   const head = `<tr><th>Project</th>${d.metrics.map((m) => `<th>${escapeHTML(m.label)}</th>`).join("")}</tr>`;
   const body = rows.map((p) => `<tr class="is-link" tabindex="0" data-project="${escapeHTML(p.id)}" title="Show only ${escapeHTML(p.name)}">
     <td>${escapeHTML(p.name)}</td>${d.metrics.map((m) => {
-      const v = p.totals[statsView.period][m.key];
+      const v = p.totals[period][m.key];
       return `<td>${escapeHTML(fmtStat(v.value, m.unit))}${v.exact ? "" : `<span class="stats__est" title="${escapeHTML(v.note)}">~</span>`}</td>`;
     }).join("")}</tr>`).join("");
   return `<section class="stats__sec"><h3>Per project</h3>
     ${rows.length ? `<div class="stats__table-wrap"><table class="stats__table"><thead>${head}</thead><tbody>${body}</tbody></table></div>` : ""}
     ${quiet ? `<div class="agents__muted">${quiet} project${quiet > 1 ? "s" : ""} with no activity in this period</div>` : ""}</section>`;
+}
+
+// The project picker: every active project, plus the selected one if archived.
+export function statsProjectOptions(projects, selected) {
+  const shown = (projects || []).filter((p) => !p.archived || p.id === selected);
+  return `<option value="">All projects</option>`
+    + shown.map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join("");
+}
+
+export function statsMetric(d, key) {
+  return d.metrics.find((m) => m.key === key) || d.metrics[0];
 }
 
 export function renderStats() {
@@ -103,9 +118,7 @@ export function renderStats() {
     b.setAttribute("aria-selected", String(on));
   });
   const sel = $("#stats-project");
-  const projects = (state.projects || []).filter((p) => !p.archived || p.id === statsView.project);
-  const options = `<option value="">All projects</option>`
-    + projects.map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join("");
+  const options = statsProjectOptions(state.projects, statsView.project);
   if (statsView.options !== options) {
     statsView.options = options;
     sel.innerHTML = options;
@@ -119,7 +132,7 @@ export function renderStats() {
     return;
   }
   const totals = d.totals[statsView.period];
-  const metric = d.metrics.find((m) => m.key === statsView.metric) || d.metrics[0];
+  const metric = statsMetric(d, statsView.metric);
   const tiles = d.metrics.map((m) => {
     const v = totals[m.key];
     const on = m.key === metric.key;
