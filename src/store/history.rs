@@ -63,6 +63,13 @@ pub fn insert(
     Ok(())
 }
 
+/// One row by id, if there is one.
+pub fn get(conn: &Connection, id: i64) -> Result<Option<HistoryRow>> {
+    let mut st = conn.prepare(&format!("SELECT {COLUMNS} FROM task_history WHERE id=?1"))?;
+    let mut rows = st.query_map([id], from_row)?;
+    Ok(rows.next().transpose()?)
+}
+
 /// Number of history rows of a card.
 pub fn count(conn: &Connection, task_id: &str) -> Result<i64> {
     Ok(conn.query_row(

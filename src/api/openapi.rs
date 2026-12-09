@@ -31,6 +31,7 @@ use super::{
         review::review_task,
         review::recheck_blocked,
         tasks::add_comment,
+        tasks::edit_comment,
         task_extras::add_link,
         task_extras::set_blockers,
         task_extras::put_agent_status,

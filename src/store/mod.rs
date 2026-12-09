@@ -17,6 +17,7 @@ pub mod attachments;
 pub mod blockers;
 pub mod claim;
 pub mod command_ops;
+pub mod comment_edit;
 pub mod history;
 pub mod import;
 pub mod jobs;
@@ -60,6 +61,9 @@ pub enum StoreError {
     /// The caller sent a value the domain refuses (HTTP 400/422).
     #[error("{0}")]
     Invalid(String),
+    /// The caller may not change this (HTTP 403).
+    #[error("{0}")]
+    Forbidden(String),
     /// The card is not in the status the caller expected (HTTP 409).
     #[error("{0}")]
     Conflict(String),
