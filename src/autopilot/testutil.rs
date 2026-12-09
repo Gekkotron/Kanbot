@@ -52,10 +52,26 @@ impl Fixture {
         tweak(&mut cfg);
         let fake = Arc::new(FakeCmd::new());
         let hooks = Arc::new(RecordingHooks::default());
-        let ctx = Ctx {
+        let ctx = Self::ctx(store, &fake, &hooks, Arc::new(cfg), &dir);
+        Fixture {
+            dir,
+            ctx,
+            fake,
+            hooks,
+        }
+    }
+
+    fn ctx(
+        store: Store,
+        fake: &Arc<FakeCmd>,
+        hooks: &Arc<RecordingHooks>,
+        cfg: Arc<AutopilotConfig>,
+        dir: &TempDir,
+    ) -> Ctx {
+        Ctx {
             store,
             cmd: fake.clone(),
-            cfg: Arc::new(cfg),
+            cfg,
             hub: Hub::new(),
             hooks: hooks.clone(),
             att_dir: dir.path().join("attachments"),
@@ -64,13 +80,21 @@ impl Fixture {
             forced: Arc::default(),
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
-        };
-        Fixture {
-            dir,
-            ctx,
-            fake,
-            hooks,
         }
+    }
+
+    /// The server restarts: a new store and a new context on the same database file, with
+    /// nothing kept in memory (back-off, forced starts, super.engineering cache). The fake
+    /// and the hooks stay: they stand for the world outside the server.
+    pub fn restart(&mut self) {
+        let store = Store::open_with(
+            &self.dir.path().join("tasks.db"),
+            OpenMode::Existing,
+            &DefaultProject::default(),
+        )
+        .expect("reopen store");
+        let cfg = self.ctx.cfg.clone();
+        self.ctx = Self::ctx(store, &self.fake, &self.hooks, cfg, &self.dir);
     }
 
     /// A card in project `default`.

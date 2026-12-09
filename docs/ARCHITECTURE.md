@@ -386,6 +386,10 @@ Plain JavaScript, embedded in the binary, no build step.
   - dispatcher steps with a fake `Cmd`
   - review flow with fake `gh`/`git`/`claude` (each Block path, fix rounds, usage limit, head
     moved, auto-merge gate)
+  - one card through the whole autopilot loop (`src/autopilot/lifecycle/`): Approved, worker
+    start, question and answer across a restart, PR, re-open, green CI, review merge, Done and
+    worktree cleanup, with a fake se/gh/git/claude world; each step guards a past
+    worker-lifecycle fix
   - stats intervals and exactness
 - **Store tests** on a temp database, including the migration from a v13 fixture to v14 and
   the JSON worker import.
