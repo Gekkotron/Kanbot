@@ -50,7 +50,7 @@ export function updateNeedsMe() {
     .reduce((n, p) => n + (p.needs_me || 0), 0);
   const name = (cur && cur.name) || (state.project && state.project.name);
   if (name) {
-    document.title = `${total > 0 ? `(${total}) ` : ""}Kanban — ${name}`;
+    document.title = `${total > 0 ? `(${total}) ` : ""}Kanbot — ${name}`;
   }
 }
 

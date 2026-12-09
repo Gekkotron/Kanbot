@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Kanban</title>
+  <title>Kanbot</title>
+  <link rel="icon" type="image/svg+xml" href="/static/img/logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/img/favicon-32.png" />
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png" />
+  <meta name="theme-color" content="#0A1932" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&family=Cinzel:wght@500;600;700&family=Marcellus&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -47,8 +51,22 @@
     <!-- ========== Sidebar ========== -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar__head">
-        <span class="brand__mark"></span>
-        <span class="sidebar__brand">Kanban</span>
+        <svg class="brand__mark" viewBox="0 0 64 64" aria-hidden="true">
+          <rect class="brand__tile" width="64" height="64" rx="15" />
+          <path class="brand__antenna" d="M32 9.5V15" />
+          <circle class="brand__accent" cx="32" cy="8" r="4.2" />
+          <rect class="brand__ear" x="7" y="27" width="5" height="13" rx="2.5" />
+          <rect class="brand__ear" x="52" y="27" width="5" height="13" rx="2.5" />
+          <rect class="brand__head" x="11" y="15" width="42" height="38" rx="11" />
+          <rect class="brand__face" x="16" y="21" width="32" height="26" rx="6" />
+          <rect class="brand__todo" x="20" y="25" width="6.5" height="5" rx="1.6" />
+          <rect class="brand__todo brand__dim" x="20" y="32" width="6.5" height="5" rx="1.6" />
+          <rect class="brand__accent" x="28.75" y="25" width="6.5" height="9" rx="1.6" />
+          <rect class="brand__done" x="37.5" y="25" width="6.5" height="5" rx="1.6" />
+          <rect class="brand__done brand__dim" x="37.5" y="32" width="6.5" height="5" rx="1.6" />
+          <path class="brand__smile" d="M26 41.5q6 3.5 12 0" />
+        </svg>
+        <span class="sidebar__brand">Kanbot</span>
         <button class="btn btn--icon sidebar__toggle" id="btn-sidebar" title="Collapse (\\)" aria-label="Collapse">‹</button>
       </div>
       <nav class="proj-list" id="proj-list">

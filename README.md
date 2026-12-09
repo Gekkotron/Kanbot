@@ -1,3 +1,5 @@
+<p align="center"><img src="static/img/logo.svg" alt="Kanbot logo" width="112" height="112" /></p>
+
 # Kanbot
 
 > A local-first kanban board that AI coding agents drive. One binary, SQLite, no cloud.

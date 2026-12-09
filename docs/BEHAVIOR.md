@@ -1045,7 +1045,9 @@ kept as is) and returns the path.
   module entry under `/static/js/`; Sortable at `/static/vendor/Sortable.min.js`; Google Fonts
   load at runtime; an inline script before the body sets `data-theme`/`data-profile` from
   localStorage kb.theme/kb.profile or `?theme=`/`?profile=`). Modules are served as
-  `text/javascript`.
+  `text/javascript`. The Kanbot logo lives in `/static/img/` (`logo.svg` as the SVG tab icon,
+  `favicon-32.png`, `apple-touch-icon.png`, `favicon.ico`), linked from the `index.html` head.
+- `GET /favicon.ico` → the embedded `static/img/favicon.ico` (`image/x-icon`).
 
 ### B.2.3 Routes
 Body shapes: Task = the task JSON in B.1.6.

@@ -39,14 +39,23 @@
   flex-shrink: 0;
 }
 
+/* The Kanbot logo (static/img/logo.svg), inline so its accent follows the profile. */
 .brand__mark {
   display: inline-block;
-  width: 10px;
-  height: 10px;
-  background: var(--red);
-  border-radius: 2px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
 }
+.brand__tile   { fill: var(--brand-tile, #1B3A68); }
+.brand__antenna { stroke: #E6ECF5; stroke-width: 3; stroke-linecap: round; }
+.brand__ear    { fill: #D5DEEB; }
+.brand__head   { fill: #F4F7FB; }
+.brand__face   { fill: #0A1932; }
+.brand__todo   { fill: #94A3B8; }
+.brand__done   { fill: var(--green); }
+.brand__dim    { opacity: 0.55; }
+.brand__accent { fill: var(--red); }
+.brand__smile  { fill: none; stroke: #E6ECF5; stroke-width: 2.4; stroke-linecap: round; }
 
 .sidebar__brand {
   font-weight: 600;
