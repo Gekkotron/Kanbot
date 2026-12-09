@@ -18,6 +18,14 @@ Contract tests compare Kanbot with answers recorded from the Python board
 checks the memory targets (idle board under 20 MB, `kanbot mcp` under 8 MB); CI runs it
 on Linux and macOS, and `MEMCHECK_VERBOSE=1` prints where the memory goes (Linux).
 
+## Screenshots
+
+The images in `docs/img/` (used by the README and [docs/DATASHEET.md](docs/DATASHEET.md))
+come from `scripts/screenshots.sh`. It starts a demo board on a throwaway database and
+port, fills it with made-up cards and captures it with headless Chrome or Chromium (set
+`CHROME` if it is not found). Run it again after a visible UI change and commit the new
+images.
+
 ## Releasing
 
 Push a tag `vX.Y.Z` (a pre-release when it contains `-`, e.g. `v0.1.0-rc.1`): the release

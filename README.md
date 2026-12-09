@@ -1,8 +1,26 @@
 <p align="center"><img src="static/img/logo.svg" alt="Kanbot logo" width="112" height="112" /></p>
 
-# Kanbot
+<h1 align="center">Kanbot</h1>
 
-> A local-first kanban board that AI coding agents drive. One binary, SQLite, no cloud.
+<p align="center">
+  <b>A local-first kanban board that AI coding agents drive.</b><br />
+  One binary, one SQLite file, no cloud.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Gekkotron/Kanbot/actions/workflows/ci.yml"><img src="https://github.com/Gekkotron/Kanbot/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license" /></a>
+  <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Linux-lightgrey.svg" alt="macOS and Linux" />
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="docs/DATASHEET.md">Datasheet</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="docs/SWITCH.md">Coming from agent-kanban</a>
+</p>
+
+![The Kanbot board: cards move from Backlog to Done while agents work on them](docs/img/board-light.png)
 
 Kanbot is a self-hosted board built for agent workflows: you drag a card to
 **Approved**, Kanbot starts a coding agent on it in its own worktree, relays the
@@ -18,6 +36,53 @@ merge the PR once CI is green.
   limits, and cleans up their worktrees when cards are done.
 - **Review & merge**: a headless review of the PR, up to two fix rounds, and a merge
   that never rebases and never touches sensitive files on its own.
+
+The [datasheet](docs/DATASHEET.md) has the full specification on one page: interfaces,
+columns, limits, footprint and configuration.
+
+## How it works
+
+```text
+ Backlog ──▶ Approved ──▶ Analyst ──▶ In progress ──▶ Testing ──▶ UAT ──▶ Done
+ you write   you approve  agent plans agent builds    agent's PR  you try  you close
+                 │                                       │
+                 └─ autopilot starts a worker            └─ review & merge once CI is green
+                    in its own git worktree
+```
+
+1. **You write the card** on the board, through MCP or REST, or import it from a plan file.
+2. **You approve it.** The autopilot starts one worker per Approved card, within the
+   limits you set per project and in total.
+3. **The agent works through the board.** It posts its plan, moves the card, and asks its
+   questions on the card; the card shows **question** and the sidebar counts it under
+   *Needs me* until you answer.
+4. **The pull request is tracked.** The card shows the PR and its CI state; a green PR in
+   Testing can be reviewed, fixed and merged for you.
+5. **You close it.** Done stays a human decision; the worker's worktree is cleaned up.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/img/card-detail.png" alt="A card with its description, acceptance criteria, worker state, PR and activity" /></td>
+    <td width="50%"><img src="docs/img/board-dark.png" alt="The board in dark mode" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Card detail</b>: description, acceptance, worker, PR and CI, and the full history</td>
+    <td align="center"><b>Dark mode</b>: one key (<code>t</code>) toggles it</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/img/board-horizon.png" alt="The board with the Horizon style" /></td>
+    <td width="50%"><img src="docs/img/board-cyberpunk.png" alt="The board with the Cyberpunk style" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Horizon</b> style</td>
+    <td align="center"><b>Cyberpunk</b> style</td>
+  </tr>
+</table>
+
+The screenshots show made-up data. `scripts/screenshots.sh` rebuilds them from a demo board
+on a throwaway database (it needs Chrome or Chromium).
 
 ## Status
 
