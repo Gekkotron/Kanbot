@@ -2,6 +2,7 @@
 
 import { catchUpBoard, loadBoard } from "./board.js";
 import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage } from "./core.js";
+import { cancelDictation } from "./mic.js";
 import { parseTaskRoute } from "./router.js";
 import { loadProjects } from "./sidebar.js";
 import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
@@ -17,6 +18,7 @@ let taskShownSeq = 0;  // the fetch whose answer the dialog shows
 
 
 export async function openTaskModal(taskId) {
+  cancelDictation();
   const seq = ++taskFetchSeq;
   taskOpenSeq = seq;
   let t;
@@ -162,6 +164,7 @@ export async function startNow() {
 }
 
 export function closeModal() {
+  cancelDictation();
   const wasOpen = !$("#modal").hidden;
   $("#modal").hidden = true;
   delete $("#modal").dataset.taskId;
