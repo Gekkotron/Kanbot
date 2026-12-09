@@ -64,3 +64,22 @@ test("the index is clamped to the active list", () => {
     { id: "a", sort_order: 1 },
   ]);
 });
+
+import { readFileSync } from "node:fs";
+
+// The declarations of every rule whose selector list contains `selector`.
+function cssRulesFor(css, selector) {
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  return rules
+    .filter(([, sel]) => sel.split(",").map(s => s.trim()).includes(selector))
+    .map(([, , body]) => body);
+}
+
+test("hovering the active project keeps its active look", () => {
+  const css = readFileSync(new URL("../css/sidebar.css", import.meta.url), "utf8");
+  // `.proj:hover` outranks `.proj--active`: the active row needs its own hover rule.
+  const bodies = cssRulesFor(css, ".proj--active:hover").join(";");
+  assert.match(bodies, /background:\s*var\(--bg-panel-2\)/);
+  assert.match(bodies, /color:\s*var\(--fg-strong\)/);
+});
