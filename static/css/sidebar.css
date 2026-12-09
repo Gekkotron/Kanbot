@@ -240,7 +240,8 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .proj__running-dot { animation: none; }
-  .brand__mark * { animation: none; }
+  .brand__mark *,
+  .brand__mark.is-working .brand__doing { animation: none; }
 }
 /* Narrow sidebar: only the mark is left, so the count sits on its corner. */
 .sidebar.is-collapsed .proj__running {

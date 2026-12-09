@@ -7,6 +7,9 @@ import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const css = read("css/sidebar.css").replace(/\/\*[\s\S]*?\*\//g, "");
+// The reduced-motion block, and the stylesheet without it: the rules everyone else gets.
+const reduced = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?\})\s*\}/);
+const base = reduced ? css.replace(reduced[0], "") : css;
 const html = read("index.html");
 const svg = read("img/logo.svg");
 
@@ -51,7 +54,7 @@ test("the red card follows the profile accent", () => {
 
 test("the three cards assemble once on load", () => {
   for (const part of ["stem", "done", "doing"]) {
-    const a = decls(css, `.brand__${part}`).animation;
+    const a = decls(base, `.brand__${part}`).animation;
     assert.ok(a, `.brand__${part} has an animation`);
     assert.match(a, /\bboth\b/, `.brand__${part} holds its first frame until it starts`);
     assert.doesNotMatch(a, /infinite/, `.brand__${part} plays once`);
@@ -61,10 +64,10 @@ test("the three cards assemble once on load", () => {
 });
 
 test("the red card lifts in a loop only while agents work, after its entrance", () => {
-  const a = decls(css, ".brand__mark.is-working .brand__doing").animation;
+  const a = decls(base, ".brand__mark.is-working .brand__doing").animation;
   assert.ok(a, "a working rule exists");
   const [enter, work] = names(a);
-  assert.equal(enter, names(decls(css, ".brand__doing").animation)[0], "keeps the entrance");
+  assert.equal(enter, names(decls(base, ".brand__doing").animation)[0], "keeps the entrance");
   assert.ok(keyframes(work), `@keyframes ${work} exists`);
   assert.match(layers(a)[1], /infinite/);
 });
@@ -74,7 +77,12 @@ test("no hover effect on the logo", () => {
 });
 
 test("reduced motion turns every logo animation off", () => {
-  const block = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?\})\s*\}/);
+  const block = reduced;
   assert.ok(block, "sidebar.css has a reduced-motion block");
-  assert.match(block[1], /\.brand__mark \*[^{]*\{[^}]*animation:\s*none/);
+  assert.equal(decls(block[1], ".brand__mark *").animation, "none");
+  // A media query adds no specificity: the working rule (three classes) beats
+  // `.brand__mark *`, so the block has to name it, and come after it.
+  const working = ".brand__mark.is-working .brand__doing";
+  assert.equal(decls(block[1], working).animation, "none", "the working loop is off too");
+  assert.ok(css.indexOf(working) < block.index, "the override comes after the working rule");
 });
