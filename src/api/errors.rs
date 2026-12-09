@@ -53,6 +53,7 @@ impl From<StoreError> for ApiError {
         let code = match &e {
             StoreError::NotFound(_) => StatusCode::NOT_FOUND,
             StoreError::Invalid(_) => StatusCode::BAD_REQUEST,
+            StoreError::Forbidden(_) => StatusCode::FORBIDDEN,
             StoreError::Conflict(_) => StatusCode::CONFLICT,
             StoreError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             _ => {

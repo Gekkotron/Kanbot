@@ -94,6 +94,7 @@ src/
                           retry.rs (retry count and delays)
   store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
                           tasks.rs, projects.rs, history.rs, attachments.rs,
+                          comment_edit.rs (a comment's first minute),
                           blockers.rs, settings.rs, agent_status.rs, workers.rs, jobs.rs
   api/                    axum routers: board.rs, tasks.rs, projects.rs, sources.rs,
                           attachments.rs, settings.rs, autopilot.rs, review.rs,

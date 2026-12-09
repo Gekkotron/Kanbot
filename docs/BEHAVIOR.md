@@ -25,6 +25,7 @@ Kanbot-specific behavior in one place:
 | Forced start | `POST /api/tasks/{id}/start` starts one Approved card next, regardless of the caps (A.1.8) |
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
+| Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 
 ---
 
@@ -969,6 +970,19 @@ counter is global across projects.
   {name|—}`.
 - add_comment: empty/whitespace → "comment text must not be empty"; history action=comment,
   comment=text (not stripped).
+- edit_comment(id, history_id, text, actor) (Kanbot), in BEGIN IMMEDIATE: a person fixes their
+  comment before a worker gets it. Checks in order: empty/whitespace text → "comment text must
+  not be empty"; unknown card → not found; the row is not an `action=comment` row of that card →
+  not found `comment {hid} not found on task {id}`; actor (empty = `user`) is not the row's
+  actor → forbidden `only the comment's author can edit it`; posted more than 60 s ago (whole
+  seconds, `now - ts > 60`) → conflict `the comment can only be edited within 60 s of posting`;
+  already sent to a worker → conflict `the comment was already sent to the worker`. Sent means
+  its id is in the card's `worker_sync.relayed`, or a later comment row of the card (id greater)
+  by a machine actor reads exactly `↪ sent to the worker` or `↪ sent to the resumed worker (in
+  its resume prompt)` (the memo's `relayed` is reset when a new question starts, so the row
+  check covers a relay earlier in the minute). Then the row's comment is replaced; id, ts, actor
+  are kept and no history row is written. Limit: a sync pass that read the comment and is
+  sending it at that very moment delivers the text it read.
 - update_fields: only non-None fields; title stripped, "" → error; priority/size normalized;
   external_blocker stripped, "" → NULL; only changed columns written; one history row
   action=update, comment = "; ".join of `priority: old → new`, `size: old → new`, or bare field
@@ -1127,6 +1141,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/tasks/{id}/assign | `{assignee: str\|null}` | Task | 404 |
 | POST /api/tasks/{id}/archive | `{archived?=true,comment?}` | Task | 404 |
 | POST /api/tasks/{id}/comment | `{text}` (alias `comment` accepted) | 201 `{ok:true}` | 404; 400 empty |
+| PATCH /api/tasks/{id}/comment/{hid} | `{text}` (alias `comment` accepted) | 200 `{ok:true, comment:<history row>}`; live `{type:"task",id,project_id,action:"comment_edit"}` (Kanbot) | edit_comment (B.1.5): 400 empty; 404 card or comment; 403 not the author; 409 older than 60 s or sent to the worker |
 | POST /api/tasks/{id}/links | `{type,value}` | 201 `{ok:true,added:bool}` | 404; 400 invalid. If added: live `{type:"task",id,project_id,action:"link"}`; if type=pr and the card is in testing: `maybe_auto_review` else `check_github_soon` |
 | POST /api/tasks/{id}/blockers | `{blocker_ids:[..]}` | `{ok:true,blockers:[..]}` | 404; 400 unknown/self/cycle |
 | PUT /api/tasks/{id}/agent-status | `{state,detail?,worktree?,pr_url?,pr_number?,ci?="none"}` | the agent status object | 404; 400 bad state/ci/detail>2000. source = actor. Publishes `{type:"agent",id}`; runs `maybe_auto_review`. No history row |
@@ -1165,10 +1180,10 @@ Body shapes: Task = the task JSON in B.1.6.
 - On accept the server sends `{"type":"hello"}`. Per-client queue max 200, send timeout 2 s; a
   stalled client is dropped.
 - Messages carry no data; the page refetches by REST: `{type:"task",id,project_id,action}` (action
-  is a history action or "link"/"attach"/"detach"), `{type:"agent",id}`, `{type:"jobs",id}`
+  is a history action or "link"/"attach"/"detach"/"comment_edit"), `{type:"agent",id}`, `{type:"jobs",id}`
   (review jobs), `{type:"project",id}`, `{type:"autopilot"}`.
 - Sources: the history tail publishes one `task` message per distinct task per batch; the REST
-  handlers publish agent/project/link/attach/detach/autopilot; the review queue publishes jobs.
+  handlers publish agent/project/link/attach/detach/comment_edit/autopilot; the review queue publishes jobs.
 - Client behavior: reconnect backoff 1s·2^n capped 30 s; on hello refetch board/agents/open card;
   debounce 300 ms / max-wait 1000 ms; while disconnected poll board+projects+agents every 10 s;
   while connected a safety reload every 60 s, plus on visibilitychange/online.
@@ -1314,7 +1329,7 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |

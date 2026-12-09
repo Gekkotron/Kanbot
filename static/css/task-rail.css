@@ -76,6 +76,21 @@
   max-width: 72ch;
 }
 .tl--comment .tl__note { background: var(--card-bg); box-shadow: 0 1px 2px rgba(15, 31, 61, 0.05); }
+.tl__edit {
+  padding: 0 6px;
+  border: 1px solid var(--card-line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.tl__edit:hover { color: var(--text); background: var(--card-bg-2); }
+.tl__editor { margin-top: 6px; max-width: 72ch; }
+.tl__editor textarea { width: 100%; min-height: 64px; box-sizing: border-box; font: inherit; line-height: 1.55; }
+.tl__editor-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
+.tl__editor-actions .btn { height: 30px; }
 .tl--more, .tl--empty { color: var(--muted); font-style: italic; }
 .tl--more::before, .tl--empty::before { border-style: dashed; }
 

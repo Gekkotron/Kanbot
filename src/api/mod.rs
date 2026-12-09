@@ -267,6 +267,8 @@ mod tests_autopilot;
 #[cfg(test)]
 mod tests_board;
 #[cfg(test)]
+mod tests_comment_edit;
+#[cfg(test)]
 mod tests_connect;
 #[cfg(test)]
 mod tests_misc;

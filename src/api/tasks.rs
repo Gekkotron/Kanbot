@@ -1,9 +1,9 @@
-//! Card routes: read, history, create, patch, move, assign, archive, comment
+//! Card routes: read, history, create, patch, move, assign, archive, comment, comment edit
 //! (docs/BEHAVIOR.md, B.2.3).
 
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ use super::AppState;
 use super::actor::{guard_human_only, resolve_actor};
 use super::board::worker_public;
 use super::errors::{ApiError, ApiJson, ApiQuery, ApiResult, check_range};
+use crate::store::comment_edit;
 use crate::store::slots::running_slots;
 use crate::store::task_ops::{self, NewTask, TaskPatch};
 use crate::store::tasks::{self, Task};
@@ -26,6 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/tasks/{id}/assign", post(assign_task))
         .route("/api/tasks/{id}/archive", post(archive_task))
         .route("/api/tasks/{id}/comment", post(add_comment))
+        .route("/api/tasks/{id}/comment/{hid}", patch(edit_comment))
 }
 
 fn to_json(task: &Task) -> Value {
@@ -332,4 +334,32 @@ pub async fn add_comment(
         .await?;
     state.kick();
     Ok((StatusCode::CREATED, Json(json!({"ok": true}))))
+}
+
+/// Fix one's own comment within a minute of posting it, unless it already went to a worker
+/// (docs/BEHAVIOR.md, B.1.5 `edit_comment`). The text changes in place, so the history tail
+/// does not see it: the handler publishes the `task` message itself.
+#[utoipa::path(patch, path = "/api/tasks/{id}/comment/{hid}", responses((status = 200, description = "Comment edited")))]
+pub async fn edit_comment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    UrlPath((id, hid)): UrlPath<(String, i64)>,
+    ApiJson(req): ApiJson<CommentRequest>,
+) -> ApiResult<Json<Value>> {
+    let actor = resolve_actor(&headers, &state.cfg)?;
+    let (row, project_id) = state
+        .blocking(move |st| {
+            Ok(st.store.write(|tx| {
+                let now = chrono::Utc::now();
+                let row = comment_edit::edit_comment(tx, &id, hid, &req.text, &actor, now)?;
+                let project_id: String =
+                    tx.query_row("SELECT project_id FROM tasks WHERE id=?1", [&id], |r| {
+                        r.get(0)
+                    })?;
+                Ok((row, project_id))
+            })?)
+        })
+        .await?;
+    state.publish_task(&row.task_id, &project_id, "comment_edit");
+    Ok(Json(json!({"ok": true, "comment": row})))
 }
