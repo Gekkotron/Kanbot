@@ -654,7 +654,8 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}}`.
   There is no `main` field.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
-    state in {question, approval} and not stale. Workers sorted needs-me first, then `started`.
+    state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
+    error), and not stale. Workers sorted needs-me first, then `started`.
 - `task_agent_status` table: `task_id PK, state (working|question|approval|idle|gone|unknown),
   detail, worktree, pr_url, pr_number, ci (none|pending|success|failure), source, updated_at`.
   Written by `PUT /api/tasks/{id}/agent-status` (ephemeral: no history row, no event; then
@@ -894,8 +895,9 @@ counter is global across projects.
 - Project public JSON: id,name,color,icon,sort_order,archived(bool),created_at,path,task_counts{status:n}
   (non-archived tasks only),total_tasks,needs_me,auto_merge(bool),max_workers,priority,description,goal,
   and `problem` (the autopilot problem text, absent or null when there is none). `needs_me` =
-  count of non-archived tasks with agent state in (question, approval) and agent `updated_at >=
-  now-300s`. List order: `sort_order, name`; archived hidden unless include_archived.
+  count of non-archived tasks with agent state in (question, approval), or `idle` with a
+  non-empty `detail` while the card has a running worker (stopped on an error), and agent
+  `updated_at >= now-300s`. List order: `sort_order, name`; archived hidden unless include_archived.
 - Agent status JSON: task_id,state,detail,worktree,pr_url,pr_number,ci,source,updated_at.
 
 ### B.1.7 Archive semantics

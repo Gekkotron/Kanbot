@@ -78,7 +78,10 @@ pub fn list(conn: &Connection, include_archived: bool) -> Result<Vec<Project>> {
     let mut needs: BTreeMap<String, i64> = BTreeMap::new();
     let mut st = conn.prepare(
         "SELECT t.project_id, COUNT(*) FROM task_agent_status s JOIN tasks t ON t.id = s.task_id \
-         WHERE s.state IN ('question', 'approval') AND t.archived_at IS NULL \
+         WHERE (s.state IN ('question', 'approval') \
+         OR (s.state = 'idle' AND TRIM(COALESCE(s.detail, '')) != '' \
+         AND EXISTS (SELECT 1 FROM workers w WHERE w.task_id = t.id AND w.state = 'running'))) \
+         AND t.archived_at IS NULL \
          AND s.updated_at >= ?1 GROUP BY t.project_id",
     )?;
     for row in st.query_map([cutoff], |r| {

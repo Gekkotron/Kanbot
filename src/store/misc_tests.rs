@@ -331,3 +331,34 @@ fn snapshot_has_everything_and_saves_a_dated_file() {
             .contains("\n  \"projects\"")
     );
 }
+
+#[test]
+fn a_running_worker_stopped_on_an_error_counts_in_needs_me() {
+    let (_d, s) = temp_store();
+    add_task(&s, "T-001");
+    let stopped = NewAgentStatus {
+        state: "idle".into(),
+        ci: "none".into(),
+        detail: Some("API Error: Your computer went to sleep mid-response.".into()),
+        ..Default::default()
+    };
+    s.write(|tx| agent_status::set(tx, "T-001", &stopped, "agent:kanban-sync"))
+        .unwrap();
+    let needs = |s: &super::Store| s.read(|c| projects::list(c, false)).unwrap()[0].needs_me;
+    assert_eq!(needs(&s), 0, "no running worker: a leftover status");
+    let row = super::workers::NewWorker::claim("T-001", "default", "2026-12-09T00:00:00+00:00");
+    s.write(|tx| super::workers::insert(tx, &row)).unwrap();
+    assert_eq!(
+        needs(&s),
+        1,
+        "a running worker stopped on an error needs a person"
+    );
+    let plain = NewAgentStatus {
+        state: "idle".into(),
+        ci: "none".into(),
+        ..Default::default()
+    };
+    s.write(|tx| agent_status::set(tx, "T-001", &plain, "agent:kanban-sync"))
+        .unwrap();
+    assert_eq!(needs(&s), 0, "an idle worker without an error does not");
+}

@@ -1,6 +1,7 @@
 /* Search, filter chips, the task counter, keyboard shortcuts and middle-click pan. */
 
-import { $, $$, state, agentStale, emit } from "./core.js";
+import { $, $$, state, emit } from "./core.js";
+import { needsMe } from "./agent-status.js";
 
 export function renderTaskCount(visible, total) {
   const filterLabel = (state.search || state.filters.size > 0)
@@ -35,7 +36,7 @@ export function matchesFilters(t, search = state.search, filters = state.filters
     if (f === "prio:high" && t.priority !== "high") return false;
     if (f === "blocked" && !t.external_blocker) return false;
     if (f === "unassigned" && t.assignee) return false;
-    if (f === "needs-me" && !(t.agent && (t.agent.state === "question" || t.agent.state === "approval") && !agentStale(t.agent))) return false;
+    if (f === "needs-me" && !needsMe(t)) return false;
     if (f.startsWith("assignee:")) {
       const want = f.slice("assignee:".length);
       const have = t.assignee || "";
