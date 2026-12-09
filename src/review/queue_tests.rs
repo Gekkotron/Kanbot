@@ -185,6 +185,42 @@ fn a_card_blocks_instead_of_running_a_fourth_time() {
 }
 
 #[test]
+fn a_fresh_budget_starts_a_card_that_used_up_its_runs() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    fx.store
+        .write(|tx| command_ops::bump_runs(tx, REVIEW_KEY, "T-1", 3))
+        .unwrap();
+    let fresh = fx
+        .svc
+        .submit_with("T-1", "default", "a card", Mode::Button, true)
+        .unwrap();
+    assert_eq!(fresh, Submitted::Started);
+    assert_eq!(fx.runs("T-1"), 1);
+    assert_eq!(fx.spawned().len(), 1);
+    let task = fx
+        .store
+        .read(|c| tasks::get_required(c, &fx.svc.att_dir, "T-1", None))
+        .unwrap();
+    assert_ne!(task.status, "blocked");
+    assert!(task.history.iter().all(|h| h.actor != "automation"));
+}
+
+#[test]
+fn a_fresh_budget_leaves_a_running_job_alone() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    assert_eq!(fx.submit("T-1"), Submitted::Started);
+    let again = fx
+        .svc
+        .submit_with("T-1", "default", "a card", Mode::Button, true)
+        .unwrap();
+    assert_eq!(again, Submitted::AlreadyRunning);
+    assert_eq!(fx.runs("T-1"), 1);
+    assert_eq!(fx.spawned().len(), 1);
+}
+
+#[test]
 fn a_spawn_failure_finishes_the_job_without_counting() {
     let fx = Fx::new();
     fx.card("T-1");

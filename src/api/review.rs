@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::actor::resolve_actor;
 use super::errors::{ApiError, ApiResult};
+use crate::domain::actor::is_machine_actor;
 use crate::review::queue::{ReviewService, Submitted};
 use crate::review::{Mode, REVIEW_RULE};
 use crate::store::{jobs, tasks};
@@ -36,9 +37,11 @@ const ALREADY: &str = "a review is already queued or running for this card";
 pub async fn review_task(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Value>> {
     state
         .blocking(move |st| {
+            let by_hand = !is_machine_actor(Some(&resolve_actor(&headers, &st.cfg)?));
             let svc = review_service(st)?;
             let task = st
                 .store
@@ -46,7 +49,13 @@ pub async fn review_task(
             if let Some(reason) = st.store.read(|c| svc.refusal(c, &task))? {
                 return Err(ApiError::status(StatusCode::CONFLICT, reason));
             }
-            let submitted = svc.submit_review(&task, Mode::Button)?;
+            // A person's click is a "try again": it gets a fresh run budget. An agent
+            // calling the route stays capped by REVIEW_MAX_RUNS.
+            let submitted = if by_hand {
+                svc.submit_by_hand(&task)?
+            } else {
+                svc.submit_review(&task, Mode::Button)?
+            };
             let mut result = "Review started".to_string();
             let mut queued = Value::Null;
             match submitted {
