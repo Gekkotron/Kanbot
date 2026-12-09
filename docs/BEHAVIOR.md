@@ -306,7 +306,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
-     in a row: <error>` and releases the row `blocked`; nothing retries it.
+     in a row: <error>` and releases the row `blocked`; nothing retries it. A card in back-off
+     is simply skipped: no `se` call, no claim, no comment and no history row, however many
+     passes run in the window. A start that succeeds, or the block, clears its count. A
+     restart forgets the back-off.
    - On failure of step two (the worktree exists): the card moves to `blocked` with `autopilot:
      worktree <path> was created but the worker did not start: <error>`; the row keeps the
      worktree and is released `blocked`. It is never retried automatically.

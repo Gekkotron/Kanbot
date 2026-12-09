@@ -73,6 +73,46 @@ fn a_failing_se_costs_one_attempt_per_card_per_pass_and_wakes_nobody() {
     assert_eq!(*wakes.0.lock().unwrap(), 1);
 }
 
+fn history_rows(f: &Fixture, id: &str) -> i64 {
+    f.ctx
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM task_history WHERE task_id=?1",
+                [id],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn passes_inside_the_window_neither_retry_nor_comment() {
+    let (f, cards) = board(1);
+    f.fake.on(
+        "/fake/bin/se worktree create",
+        CmdOutput::fail(1, "no capacity"),
+    );
+    let id = &cards[0];
+    run_dispatch(&f.ctx);
+    let failures = |f: &Fixture| {
+        f.comments(id)
+            .iter()
+            .filter(|(_, c)| c.starts_with("autopilot: could not start a worker"))
+            .count()
+    };
+    assert_eq!(failures(&f), 1);
+    let rows = history_rows(&f, id);
+    // the sync runs the dispatcher at least every 60 s: ten passes stay inside the window
+    for _ in 0..10 {
+        run_dispatch(&f.ctx);
+    }
+    assert_eq!(creates(&f).len(), 1, "no retry before the window ends");
+    assert_eq!(failures(&f), 1, "no comment per pass");
+    assert_eq!(history_rows(&f, id), rows, "no history row at all");
+    assert_eq!(f.status(id), "approved");
+}
+
 #[test]
 fn the_third_failure_in_a_row_blocks_the_card() {
     let (mut f, cards) = board(1);
