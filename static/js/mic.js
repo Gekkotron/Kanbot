@@ -1,7 +1,8 @@
 /* Dictation buttons (docs/BEHAVIOR.md, B.5.1). A button `[data-mic-for=<field id>]` dictates
  * into that field at its caret; with `data-mic-mode="quick"` and `data-mic-rest=<field id>`
  * the first sentence goes to the field and the rest to the second one. Click to start, click
- * again to stop, Esc cancels. The browser recognises the speech; Kanbot never gets audio. */
+ * again to stop, Esc cancels; clicking another mic keeps the text and moves on. The browser
+ * recognises the speech; Kanbot never gets audio. */
 
 import { $, $$, LS, toast } from "./core.js";
 import {
@@ -37,7 +38,7 @@ export function initDictation() {
 function toggle(btn) {
   const s = session;
   if (s && s.btn === btn) return stop(s);
-  if (s) cancel(s);
+  if (s) commit(s);   // switching mics keeps what the first one wrote
   start(btn);
 }
 
@@ -59,13 +60,14 @@ function start(btn) {
     // A field keeps its selection after the click moves focus to the button. Dictation never
     // replaces a selection: it goes in after it.
     caret: field.selectionEnd ?? field.value.length,
-    finals: [], error: null, cancelled: false, done: false,
+    finals: [], shown: [], error: null, cancelled: false, switched: false, done: false,
   };
   session = s;
   rec.onresult = (e) => {
     const { finals, interim } = transcript(e.results);
     s.finals = finals;
-    render(s, interim ? [...finals, interim] : finals);
+    s.shown = interim ? [...finals, interim] : finals;
+    render(s, s.shown);
   };
   rec.onerror = (e) => { s.error = e.error; };
   rec.onend = () => finish(s);
@@ -106,7 +108,16 @@ function render(s, segments) {
 function stop(s) {
   s.btn.classList.add("mic--stopping");
   try { s.rec.stop(); } catch { /* already ended */ }
-  setTimeout(() => finish(s), 4000);   // in case the engine never sends `end`
+  s.timer = setTimeout(() => finish(s), 4000);   // in case the engine never sends `end`
+}
+
+// End the session now and keep the text on screen: another mic takes over. The engine is cut
+// off, so the interim text stays too, rather than vanish under the user's eyes.
+function commit(s) {
+  s.switched = true;
+  s.finals = s.shown;
+  try { s.rec.abort(); } catch { /* already ended */ }
+  finish(s);
 }
 
 function cancel(s) {
@@ -119,6 +130,7 @@ function finish(s) {
   if (s.done) return;
   s.done = true;
   if (session === s) session = null;
+  clearTimeout(s.timer);
   window.removeEventListener("keydown", s.onKey, true);
   s.rec.onresult = s.rec.onerror = s.rec.onend = null;
   if (s.cancelled) {
@@ -131,7 +143,8 @@ function finish(s) {
   s.btn.setAttribute("aria-pressed", "false");
   const msg = s.cancelled ? "" : dictationError(s.error);
   if (s.error && msg) toast(msg, "err");
-  if (!s.cancelled && s.field.offsetParent !== null) {
+  // The focus goes back to the field, unless another mic is taking over.
+  if (!s.cancelled && !s.switched && s.field.offsetParent !== null) {
     s.field.focus();
     const at = s.end ?? s.caret;
     s.field.setSelectionRange(at, at);
