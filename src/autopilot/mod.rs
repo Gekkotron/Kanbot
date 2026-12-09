@@ -2,6 +2,7 @@
 //! main agent (docs/ARCHITECTURE.md, "Dispatcher"; docs/BEHAVIOR.md, A.1). Everything that
 //! touches the outside goes through [`crate::ext::Cmd`], so tests use a fake.
 
+pub mod awake;
 pub mod backoff;
 pub mod brief;
 pub mod caps;
@@ -90,6 +91,8 @@ pub struct Ctx {
     pub backoff: Arc<backoff::Backoff>,
     /// Cards a person asked to start now, regardless of the caps.
     pub forced: Arc<forced::Forced>,
+    /// The sleep assertion held while workers run.
+    pub awake: Arc<awake::Awake>,
 }
 
 impl Ctx {

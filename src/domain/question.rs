@@ -10,6 +10,8 @@ use crate::store::history::HistoryRow;
 pub const MARKER: &str = "QUESTION FOR HUMAN:";
 /// Prefix of the text sent to the worker.
 pub const RELAY_PREFIX: &str = "Answer from the human (via the board) to your question: ";
+/// Prefix of the human's comments sent to an idle or stopped worker.
+pub const MESSAGE_PREFIX: &str = "Message from the human (via the board): ";
 
 /// The question in a worker's last message: scanning from the last line backwards, the
 /// first line that starts with [`MARKER`] (case-sensitive, at line start) with the marker

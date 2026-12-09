@@ -170,9 +170,11 @@ impl Runner {
 
     /// The real passes over `ctx`.
     pub fn standard(ctx: Ctx) -> Arc<Runner> {
-        let (sync_ctx, dispatch_ctx) = (ctx.clone(), ctx.clone());
-        let sync_pass: Pass = Arc::new(move || PassResult::classify(sync::run_sync(&sync_ctx)));
-        let dispatch_pass: Pass = Arc::new(move || dispatch::run_dispatch(&dispatch_ctx));
+        let (s, d) = (ctx.clone(), ctx.clone());
+        // Each pass ends by updating the sleep assertion from the running workers.
+        let sync_pass: Pass =
+            Arc::new(move || PassResult::classify(s.awake_after(sync::run_sync(&s))));
+        let dispatch_pass: Pass = Arc::new(move || d.awake_after(dispatch::run_dispatch(&d)));
         Self::build(
             ctx.store.clone(),
             ctx.hub.clone(),

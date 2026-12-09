@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS worker_sync (
     last_state  TEXT,
     pr_url      TEXT,
     pr_number   INTEGER,
-    ci          TEXT
+    ci          TEXT,
+    resumed     TEXT
 );
 INSERT OR IGNORE INTO settings(key, value) VALUES ('automation_paused', '0');
 ";
@@ -113,6 +114,8 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     v12(&tx)?;
     v13(&tx)?;
     tx.execute_batch(V14)?;
+    // Added to a v14 table after v14 shipped: a v14 file from an older kanbot gains it.
+    add_column(&tx, "worker_sync", "resumed", "TEXT")?;
     bump(&tx, 14)?;
     tx.commit()?;
     Ok(())

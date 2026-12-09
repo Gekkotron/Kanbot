@@ -85,6 +85,14 @@ Kanbot-specific behavior in one place:
   dispatch:{...same}}` (503 if the runner is missing).
 - `POST /api/autopilot/run` runs one sync + dispatch pass and returns `{"result": str}`; 409 when
   a pass is already running or the autopilot is off.
+- Sleep assertion: after every sync and dispatcher pass, while at least one `workers` row is
+  `running`, the board holds one assertion that keeps the machine from idle-sleeping, and ends
+  it (`kill -TERM <pid>`) once none runs; it is started again if it died. macOS: `caffeinate -i
+  -w <board pid>`; Linux: `systemd-inhibit --what=idle:sleep --who=kanbot --why="kanbot workers
+  running" --mode=block tail --pid=<board pid> -f /dev/null`; other systems: none. Started
+  detached (output in `<data dir>/logs/awake.log`); both wait on the board's pid, so they end
+  with it. A failed start is logged once and retried each pass. Closing a laptop's lid still
+  sleeps it: a worker mid-reply then stops on an API error (A.1.4).
 - The previous `POST /api/autopilot/tick` and the `main` and `tick` status fields are not
   served.
 
@@ -133,24 +141,27 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    check value = first non-empty of `conclusion`, `state`, `status`, uppercased; any in
    {FAILURE, ERROR, CANCELLED, TIMED_OUT} -> `failure`; all in {SUCCESS, SKIPPED, NEUTRAL} ->
    `success`; else `pending`.
-7. If state == question: load the card history (`limit=100`, `.items[]`).
+7. If state is question or idle: load the card history (`limit=100`, `.items[]`).
 8. Plan (pure `plan_card`), memo per card in `worker_sync` (see A.1.5).
    - Status payload `PUT /api/tasks/{id}/agent-status`: `{"state","detail","worktree","pr_url","pr_number","ci"}`;
      `detail` = question capped to 2000 chars (`text[:1999]+"…"`) only when state==question,
      else null; `worktree` = basename of path. Put only if sha1(json sorted keys of payload) !=
      memo.pushed OR no `pushed_at` OR age >= HEARTBEAT=120 s (the heartbeat keeps the board's
      NEEDS_ME staleness window of 300 s alive).
-   - Question relay (A.1.4).
+   - Question relay, comment relay and resume (A.1.4).
    - Local macOS notification (`osascript -e 'display notification "<msg>" with title "Kanban"'`)
      on state change into `question` ("<id>: worker asks a question") or `approval` ("<id>:
      worker needs approval"). Best effort.
 9. Execute in order, checkpointing the memo after irreversible steps: PUT status; for each
    comment `POST /api/tasks/{id}/comment {"text"}` then persist q_key,q_at,relayed=[],delivered=false;
-   if relay text: re-read the agent and last text, re-verify the state is still `question` with
-   the same extracted question, then `se agent send --worktree <wt> --to id:<tid> --prompt
-   <text> --output json` (not_found => false); success -> persist q_key,q_at,relayed,delivered
-   and comment `"↪ sent to the worker"`; else comment `"not delivered: the worker is no longer
-   waiting"`.
+   if a text to send: re-read the agent and last text, re-verify the state is still `question`
+   with the same extracted question (for an idle worker: still `idle` with the same last
+   message, i.e. sha1 == q_key), then `se agent send --worktree <wt> --to id:<tid> --prompt
+   <text> --output json` (not_found => false); success -> persist
+   q_key,q_at,relayed,delivered,resumed, comment `"↻ resumed after: <error line>"` if it was a
+   resume and `"↪ sent to the worker"` if it carried comments; else, if it carried comments,
+   comment `"not delivered: the worker is no longer waiting"` (a resume alone that is no longer
+   needed says nothing).
 
 ### A.1.4 Worker question relay
 - Marker: line starting with `QUESTION FOR HUMAN:` (case-sensitive, at line start).
@@ -165,10 +176,34 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (exact string; agent and automation comments never count), `id` not in memo.relayed, `ts >
   q_at`; sorted by (ts,id); texts joined with `"\n\n"`. Sent once per episode (`delivered`
   latch) as `"Answer from the human (via the board) to your question: " + text`.
-- Leaving question state resets q_key/q_at/delivered.
+- An idle worker (finished or stopped on an error) also waits: the same episode rule applies
+  with `q_key = sha1(last_text)` (sha1 of "" when empty) and no comment when it starts; q_at is
+  when the sync first saw that last message. Human comments after q_at (same `relay_text`
+  rule) are sent once per episode as `"Message from the human (via the board): " + text`.
+  Only to a worker whose `workers` row is `running` (a released worker's tab gets nothing; a
+  question is still relayed as above).
+- Leaving the question and idle states (working, approval, gone, unknown) resets
+  q_key/q_at/delivered.
 - States used by the board: working|question|approval|idle|gone|unknown. The sync sets
   `detail` for `question` (the question) and for `idle` when the worker's last message starts
   with `API Error` (that line): the worker stopped on an error instead of finishing.
+- Resume after a transient error (only a `running` worker, idle, whose last message's first
+  non-empty line starts with `API Error`): the error is transient when (case-insensitive) it
+  contains `went to sleep` (kind `sleep`), `overloaded` or `API Error: 529` (`overloaded`),
+  `timed out` or `timeout` (`timeout`), `connection error|connection reset|connection
+  refused|econnreset|socket hang up|fetch failed|network error` (`connection`), or a 5xx status
+  right after the prefix (`API Error: 5xx`, `API Error (5xx`) or `internal server error|bad
+  gateway|service unavailable|gateway timeout` (`server`). If memo.`resumed` != that kind: send
+  `"Your last turn ended on a transient API error. Continue from where you stopped: check git
+  status first, then carry on with the task."`, set `resumed=<kind>`, and comment `"↻ resumed
+  after: <error line>"` once sent. The same kind again in a row is not resent: the card shows
+  the worker stopped. The kind, not the whole line, keys it, because a request id in the
+  message would make every error look new. Another kind is resumed once more. A turn that ends
+  normally (idle without an error, or a question) clears `resumed`; working, approval, gone,
+  unknown and a non-transient error keep it. Other errors (content filter, bad request, usage
+  limit...) are never resent: the worker shows stopped until a person acts.
+- When a resume and comments are due in the same pass, one text goes: the resume text, a blank
+  line, then the message text.
 - Nothing but the card's owner answers a question; there is no automatic answering.
 
 ### A.1.5 State
@@ -179,7 +214,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   row; its current worker is its newest row.
 - `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
-  `pr_number`, `ci`.
+  `pr_number`, `ci`, `resumed` (kind of the transient error last resumed after; added to the v14
+  table later, idempotently and without a version bump, so a v14 file from an older kanbot
+  gains it on open).
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
@@ -736,6 +773,9 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   --abbrev-ref HEAD`, `log --first-parent --format=%s A..HEAD`, `push origin HEAD:H`, `checkout
   --detach origin/H`, `worktree remove --force`, `worktree prune`.
 - osascript notifications (best effort, macOS).
+- Sleep assertion (A.1.2): `caffeinate -i -w <pid>` (macOS), `systemd-inhibit
+  --what=idle:sleep --who=kanbot --why=kanbot workers running --mode=block tail --pid=<pid> -f
+  /dev/null` (Linux), ended with `kill -TERM <pid>`.
 - Board REST used by the autopilot and review: the project list, settings, the board, `GET
   /api/tasks/{id}?history_limit=0`, `GET /api/tasks/{id}/history?limit=100`; `PUT|DELETE
   /api/tasks/{id}/agent-status`; `POST /api/tasks/{id}/comment|move|links`. Move body
@@ -809,7 +849,8 @@ source, updated_at). Ephemeral worker status; never written to history.
   12): add projects.priority, `UPDATE projects SET priority='high' WHERE high_priority != 0` if the
   old column exists, bump. v13 (BEGIN IMMEDIATE): drop projects.high_priority if present (ignore
   OperationalError), bump to 13.
-- v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`.
+- v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`; later
+  `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14).
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
   v14 adds tables only, so an older server can still be started on the same file as a rollback.
 

@@ -12,6 +12,7 @@ use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::ci::ci_state;
 use crate::domain::question::extract_question;
 use crate::domain::time::now_iso;
+use crate::domain::worker::WorkerState;
 use crate::ext::gh::Gh;
 use crate::ext::se::Se;
 use crate::store::agent_status::{self, NewAgentStatus};
@@ -19,7 +20,7 @@ use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
 use crate::store::{StoreError, history, projects, task_ops, tasks, worker_ops};
 
-/// Rows of history read when a worker asks a question.
+/// Rows of history read when a worker waits (asks a question or is idle).
 const HISTORY_ROWS: usize = 100;
 
 /// Post a comment as the sync.
@@ -133,6 +134,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
         ci: "none".into(),
         history: Vec::new(),
         last_text: None,
+        running: w.state == WorkerState::Running,
     };
     if closed {
         let acts = plan_card(&snap, &memo, now);
@@ -193,7 +195,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
     snap.pr_number = pr_number;
     snap.ci = ci.clone();
     snap.last_text = text;
-    if state == "question" {
+    if matches!(state, "question" | "idle") {
         snap.history = ctx
             .store
             .read(|c| history::for_task(c, &w.task_id, Some(HISTORY_ROWS)))
@@ -263,7 +265,7 @@ fn execute(
         })
         .map_err(es)?;
     }
-    if let (Some(text), Some(question)) = (&acts.send, question) {
+    if let Some(send) = &acts.send {
         let tid = target_id.ok_or("no agent id to send to")?;
         relay::deliver(
             ctx,
@@ -275,7 +277,7 @@ fn execute(
                 label: Some(w.label.as_str()).filter(|l| !l.is_empty()),
                 target_id: tid,
                 question,
-                text,
+                send,
                 memo: &acts.memo,
             },
         )?;
