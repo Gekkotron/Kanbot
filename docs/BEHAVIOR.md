@@ -491,7 +491,9 @@ parts come from variables, not constants:
 
 ### A.2.1 Entry points and triggers
 - Manual: `POST /api/tasks/{id}/review` -> 404 if no card; 409 + reason if `review_refusal`; else
-  `submit_review(mode="button")`. Kanbot: when the actor (`resolve_actor`) is not a machine actor,
+  `submit_review(mode="button")`. Kanbot: the route takes an optional JSON body for Review only,
+  Fix now and Force (A.2.10); no body, an empty body, `{}` or `{"mode":"merge"}` without force
+  is this request, unchanged. Kanbot: when the actor (`resolve_actor`) is not a machine actor,
   the click is a person's "try again" and gets a fresh run budget (A.2.2), so it starts or queues
   a review and never moves the card to Blocked; an agent calling the route stays capped
   (agent-kanban counted every click). Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
@@ -559,7 +561,10 @@ parts come from variables, not constants:
 - `GET /api/agents` includes `commands.running/queued`: `{running:[{rule,task_id,pid,started_at}],
   queued:[{rule,task_id,queued_at}],orphaned,finished}`.
 
-### A.2.3 Runner steps (`kanbot review <task_id> <button|auto>`)
+### A.2.3 Runner steps (`kanbot review <task_id> <button|auto|review|fix>`)
+The `review` and `fix` modes (Kanbot) take the same `start()` with the differences listed in
+A.2.10, then stop after one step.
+
 Constants: `POLL_SEC=30`, `CI_DEADLINE_SEC=1800`, `RERUN_GRACE_SEC=120`, `RUN_DEADLINE_SEC=7200`,
 `MAX_FIX_ROUNDS=2`, `STALE_POLLS=6`, `PUSH_OUTPUT_CHARS=1500`, `CLAUDE_TIMEOUT_SEC=1800`,
 `DEPS_TIMEOUT_SEC=900`. Exit codes: 0 normal/handled, 75 retry-later (not counted as a run), 1
@@ -717,6 +722,7 @@ if no checks ever seen).
   blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
   plus the `automation` actor move to blocked on max_runs.
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
+  Modes `review` and `fix` never move the card (A.2.10).
 
 ### A.2.8 Retry after a transient failure (every 60 s, with the GitHub CI sweep)
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
@@ -755,6 +761,54 @@ needed. For each card of the project in `blocked`, not archived:
 - Response `{checked: n, items: [{id, title, action: done|retried|left, reason, note}]}`.
 - The board (B.2.3) gives each card in `blocked` a `blocked_reason`: `{comment, actor, ts}` of
   that latest move into `blocked`, or null; the UI shows its first line under the card title.
+
+### A.2.10 Review only, Fix now and Force (Kanbot; on request)
+The card dialog's split button "Review & merge ▾" offers Review & merge, **Review only**,
+**Fix now…** and a **Force** checkbox. They all use `POST /api/tasks/{id}/review`, the job queue
+(one job per card, `max_reviewers`) and the run budget of A.2.2.
+- Body (optional, JSON): `{"mode": "merge"|"review"|"fix", "force": bool, "brief": str}`, every
+  field optional (`mode` defaults to `merge`, `force` to false, unknown fields ignored). No body,
+  an empty body, `{}`, or mode `merge` without force: A.2.1 exactly. A body that does not parse
+  -> 422 (it never falls back to a merge). Unknown mode -> 400 `mode must be merge, review or
+  fix`. Mode `fix`: `brief` trimmed; empty -> 400 `a fix needs a brief`; over 20000 characters ->
+  400 `the brief is longer than 20000 characters`. The brief is ignored in other modes.
+- People only: `force: true` or mode `fix` from a machine actor (`is_machine_actor`) -> 403
+  `only a person can force a review or run a fix`. An agent may ask for mode `review` (capped by
+  `max_runs`, as its Review & merge is).
+- Refusals (409, in this order): archived -> `card is archived`; status != testing without force
+  -> `card must be in testing (is X)`; with force and mode `merge` -> `merging needs the card in
+  testing (is X); use Review only or Fix now`; no PR -> `card has no PR (agent status or pr
+  link)`; a job queued or running for the card, without force -> `a review is already queued or
+  running for this card`; no `KANBAN_GH_USER` -> its message; mode `fix` while the card's worker
+  is alive (its newest `workers` row is `running` and has no `gone_since`) -> `the worker is
+  still running on this branch; comment on the card instead`. Two writers never push to one
+  branch: the queue holds one job per card, and a fix waits for the worker to end.
+- Force replaces the card's job before submitting: a queued row is deleted; a running one gets
+  `kill -TERM -- -<pid>` (its process group; a job re-attached after a restart is signalled only
+  when its pid and `ps -o lstart=` still match), finishes with no exit code and is not counted
+  (`runs - 1`). The card gets the comment `review: stopped the running review to start over` or
+  `review: dropped the queued review to start over`, actor = the request's actor. The stopped
+  run's checkout stays in its run dir, and a claude call it started (own session) may finish on
+  its own; it cannot push.
+- Mode `fix` writes the brief to `<runs dir>/<task_id>/fix-brief.md` before submitting; the
+  runner moves it into its run dir as `fix-brief.md`, so it is never in argv of `kanbot review`
+  and a later run never reuses it. A person's request gets a fresh run budget (A.2.2).
+- Response: as A.2.1, with result `Review only started` / `Fix round started` (`Review
+  started` for a forced merge), plus ` (replaced the running review)` or ` (replaced the queued
+  review)` after a replacement; queued: the A.2.1 queue text.
+- Job: `kanbot review <task_id> review|fix`; ctx `mode` `review`|`fix`. A `fix` job lost at a
+  restart is dropped, not queued again (its brief was taken; it may have pushed).
+- Runner, both modes: no Testing check at start or before a push (the route decided), only
+  archived: at start `review: card is archived, nothing to do`, before a push `review: card was
+  archived, stopping`; no merge method is read; nothing waits for CI; the card is never moved:
+  every reason A.2.3 would Block on is posted as a plain comment instead. A merged PR still
+  moves a Testing card to Done (A.2.3 step 5).
+- Mode `review`: one review (A.2.4) on the PR head, then the comment `🔍 review round 1: clean`
+  or `🔍 review round 1:` + finding lines; exit 0. No fix round, no merge.
+- Mode `fix`: no brief file (or a blank one) -> comment `review: no fix brief, nothing to do`,
+  exit 0, before any checkout. Else one `_fix_round(brief)` (A.2.3: deps install, claude fix with
+  the brief as its findings text, push, `🔧 fix round 1:` + commit subjects; the sensitive-file
+  gate does not apply, nothing is rebased), exit 0. No review, no merge.
 
 ## A.3 Agents, live updates and stats
 
@@ -841,6 +895,7 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - Sleep assertion (A.1.2): `caffeinate -i -w <pid>` (macOS), `systemd-inhibit
   --what=idle:sleep --who=kanbot --why=kanbot workers running --mode=block tail --pid=<pid> -f
   /dev/null` (Linux), ended with `kill -TERM <pid>`.
+- Forced review replacement (A.2.10): `kill -TERM -- -<pid>` (the job's process group).
 - Board REST used by the autopilot and review: the project list, settings, the board, `GET
   /api/tasks/{id}?history_limit=0`, `GET /api/tasks/{id}/history?limit=100`; `PUT|DELETE
   /api/tasks/{id}/agent-status`; `POST /api/tasks/{id}/comment|move|links`. Move body
@@ -1361,7 +1416,7 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |
@@ -1396,7 +1451,9 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    middle-click pan.
 6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
    comment, history render, archive, approve, copy link, worker panel, field fit.
-7. `review.js`: review button, auto-merge toggle, queued chips, `refreshOpenReview`.
+7. `review.js`: review split button, auto-merge toggle, queued chips, `refreshOpenReview`;
+   `review-menu.js`: its pure helpers (which actions are enabled, the request body, the fix
+   brief pre-fill).
    `blocked.js`: the blocked reason line of a card and the Blocked column's Recheck button.
 8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
 9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).

@@ -165,6 +165,8 @@ export function closeModal() {
   const wasOpen = !$("#modal").hidden;
   $("#modal").hidden = true;
   delete $("#modal").dataset.taskId;
+  // The Review menu, Force and the fix box start closed when a card opens again.
+  delete $("#m-review-field").dataset.task;
   state.modalTask = null;
   catchUpBoard();
   if (wasOpen && state.projectId && parseTaskRoute()) {

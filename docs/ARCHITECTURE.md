@@ -116,7 +116,8 @@ src/
                           cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
                           fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs,
                           retry.rs (transient blocks retried), recheck.rs (Recheck
-                          button: blocked cards with a merged PR to Done, retries now)
+                          button: blocked cards with a merged PR to Done, retries now),
+                          manual.rs + ondemand.rs (Review only, Fix now, Force)
   plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
@@ -313,10 +314,12 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
     `gh pr list --head <branch>`.
   - `ci_state` stays two functions over two inputs (`statusCheckRollup` and `gh pr checks`
     buckets) in one module, with tests for both.
-- **The review job** is `kanbot review <card> <button|auto>`, started by the server in its own
-  session, with these queue semantics: one per card, FIFO, cap `max_reviewers`, `max_runs=3`,
-  exit 75 not counted, re-attach by pid and start time after a restart. A job whose process
-  died while the server was down is queued again once.
+- **The review job** is `kanbot review <card> <button|auto|review|fix>`, started by the server
+  in its own session, with these queue semantics: one per card, FIFO, cap `max_reviewers`,
+  `max_runs=3`, exit 75 not counted, re-attach by pid and start time after a restart. A job
+  whose process died while the server was down is queued again once (a `fix` job is dropped).
+  `review` and `fix` are on-demand runs a person asks for (BEHAVIOR.md, A.2.10): one review or
+  one fix round, never a merge or a card move; Force replaces the card's job.
 - **Transient review blocks** (`claude timed out`, a failed checkout) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued

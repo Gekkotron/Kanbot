@@ -145,3 +145,16 @@ fn a_live_process_is_still_reattached() {
     assert!(comments(&fx, &id).is_empty());
     assert!(fake.calls().iter().all(|c| !c.starts_with("/opt/kanbot")));
 }
+
+#[test]
+fn a_lost_fix_is_dropped_not_queued_again() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    fx.svc
+        .submit(&id, "default", "a card", crate::review::Mode::Fix)
+        .unwrap();
+    let (_fake, svc) = restarted(&fx);
+    svc.restore();
+    assert!(fx.jobs().is_empty());
+    assert!(comments(&fx, &id).is_empty());
+}

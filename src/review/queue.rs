@@ -58,13 +58,13 @@ pub struct ReviewService {
     pub cfg: ReviewConfig,
     pub(super) att_dir: PathBuf,
     /// Serialises the decisions of one process: submit, start, finish, drain.
-    gate: Mutex<()>,
+    pub(super) gate: Mutex<()>,
     /// The children this process started, by card.
-    live: Mutex<HashMap<String, Arc<Detached>>>,
+    pub(super) live: Mutex<HashMap<String, Arc<Detached>>>,
     finished: Mutex<VecDeque<Finished>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -88,7 +88,7 @@ impl ReviewService {
         })
     }
 
-    fn publish_jobs(&self, task_id: &str) {
+    pub(super) fn publish_jobs(&self, task_id: &str) {
         self.hub.publish(json!({"type": "jobs", "id": task_id}));
     }
 
@@ -207,7 +207,7 @@ impl ReviewService {
     }
 
     /// The process `pid` started at `proc_start` is still there.
-    fn same_process(&self, pid: Option<i64>, proc_start: Option<&str>) -> bool {
+    pub(super) fn same_process(&self, pid: Option<i64>, proc_start: Option<&str>) -> bool {
         let (Some(pid), Some(want)) = (pid.and_then(|p| u32::try_from(p).ok()), proc_start) else {
             return false;
         };
@@ -216,7 +216,7 @@ impl ReviewService {
 
     /// A job ended. An exit code of 75 (try again later) or a failed spawn does not count
     /// as a run. The code is kept; the row goes away.
-    fn finish(&self, task_id: &str, rc: Option<i32>, spawn_failed: bool) {
+    pub(super) fn finish(&self, task_id: &str, rc: Option<i32>, spawn_failed: bool) {
         let pid = self
             .store
             .write(|tx| {

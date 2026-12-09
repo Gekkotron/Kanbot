@@ -43,7 +43,8 @@ fn try_requeue(store: &Store, att_dir: &Path, row: &JobRow) -> Result<bool> {
         let Ok(Value::Object(mut ctx)) = serde_json::from_str::<Value>(&row.ctx) else {
             return Ok(false);
         };
-        if ctx.get("requeued") == Some(&json!(true)) {
+        // A fix's brief was taken by the lost run, which may have pushed already.
+        if ctx.get("requeued") == Some(&json!(true)) || ctx.get("mode") == Some(&json!("fix")) {
             return Ok(false);
         }
         ctx.insert("requeued".into(), json!(true));
