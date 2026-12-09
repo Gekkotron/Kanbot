@@ -34,6 +34,8 @@ jobs:
       # the failure, the job stays green.
       - run: scripts/memcheck.sh
         continue-on-error: true
+        env:
+          MEMCHECK_VERBOSE: "1"
 
   browser:
     runs-on: ubuntu-latest
