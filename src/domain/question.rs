@@ -3,6 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
+use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::time::parse_iso;
 use crate::store::history::HistoryRow;
 
@@ -10,6 +11,59 @@ use crate::store::history::HistoryRow;
 pub const MARKER: &str = "QUESTION FOR HUMAN:";
 /// Prefix of the text sent to the worker.
 pub const RELAY_PREFIX: &str = "Answer from the human (via the board) to your question: ";
+/// The sync's comment once the answer reached the worker.
+pub const SENT: &str = "↪ sent to the worker";
+/// The sync's comment when the worker had moved on before the answer could be sent.
+pub const NOT_DELIVERED: &str = "not delivered: the worker is no longer waiting";
+/// The autopilot's comment once the answer went in a resumed worker's prompt.
+pub const SENT_ON_RESUME: &str = "↪ sent to the resumed worker (in its resume prompt)";
+
+const ASKED_PREFIX: &str = "❓ Worker asks: ";
+const ASKED_SUFFIX: &str = "\n\nReply in a comment to answer.";
+
+/// The sync's comment that puts a worker's question on the card.
+pub fn asked_comment(question: &str) -> String {
+    format!("{ASKED_PREFIX}{question}{ASKED_SUFFIX}")
+}
+
+/// A question the worker asked on the card that never reached it, and the answer if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub question: String,
+    pub answer: Option<String>,
+}
+
+/// The card's last question since `since` (the worker row's start) that was neither handed
+/// to the worker ([`SENT`]) nor dropped because it moved on ([`NOT_DELIVERED`]), with the
+/// human's answer as [`relay_text`] finds it. `None` when there is no such question.
+pub fn pending_question(history: &[HistoryRow], since: &str) -> Option<Pending> {
+    let since = parse_iso(since)?;
+    let mut rows: Vec<_> = history
+        .iter()
+        .filter(|r| r.action == "comment" && r.actor == SYNC_ACTOR)
+        .filter_map(|r| Some((parse_iso(&r.ts)?, r)))
+        .filter(|(ts, _)| *ts >= since)
+        .collect();
+    rows.sort_by_key(|(ts, r)| (*ts, r.id));
+    let text = |r: &HistoryRow| r.comment.clone().unwrap_or_default();
+    let at = rows
+        .iter()
+        .rposition(|(_, r)| text(r).starts_with(ASKED_PREFIX))?;
+    if rows[at + 1..]
+        .iter()
+        .any(|(_, r)| matches!(text(r).as_str(), SENT | NOT_DELIVERED))
+    {
+        return None;
+    }
+    let asked = rows[at].1;
+    let body = text(asked);
+    let question = body[ASKED_PREFIX.len()..]
+        .strip_suffix(ASKED_SUFFIX)
+        .unwrap_or(&body[ASKED_PREFIX.len()..])
+        .to_string();
+    let answer = relay_text(history, Some(&asked.ts), &[]).map(|(t, _)| t);
+    Some(Pending { question, answer })
+}
 /// Prefix of the human's comments sent to an idle or stopped worker.
 pub const MESSAGE_PREFIX: &str = "Message from the human (via the board): ";
 
@@ -145,5 +199,72 @@ mod tests {
             relay_text(&[], Some("2026-12-08T10:00:00+00:00"), &[]),
             None
         );
+    }
+
+    fn ask(id: i64, ts: &str, question: &str) -> HistoryRow {
+        comment(id, ts, SYNC_ACTOR, &asked_comment(question))
+    }
+
+    const START: &str = "2026-12-08T09:00:00+00:00";
+
+    #[test]
+    fn the_ask_comment_round_trips() {
+        assert_eq!(
+            asked_comment("which db?"),
+            "❓ Worker asks: which db?\n\nReply in a comment to answer."
+        );
+    }
+
+    #[test]
+    fn a_question_never_handed_over_is_pending_with_its_answer() {
+        let history = [
+            ask(1, "2026-12-08T10:00:00+00:00", "old one"),
+            ask(2, "2026-12-08T10:10:00+00:00", "which db?\n- a\n- b"),
+            comment(3, "2026-12-08T10:20:00+00:00", "user", "a"),
+            comment(4, "2026-12-08T10:21:00+00:00", "user", "with wal"),
+        ];
+        let p = pending_question(&history, START).unwrap();
+        assert_eq!(p.question, "which db?\n- a\n- b");
+        assert_eq!(p.answer.as_deref(), Some("a\n\nwith wal"));
+    }
+
+    #[test]
+    fn an_unanswered_question_is_pending_without_an_answer() {
+        let history = [ask(1, "2026-12-08T10:00:00+00:00", "q")];
+        let p = pending_question(&history, START).unwrap();
+        assert_eq!((p.question.as_str(), p.answer), ("q", None));
+    }
+
+    #[test]
+    fn a_question_handed_to_the_worker_or_dropped_is_not_pending() {
+        for closing in [SENT, NOT_DELIVERED] {
+            let history = [
+                ask(1, "2026-12-08T10:00:00+00:00", "q"),
+                comment(2, "2026-12-08T10:01:00+00:00", "user", "yes"),
+                comment(3, "2026-12-08T10:02:00+00:00", SYNC_ACTOR, closing),
+            ];
+            assert_eq!(pending_question(&history, START), None, "{closing}");
+        }
+        // a resumed worker got it in its prompt: the next resumed one needs it too
+        let history = [
+            ask(1, "2026-12-08T10:00:00+00:00", "q"),
+            comment(2, "2026-12-08T10:01:00+00:00", "user", "yes"),
+            comment(3, "2026-12-08T10:02:00+00:00", "autopilot", SENT_ON_RESUME),
+        ];
+        assert!(pending_question(&history, START).is_some());
+    }
+
+    #[test]
+    fn only_questions_of_this_start_count() {
+        let history = [ask(1, "2026-12-08T08:00:00+00:00", "q")];
+        assert_eq!(pending_question(&history, START), None);
+        let not_sync = [comment(
+            1,
+            "2026-12-08T10:00:00+00:00",
+            "user",
+            &asked_comment("q"),
+        )];
+        assert_eq!(pending_question(&not_sync, START), None);
+        assert_eq!(pending_question(&[], START), None);
     }
 }

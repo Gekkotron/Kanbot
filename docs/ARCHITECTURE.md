@@ -279,12 +279,18 @@ one is active, it runs once more after it.
    - **Resume.** If its worktree is still on disk, a new agent is launched in it (`se layout
      run tabs`, with a resume prompt and the original brief), up to **5 times** per start,
      with growing waits so that a failing card does not flood the board: gone for 15, 15, 20,
-     40, then 60 minutes. The schedule lives in `domain/retry.rs`.
+     40, then 60 minutes. The schedule lives in `domain/retry.rs`. A question the lost
+     agent asked and that never reached it goes in the resume prompt, with the human's
+     answer when there is one (`domain/question.rs`, `pending_question`).
    - **Block.** After that, or without a worktree on disk, a worker gone for **15 minutes**
      blocks its card (`autopilot: the worker is gone (no agent in <worktree> for 15 min)`) and
      its row is released `blocked`.
 
    15 minutes covers a super.engineering restart, after which the sync re-finds workers.
+   A gone worker keeps its question episode in the sync memo, so a conversation that comes
+   back still asking gets the answer given meanwhile. A sleeping terminal conversation cannot
+   be sent to from the CLI, so the resume is how the answer reaches a worker se never
+   restored.
 
 Worker questions go to the card (relay in BEHAVIOR.md, A.1.4). Nothing answers them except
 the person who owns the board.

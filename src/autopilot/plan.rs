@@ -6,7 +6,8 @@ use serde_json::json;
 use super::config::HEARTBEAT_SECS;
 use crate::domain::agent::AGENT_DETAIL_MAX;
 use crate::domain::question::{
-    MESSAGE_PREFIX, RELAY_PREFIX, extract_question, question_key, relay_text, sha1_hex,
+    MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, extract_question, question_key, relay_text,
+    sha1_hex,
 };
 use crate::domain::stopped::transient_kind;
 pub use crate::domain::stopped::{RESUME_PROMPT, api_error};
@@ -178,7 +179,9 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         .filter(|q| snap.state == "question" && !q.is_empty());
     if question.is_some() || snap.state == "idle" {
         acts.send = plan_waiting(snap, question, &mut m, &mut acts.comments, now);
-    } else {
+    } else if snap.state != "gone" {
+        // A gone worker keeps its episode: super.engineering may bring the same
+        // conversation back (once its tab is opened), still waiting for the answer.
         m.q_key = None;
         m.q_at = None;
         m.delivered = false;
@@ -209,9 +212,7 @@ fn plan_waiting(
     let key = question_key(snap.last_text.as_deref(), question.unwrap_or(""));
     if m.q_key.as_deref() != Some(&key) {
         if let Some(q) = question {
-            comments.push(format!(
-                "❓ Worker asks: {q}\n\nReply in a comment to answer."
-            ));
+            comments.push(asked_comment(q));
         }
         m.q_key = Some(key);
         m.q_at = Some(now.to_string());
