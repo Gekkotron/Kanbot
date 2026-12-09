@@ -22,6 +22,9 @@ pub struct SyncMemo {
     pub pr_url: Option<String>,
     pub pr_number: Option<i64>,
     pub ci: Option<String>,
+    /// Kind of the transient API error the worker was last resumed after (`sleep`,
+    /// `overloaded`...); cleared once it finishes a turn normally.
+    pub resumed: Option<String>,
 }
 
 /// A card's memo, if it has one.
@@ -29,7 +32,7 @@ pub fn get(conn: &Connection, task_id: &str) -> Result<Option<SyncMemo>> {
     let row = conn
         .query_row(
             "SELECT task_id, pushed, pushed_at, q_key, q_at, relayed, delivered, last_state, \
-             pr_url, pr_number, ci FROM worker_sync WHERE task_id=?1",
+             pr_url, pr_number, ci, resumed FROM worker_sync WHERE task_id=?1",
             [task_id],
             |r| {
                 Ok((
@@ -45,6 +48,7 @@ pub fn get(conn: &Connection, task_id: &str) -> Result<Option<SyncMemo>> {
                         pr_url: r.get(8)?,
                         pr_number: r.get(9)?,
                         ci: r.get(10)?,
+                        resumed: r.get(11)?,
                     },
                     r.get::<_, String>(5)?,
                 ))
@@ -85,8 +89,8 @@ fn upsert(conn: &Connection, m: &SyncMemo, replace: bool) -> Result<()> {
     conn.execute(
         &format!(
             "{verb} INTO worker_sync (task_id, pushed, pushed_at, q_key, q_at, relayed, \
-             delivered, last_state, pr_url, pr_number, ci) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+             delivered, last_state, pr_url, pr_number, ci, resumed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
         ),
         params![
             m.task_id,
@@ -100,6 +104,7 @@ fn upsert(conn: &Connection, m: &SyncMemo, replace: bool) -> Result<()> {
             m.pr_url,
             m.pr_number,
             m.ci,
+            m.resumed,
         ],
     )?;
     Ok(())
@@ -117,6 +122,7 @@ mod tests {
             relayed: vec![3, 9],
             delivered: true,
             pr_number: Some(12),
+            resumed: Some("sleep".into()),
             ..Default::default()
         }
     }

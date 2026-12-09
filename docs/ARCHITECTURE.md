@@ -90,6 +90,7 @@ src/
   domain/                 pure, no I/O: status.rs (normalize, aliases), priority.rs,
                           ids.rs, actor.rs, links.rs, ci.rs (ci_state, both inputs),
                           glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN),
+                          stopped.rs (API error stops, transient kinds),
                           retry.rs (retry count and delays)
   store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
                           tasks.rs, projects.rs, history.rs, attachments.rs,
@@ -106,7 +107,8 @@ src/
                           workers get a new agent), start.rs (claim,
                           brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
                           caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks),
-                          backoff.rs, forced.rs (forced start requests)
+                          backoff.rs, forced.rs (forced start requests), awake.rs (sleep
+                          assertion while workers run)
   review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
                           start.rs (detached spawn), serve.rs (queue loop, CI sweep),
                           hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
@@ -116,6 +118,7 @@ src/
   plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
+                          awake.rs (caffeinate, systemd-inhibit),
                           claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
   service.rs              launchd plist / systemd unit
@@ -187,8 +190,8 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`. This is the per-card sync
-  memo.
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`. This is the
+  per-card sync memo.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
   `<data dir>/*-main-agent-state.json` files exist (the JSON worker files of an existing

@@ -62,6 +62,8 @@ impl Fixture {
             se_cache: Arc::new(SeCache::default()),
             backoff: Arc::default(),
             forced: Arc::default(),
+            // Never a real assertion: the cmd is a fake, and the os is pinned.
+            awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
         };
         Fixture {
             dir,

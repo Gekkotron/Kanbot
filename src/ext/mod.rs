@@ -2,6 +2,7 @@
 //! "Conventions"); typed wrappers for `se`, `gh` and `git` sit on top of [`cmd::Cmd`], and
 //! the review phase adds `claude`, the PR calls of `gh` and the PR checkout.
 
+pub mod awake;
 pub mod checkout;
 pub mod claude;
 pub mod claude_auth;

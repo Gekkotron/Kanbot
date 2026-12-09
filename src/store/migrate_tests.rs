@@ -366,3 +366,38 @@ fn deleting_a_card_cascades_to_its_worker_rows() {
         .unwrap();
     assert_eq!(n, 0);
 }
+
+#[test]
+fn a_v14_database_from_an_older_kanbot_gains_worker_sync_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    {
+        let store = Store::open_with(&path, OpenMode::Create, &DefaultProject::default()).unwrap();
+        assert!(cols(&store, "worker_sync").contains("resumed"));
+    }
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE worker_sync DROP COLUMN resumed;
+             INSERT INTO tasks (id, title, created_at, moved_at)
+               VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+             INSERT INTO worker_sync (task_id, q_key) VALUES ('T-001', 'k');",
+        )
+        .unwrap();
+    }
+    let store = open(&path);
+    assert!(cols(&store, "worker_sync").contains("resumed"));
+    let (q_key, version): (String, i64) = store
+        .read(|c| {
+            Ok((
+                c.query_row("SELECT q_key FROM worker_sync", [], |r| r.get(0))?,
+                schema_version(c)?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(
+        (q_key.as_str(), version),
+        ("k", 14),
+        "rows kept, version unchanged"
+    );
+}

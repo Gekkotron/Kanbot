@@ -24,6 +24,7 @@ fn snap(state: &'static str) -> Snapshot {
         ci: "none".into(),
         history: Vec::new(),
         last_text: None,
+        running: true,
     }
 }
 
@@ -154,10 +155,12 @@ fn an_answer_is_relayed_once_per_episode() {
         user_comment(3, "2026-12-08T10:00:40+00:00", "and wal"),
     ];
     let a = plan_card(&s, &asked, "2026-12-08T10:01:00+00:00");
+    let send = a.send.unwrap();
     assert_eq!(
-        a.send.as_deref(),
-        Some("Answer from the human (via the board) to your question: sqlite\n\nand wal")
+        send.text,
+        "Answer from the human (via the board) to your question: sqlite\n\nand wal"
     );
+    assert!(send.message && send.resumed.is_none());
     assert!(a.memo.delivered);
     assert_eq!(a.memo.relayed, [2, 3]);
     let after = plan_card(&s, &a.memo, "2026-12-08T10:02:00+00:00");
@@ -217,4 +220,124 @@ fn an_idle_worker_stopped_on_an_api_error_says_so_in_the_detail() {
         None,
         "only a leading error line"
     );
+}
+
+const SLEEP: &str = "API Error: Your computer went to sleep mid-response";
+
+fn stopped(text: &str) -> Snapshot {
+    let mut s = snap("idle");
+    s.last_text = Some(text.into());
+    s
+}
+
+#[test]
+fn a_worker_stopped_by_a_transient_error_is_resumed_once() {
+    let a = plan_card(&stopped(SLEEP), &memo(), NOW);
+    let send = a.send.clone().unwrap();
+    assert_eq!(send.text, RESUME_PROMPT);
+    assert_eq!(send.resumed.as_deref(), Some(SLEEP));
+    assert!(!send.message);
+    assert_eq!(a.memo.resumed.as_deref(), Some("sleep"));
+    assert_eq!(
+        a.put.unwrap().detail.as_deref(),
+        Some(SLEEP),
+        "shown stopped"
+    );
+    let again = plan_card(&stopped(SLEEP), &a.memo, "2026-12-08T10:01:00+00:00");
+    assert!(again.send.is_none(), "once per episode");
+}
+
+#[test]
+fn the_same_error_again_in_a_row_is_not_resent() {
+    let first = plan_card(&stopped(SLEEP), &memo(), NOW).memo;
+    let working = plan_card(&snap("working"), &first, "2026-12-08T10:01:00+00:00").memo;
+    assert_eq!(
+        working.resumed.as_deref(),
+        Some("sleep"),
+        "kept while it works"
+    );
+    let again = plan_card(&stopped(SLEEP), &working, "2026-12-08T10:02:00+00:00");
+    assert!(again.send.is_none(), "no resend loop");
+    assert_eq!(again.put.unwrap().detail.as_deref(), Some(SLEEP));
+    // another kind of transient error is a new episode
+    let other = "API Error: Connection error.";
+    let next = plan_card(&stopped(other), &again.memo, "2026-12-08T10:03:00+00:00");
+    assert_eq!(next.send.unwrap().resumed.as_deref(), Some(other));
+    assert_eq!(next.memo.resumed.as_deref(), Some("connection"));
+}
+
+#[test]
+fn a_normal_finish_ends_the_resume_episode() {
+    let first = plan_card(&stopped(SLEEP), &memo(), NOW).memo;
+    let done = plan_card(
+        &stopped("Done: PR opened."),
+        &first,
+        "2026-12-08T10:10:00+00:00",
+    )
+    .memo;
+    assert_eq!(done.resumed, None);
+    let later = plan_card(&stopped(SLEEP), &done, "2026-12-08T11:00:00+00:00");
+    assert!(later.send.is_some(), "a later sleep is resumed again");
+}
+
+#[test]
+fn a_non_transient_error_is_not_resent() {
+    let filtered = "API Error: Output blocked by content filtering policy";
+    let a = plan_card(&stopped(filtered), &memo(), NOW);
+    assert!(a.send.is_none());
+    assert_eq!(a.memo.resumed, None);
+    assert_eq!(a.put.unwrap().detail.as_deref(), Some(filtered));
+}
+
+#[test]
+fn a_released_worker_is_neither_resumed_nor_sent_comments() {
+    let mut s = stopped(SLEEP);
+    s.running = false;
+    let first = plan_card(&s, &memo(), NOW);
+    assert!(first.send.is_none());
+    s.history = vec![user_comment(1, "2026-12-08T10:00:30+00:00", "hello")];
+    assert!(
+        plan_card(&s, &first.memo, "2026-12-08T10:01:00+00:00")
+            .send
+            .is_none()
+    );
+}
+
+#[test]
+fn a_comment_reaches_an_idle_worker_once() {
+    let mut s = stopped("All done, waiting for review.");
+    let first = plan_card(&s, &memo(), NOW);
+    assert!(first.comments.is_empty() && first.send.is_none());
+    assert_eq!(
+        first.memo.q_at.as_deref(),
+        Some(NOW),
+        "the waiting episode starts"
+    );
+    s.history = vec![
+        user_comment(1, "2026-12-08T09:59:00+00:00", "before it stopped"),
+        user_comment(2, "2026-12-08T10:00:30+00:00", "B"),
+    ];
+    let a = plan_card(&s, &first.memo, "2026-12-08T10:01:00+00:00");
+    let send = a.send.unwrap();
+    assert_eq!(send.text, "Message from the human (via the board): B");
+    assert!(send.message && send.resumed.is_none());
+    assert_eq!(a.memo.relayed, [2]);
+    let after = plan_card(&s, &a.memo, "2026-12-08T10:02:00+00:00");
+    assert!(after.send.is_none(), "the delivered latch holds");
+}
+
+#[test]
+fn a_comment_and_a_resume_go_out_together() {
+    let mut s = stopped(SLEEP);
+    let mut m = memo();
+    m.q_key = Some(crate::domain::question::sha1_hex(SLEEP));
+    m.q_at = Some("2026-12-08T09:00:00+00:00".into());
+    s.history = vec![user_comment(4, "2026-12-08T09:30:00+00:00", "B")];
+    let send = plan_card(&s, &m, NOW).send.unwrap();
+    assert_eq!(
+        send.text,
+        format!("{RESUME_PROMPT}\n\nMessage from the human (via the board): B")
+    );
+    assert!(send.message);
+    assert_eq!(send.resumed.as_deref(), Some(SLEEP));
 }

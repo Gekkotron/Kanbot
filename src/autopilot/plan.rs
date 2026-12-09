@@ -5,7 +5,11 @@ use serde_json::json;
 
 use super::config::HEARTBEAT_SECS;
 use crate::domain::agent::AGENT_DETAIL_MAX;
-use crate::domain::question::{RELAY_PREFIX, extract_question, question_key, relay_text, sha1_hex};
+use crate::domain::question::{
+    MESSAGE_PREFIX, RELAY_PREFIX, extract_question, question_key, relay_text, sha1_hex,
+};
+use crate::domain::stopped::transient_kind;
+pub use crate::domain::stopped::{RESUME_PROMPT, api_error};
 use crate::domain::time::parse_iso;
 use crate::ext::se::SeAgent;
 use crate::store::history::HistoryRow;
@@ -47,10 +51,13 @@ pub struct Snapshot {
     pub pr_url: Option<String>,
     pub pr_number: Option<i64>,
     pub ci: String,
-    /// The card's newest history rows (read only for a question).
+    /// The card's newest history rows (read only while the worker waits).
     pub history: Vec<HistoryRow>,
-    /// The worker's whole last message: it keys the question episode.
+    /// The worker's whole last message: it keys the waiting episode.
     pub last_text: Option<String>,
+    /// The worker row is still `running` (not released): only then is it resumed or sent
+    /// comments while idle.
+    pub running: bool,
 }
 
 /// The agent status to push to the board.
@@ -72,17 +79,21 @@ pub struct Actions {
     /// Delete the card's agent status (the card is closed).
     pub delete: bool,
     pub comments: Vec<String>,
-    /// Text to send to the worker (the human's answer).
-    pub send: Option<String>,
+    /// Text to send to the worker: the human's answer or comments, or a resume.
+    pub send: Option<Send>,
     pub notify: Option<String>,
     pub memo: SyncMemo,
 }
 
-/// The error line of a worker whose turn ended on an API error (`API Error: ...`): its tab
-/// is idle, but it stopped instead of finishing, and nothing restarts it.
-pub fn api_error(text: &str) -> Option<&str> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    line.starts_with("API Error").then_some(line)
+/// Text for a waiting worker, and what to say on the card once it is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Send {
+    pub text: String,
+    /// It carries the human's comments: `↪ sent to the worker` once sent, `not delivered`
+    /// when the worker moved on.
+    pub message: bool,
+    /// It resumes a worker stopped on this error line: `↻ resumed after: <line>` once sent.
+    pub resumed: Option<String>,
 }
 
 fn cap_detail(text: &str) -> String {
@@ -161,35 +172,16 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         m.pushed = Some(digest);
         m.pushed_at = Some(now.to_string());
     }
-    match snap
+    let question = snap
         .question
         .as_deref()
-        .filter(|q| snap.state == "question" && !q.is_empty())
-    {
-        Some(question) => {
-            let key = question_key(snap.last_text.as_deref(), question);
-            if m.q_key.as_deref() != Some(&key) {
-                acts.comments.push(format!(
-                    "❓ Worker asks: {question}\n\nReply in a comment to answer."
-                ));
-                m.q_key = Some(key);
-                m.q_at = Some(now.to_string());
-                m.relayed = Vec::new();
-                m.delivered = false;
-            }
-            if !m.delivered
-                && let Some((text, ids)) = relay_text(&snap.history, m.q_at.as_deref(), &m.relayed)
-            {
-                acts.send = Some(format!("{RELAY_PREFIX}{text}"));
-                m.relayed.extend(ids);
-                m.delivered = true;
-            }
-        }
-        None => {
-            m.q_key = None;
-            m.q_at = None;
-            m.delivered = false;
-        }
+        .filter(|q| snap.state == "question" && !q.is_empty());
+    if question.is_some() || snap.state == "idle" {
+        acts.send = plan_waiting(snap, question, &mut m, &mut acts.comments, now);
+    } else {
+        m.q_key = None;
+        m.q_at = None;
+        m.delivered = false;
     }
     if m.last_state.as_deref() != Some(snap.state) {
         acts.notify = match snap.state {
@@ -201,6 +193,68 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
     m.last_state = Some(snap.state.to_string());
     acts.memo = m;
     acts
+}
+
+/// A worker that waits: on a question, or idle (finished, or stopped on an error). One
+/// episode per last message: a question is commented once, the human's comments since the
+/// episode began are sent once, and a worker stopped by a transient error is resumed once
+/// per kind of error in a row. Comments and resumes go only to a running worker.
+fn plan_waiting(
+    snap: &Snapshot,
+    question: Option<&str>,
+    m: &mut SyncMemo,
+    comments: &mut Vec<String>,
+    now: &str,
+) -> Option<Send> {
+    let key = question_key(snap.last_text.as_deref(), question.unwrap_or(""));
+    if m.q_key.as_deref() != Some(&key) {
+        if let Some(q) = question {
+            comments.push(format!(
+                "❓ Worker asks: {q}\n\nReply in a comment to answer."
+            ));
+        }
+        m.q_key = Some(key);
+        m.q_at = Some(now.to_string());
+        m.relayed = Vec::new();
+        m.delivered = false;
+    }
+    let error = snap
+        .last_text
+        .as_deref()
+        .and_then(api_error)
+        .filter(|_| question.is_none());
+    if question.is_some() || error.is_none() {
+        // It finished a turn: a later transient error starts a new resume episode.
+        m.resumed = None;
+    }
+    if question.is_none() && !snap.running {
+        return None;
+    }
+    let mut message = None;
+    if !m.delivered
+        && let Some((text, ids)) = relay_text(&snap.history, m.q_at.as_deref(), &m.relayed)
+    {
+        m.relayed.extend(ids);
+        m.delivered = true;
+        message = Some(text);
+    }
+    let resume =
+        error.filter(|e| transient_kind(e).is_some_and(|kind| m.resumed.as_deref() != Some(kind)));
+    if let Some(kind) = resume.and_then(transient_kind) {
+        m.resumed = Some(kind.to_string());
+    }
+    let text = match (question, resume, &message) {
+        (Some(_), _, Some(text)) => format!("{RELAY_PREFIX}{text}"),
+        (Some(_), _, None) | (None, None, None) => return None,
+        (None, None, Some(text)) => format!("{MESSAGE_PREFIX}{text}"),
+        (None, Some(_), None) => RESUME_PROMPT.to_string(),
+        (None, Some(_), Some(text)) => format!("{RESUME_PROMPT}\n\n{MESSAGE_PREFIX}{text}"),
+    };
+    Some(Send {
+        text,
+        message: message.is_some(),
+        resumed: resume.map(str::to_string),
+    })
 }
 
 #[cfg(test)]
