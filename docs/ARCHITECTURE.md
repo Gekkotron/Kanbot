@@ -213,6 +213,7 @@ src/
     serve.rs              queue loop, CI sweep
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
+    red_ci.rs             a Testing card whose PR CI stays red says so, once per head
     requeue.rs            a review lost at a restart
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
@@ -458,6 +459,11 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   review block is retried at once instead of after its delay, and the rest stay blocked. The
   board shows each blocked card's reason (its latest move into Blocked).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
+- **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
+  CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.
+  The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
+  for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
+  `builtin:review-ci-red-comment`, anchor = head sha).
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 

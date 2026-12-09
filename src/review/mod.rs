@@ -22,6 +22,7 @@ pub mod merge;
 pub mod ondemand;
 pub mod queue;
 pub mod recheck;
+pub mod red_ci;
 pub mod requeue;
 pub mod retry;
 pub mod serve;

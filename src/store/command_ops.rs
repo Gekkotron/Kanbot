@@ -204,6 +204,20 @@ pub fn record_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) 
     Ok(())
 }
 
+/// Forget every episode `key` recorded on the card, except `keep`.
+pub fn clear_firings(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    keep: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM rule_firings WHERE rule_key=?1 AND task_id=?2 AND anchor IS NOT ?3",
+        params![key, task_id, keep],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +305,24 @@ mod tests {
         .unwrap();
         assert!(fired("2026-12-01T00:00:00+00:00").is_some());
         assert!(fired("2026-12-02T00:00:00+00:00").is_none());
+    }
+
+    #[test]
+    fn clear_firings_keeps_one_anchor_or_none() {
+        let (_d, s) = temp_store();
+        add_task(&s, "T-1");
+        add_task(&s, "T-2");
+        let k = "builtin:review-ci-red";
+        for (t, a) in [("T-1", "a"), ("T-1", "b"), ("T-2", "a")] {
+            s.write(|tx| record_firing(tx, k, t, a)).unwrap();
+        }
+        let fired = |t: &str, a: &str| s.read(|c| last_fired(c, k, t, a)).unwrap().is_some();
+        s.write(|tx| clear_firings(tx, k, "T-1", Some("b")))
+            .unwrap();
+        assert!(!fired("T-1", "a"));
+        assert!(fired("T-1", "b"));
+        s.write(|tx| clear_firings(tx, k, "T-1", None)).unwrap();
+        assert!(!fired("T-1", "b"));
+        assert!(fired("T-2", "a"));
     }
 }

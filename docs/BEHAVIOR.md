@@ -521,6 +521,17 @@ parts come from variables, not constants:
   moved_at. `github_ci_states(urls)`: `core.ci_state(gh.checks(url))`, per-url failure => `none`
   (fail closed; no gh client => all `none`). Then `maybe_auto_review(..., github_ci=(url, state))`
   per card.
+- Kanbot: red CI watch (`review/red_ci.rs`). A swept card whose review did not start: on state
+  `failure` the sweep reads the PR head (`gh pr view --json headRefOid`; an error says nothing)
+  and records when it first saw that head red (`rule_firings` key `builtin:review-ci-red`,
+  anchor = head sha; an earlier head's row is dropped). Once the same head has read red for 600 s
+  it comments (actor `agent:review`) `review: waiting, CI is failing: <failing check names, ", "
+  joined> (push a fix, or click Review & merge to let the review try one)` and records key
+  `builtin:review-ci-red-comment` with anchor = head sha: once per head, so a push that stays
+  red gets its own comment after its own 600 s. State `pending` or `success` clears the
+  `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
+  or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
+  commented on.
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
@@ -557,7 +568,8 @@ parts come from variables, not constants:
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
-  fired_at, PK(rule_key,task_id,anchor))` (used only by review-auto, with anchor=moved_at). All
+  fired_at, PK(rule_key,task_id,anchor))` (review-auto with anchor=moved_at; Kanbot: the red CI
+  watch of A.2.1 with anchor=PR head sha). All
   cascade on task delete.
 - `GET /api/agents` includes `commands.running/queued`: `{running:[{rule,task_id,pid,started_at}],
   queued:[{rule,task_id,queued_at}],orphaned,finished}`.
@@ -734,7 +746,8 @@ if no checks ever seen).
 ### A.2.7 Card moves and comments summary (actor `agent:review`)
 - Moves: testing->done (merge or already-merged), testing->blocked (any Block),
   blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
-  plus the `automation` actor move to blocked on max_runs.
+  plus the `automation` actor move to blocked on max_runs, and the server's red CI comment
+  `review: waiting, CI is failing: ...` (A.2.1).
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
   Modes `review` and `fix` never move the card (A.2.10).
 
@@ -990,7 +1003,7 @@ to_status, comment); index (task_id, ts).
 `project_sources`(project_id PK FK CASCADE, type 'plan_md', config TEXT JSON, last_sync_at NULL,
 created_at). Rows of another type left by an existing database are ignored.
 `rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
-by the review auto-merge dedupe (A.2.1).
+by the review auto-merge dedupe and (Kanbot) the red CI watch (A.2.1).
 `command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id)).
 `command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
 (`ps -o lstart=`), queued_at, started_at, PK(rule_key,task_id)). Both are used by the review job
