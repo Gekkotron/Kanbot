@@ -17,7 +17,9 @@ pub mod deps;
 pub mod fix;
 pub mod flow;
 pub mod hooks;
+pub mod manual;
 pub mod merge;
+pub mod ondemand;
 pub mod queue;
 pub mod recheck;
 pub mod requeue;
@@ -41,13 +43,17 @@ pub const REVIEW_RULE: &str = "review";
 /// Runs of a card before the queue blocks it instead of starting another.
 pub const REVIEW_MAX_RUNS: i64 = 3;
 
-/// Who asked for the review.
+/// Who asked for the review, and how far it goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// A human clicked Review & merge.
     Button,
     /// Auto-merge: the sensitive-file gate applies.
     Auto,
+    /// A human asked for one review and its findings comment: no fix, no merge.
+    ReviewOnly,
+    /// A human asked for one fix round on their own brief: no review, no merge.
+    Fix,
 }
 
 impl Mode {
@@ -55,6 +61,8 @@ impl Mode {
         match self {
             Mode::Button => "button",
             Mode::Auto => "auto",
+            Mode::ReviewOnly => "review",
+            Mode::Fix => "fix",
         }
     }
 
@@ -62,7 +70,39 @@ impl Mode {
         match s {
             "button" => Some(Mode::Button),
             "auto" => Some(Mode::Auto),
+            "review" => Some(Mode::ReviewOnly),
+            "fix" => Some(Mode::Fix),
             _ => None,
         }
+    }
+
+    /// One review or one fix asked for by hand: the run never merges and never moves the
+    /// card, and the card need not be in Testing (the route decides that).
+    pub fn on_demand(self) -> bool {
+        matches!(self, Mode::ReviewOnly | Mode::Fix)
+    }
+}
+
+/// The brief of a `fix` run, written by the server before the job starts:
+/// `<runs dir>/<card>/fix-brief.md`. The runner moves it into its run dir.
+pub fn pending_brief_path(runs_dir: &std::path::Path, card: &str) -> std::path::PathBuf {
+    runs_dir.join(card).join(FIX_BRIEF_FILE)
+}
+
+/// File name of a fix brief, pending and in the run dir.
+pub const FIX_BRIEF_FILE: &str = "fix-brief.md";
+
+#[cfg(test)]
+mod mode_tests {
+    use super::Mode;
+
+    #[test]
+    fn every_mode_round_trips_and_only_review_and_fix_are_on_demand() {
+        for m in [Mode::Button, Mode::Auto, Mode::ReviewOnly, Mode::Fix] {
+            assert_eq!(Mode::parse(m.as_str()), Some(m));
+        }
+        assert_eq!(Mode::parse("merge"), None);
+        assert!(Mode::ReviewOnly.on_demand() && Mode::Fix.on_demand());
+        assert!(!Mode::Button.on_demand() && !Mode::Auto.on_demand());
     }
 }

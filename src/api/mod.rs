@@ -279,6 +279,8 @@ mod tests_review;
 #[cfg(test)]
 mod tests_review_budget;
 #[cfg(test)]
+mod tests_review_ondemand;
+#[cfg(test)]
 mod tests_sources;
 #[cfg(test)]
 mod tests_sources_plan;

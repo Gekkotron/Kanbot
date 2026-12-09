@@ -108,6 +108,8 @@ pub struct Run<'a> {
     pub(super) repo_path: PathBuf,
     pub(super) project_id: String,
     pub(super) wt: Option<PathBuf>,
+    /// The person's brief of a `fix` run.
+    pub(super) brief: Option<String>,
 }
 
 pub(super) fn text<'v>(v: &'v Value, key: &str) -> &'v str {
@@ -142,6 +144,7 @@ impl<'a> Run<'a> {
             repo_path: PathBuf::new(),
             project_id: String::new(),
             wt: None,
+            brief: None,
         }
     }
 
@@ -214,10 +217,18 @@ impl<'a> Run<'a> {
             .unwrap_or(false))
     }
 
-    /// The card, or an end of the run when it left Testing.
+    /// The card, or an end of the run when it left Testing (on demand: was archived).
     pub(super) fn check_card(&self) -> Flow<Value> {
         let card = self.t.board.task(&self.task_id)?;
-        if text(&card, "status") != "testing" || !card["archived_at"].is_null() {
+        let archived = !card["archived_at"].is_null();
+        if self.mode.on_demand() {
+            if archived {
+                self.say("review: card was archived, stopping");
+                return Err(Stop::Exit(0));
+            }
+            return Ok(card);
+        }
+        if text(&card, "status") != "testing" || archived {
             self.say("review: card left Testing, stopping");
             return Err(Stop::Exit(0));
         }
@@ -254,7 +265,12 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Move the card to Blocked; on demand, only comment: those runs never move it.
     pub(super) fn block(&self, reason: &str) {
+        if self.mode.on_demand() {
+            self.say(reason);
+            return;
+        }
         match self
             .t
             .board
@@ -351,7 +367,10 @@ and resolve them."
 
     /// Run to the end and return the exit code. The checkout is always removed.
     pub fn run(&mut self) -> i32 {
-        let end = self.start().and_then(|()| self.loop_());
+        let end = self
+            .needs_brief()
+            .and_then(|()| self.start())
+            .and_then(|()| self.body());
         let code = match end {
             Ok(()) => 0,
             Err(Stop::Exit(code)) => code,

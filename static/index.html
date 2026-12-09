@@ -218,8 +218,23 @@
           <section class="td__group td__group--review" id="m-review-field" hidden>
             <h3 class="td__label">Review</h3>
             <div class="review-row">
-              <button class="btn btn--primary" id="btn-review">Review &amp; merge</button>
+              <div class="split" id="review-split">
+                <button class="btn btn--primary split__main" id="btn-review">Review &amp; merge</button>
+                <button class="btn btn--primary split__toggle" id="btn-review-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="review-menu" title="More review actions">▾</button>
+                <div class="split__menu" id="review-menu" role="menu" hidden>
+                  <button type="button" class="split__item" role="menuitem" id="btn-review-only">Review only<small>Post the findings; no fix, no merge</small></button>
+                  <button type="button" class="split__item" role="menuitem" id="btn-fix-now">Fix now…<small>One fix round on your brief; no merge</small></button>
+                  <label class="split__force"><input type="checkbox" id="review-force" /> Force<small>Any status; replaces a queued or running review</small></label>
+                </div>
+              </div>
               <span class="worker__hint" id="m-review-hint"></span>
+            </div>
+            <div class="review-fix" id="review-fix" hidden>
+              <textarea id="review-brief" rows="5" placeholder="What should the fix round change on the PR branch?"></textarea>
+              <div class="review-fix__actions">
+                <button type="button" class="btn btn--primary" id="btn-fix-run">Run fix</button>
+                <button type="button" class="btn btn--ghost" id="btn-fix-cancel">Cancel</button>
+              </div>
             </div>
           </section>
 

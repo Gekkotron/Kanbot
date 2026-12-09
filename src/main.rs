@@ -29,6 +29,8 @@ fn run(cli: Cli) -> ExitCode {
             let mode = match mode {
                 cli::ReviewMode::Button => Mode::Button,
                 cli::ReviewMode::Auto => Mode::Auto,
+                cli::ReviewMode::Review => Mode::ReviewOnly,
+                cli::ReviewMode::Fix => Mode::Fix,
             };
             // The exit code is the contract with the queue: 75 is not counted as a run.
             let code = kanbot::review::cli::run(&card, mode);

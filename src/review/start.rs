@@ -66,7 +66,11 @@ impl Run<'_> {
         let card = self.t.board.task(&self.task_id)?;
         let status = text(&card, "status");
         let archived = !card["archived_at"].is_null();
-        if status != "testing" || archived {
+        if self.mode.on_demand() && archived {
+            self.say("review: card is archived, nothing to do");
+            return Err(Stop::Exit(0));
+        }
+        if !self.mode.on_demand() && (status != "testing" || archived) {
             let note = if archived { " (archived)" } else { "" };
             self.say(&format!("review: card is {status}{note}, not Testing"));
             return Err(Stop::Exit(0));
@@ -117,13 +121,16 @@ impl Run<'_> {
         if path.is_empty() {
             return Err(Stop::Block("review: project has no local path".into()));
         }
-        if !self.method.is_empty() && !matches!(self.method.as_str(), "merge" | "squash") {
-            return Err(Stop::Block(format!(
-                "review: invalid KANBAN_MERGE_METHOD '{}'",
-                self.method
-            )));
+        // On demand nothing is merged: no merge method needed.
+        if !self.mode.on_demand() {
+            if !self.method.is_empty() && !matches!(self.method.as_str(), "merge" | "squash") {
+                return Err(Stop::Block(format!(
+                    "review: invalid KANBAN_MERGE_METHOD '{}'",
+                    self.method
+                )));
+            }
+            self.method = self.pick_method()?;
         }
-        self.method = self.pick_method()?;
         self.repo_path = PathBuf::from(path);
         self.head = pr.head_ref_name;
         match self.t.git.checkout(&self.repo_path, &self.head) {

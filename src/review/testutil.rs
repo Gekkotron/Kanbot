@@ -314,6 +314,11 @@ impl Harness {
 
     /// Run the review to the end; the exit code.
     pub fn run(&self, mode: Mode) -> i32 {
+        self.run_with_brief(mode, None)
+    }
+
+    /// [`run`](Self::run) with a fix brief.
+    pub fn run_with_brief(&self, mode: Mode, brief: Option<&str>) -> i32 {
         let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone());
         gh.review_token().expect("token");
         let git = ReviewGit::new(&*self.fake, &self.run_dir(), vec![]);
@@ -327,7 +332,9 @@ impl Harness {
             clock: &self.clock,
             installer: &installer,
         };
-        Run::new(tools, &self.cfg, "T-001", mode, &self.run_dir()).run()
+        Run::new(tools, &self.cfg, "T-001", mode, &self.run_dir())
+            .with_brief(brief.map(String::from))
+            .run()
     }
 
     pub fn comments(&self) -> Vec<String> {
