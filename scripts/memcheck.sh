@@ -48,7 +48,7 @@ breakdown() {
   echo "  $2:"
   grep -E '^(Rss|Pss_Anon|Pss_File|Anonymous|Private_Dirty|Shared_Clean|Private_Clean):' \
     "/proc/$1/smaps_rollup" | sed 's/^/    /'
-  awk '/^[0-9a-f]+-[0-9a-f]+ /{name=$6; if (name=="") name="[anon]"}
+  awk '/^[0-9a-f]+-[0-9a-f]+ /{name=$6; if (name=="") name="[anon]"; name=$2 " " name}
        /^Rss:/{rss[name]+=$2}
        END{for (n in rss) if (rss[n] > 0) printf "    %6d KB  %s\n", rss[n], n}' \
     "/proc/$1/smaps" | sort -rn | head -8
