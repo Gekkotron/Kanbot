@@ -167,6 +167,8 @@ pub fn basename(p: &str) -> String {
 }
 
 #[cfg(test)]
+mod lifecycle;
+#[cfg(test)]
 pub(crate) mod sync_fixture;
 #[cfg(test)]
 pub(crate) mod testutil;
