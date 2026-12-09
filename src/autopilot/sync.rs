@@ -7,7 +7,7 @@ use std::path::Path;
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::pr::{PrSources, resolve_pr_url};
 use super::relay::{self, Answer};
-use super::{Ctx, cleanup_run, es, release};
+use super::{Ctx, cleanup_run, es, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::ci::ci_state;
 use crate::domain::question::extract_question;
@@ -312,6 +312,11 @@ pub fn run_sync(ctx: &Ctx) -> String {
         return format!("skip: board or super.engineering not reachable ({e})");
     }
     let now = now_iso();
+    // Before the cards are read, so this pass already relays to a re-opened worker.
+    let reopened = match reopen::reopen_returned(ctx) {
+        Ok(ids) => ids,
+        Err(e) => return format!("error: {e}"),
+    };
     let tracked = match ctx.store.read(worker_ops::tracked) {
         Ok(t) => t,
         Err(e) => return format!("error: {e}"),
@@ -327,6 +332,9 @@ pub fn run_sync(ctx: &Ctx) -> String {
         }
     }
     let mut msg = format!("synced {synced} card(s)");
+    if !reopened.is_empty() {
+        msg.push_str(&format!("; re-opened {}", reopened.join(", ")));
+    }
     match release::release_finished(ctx) {
         Ok(released) if !released.is_empty() => {
             let list: Vec<String> = released
