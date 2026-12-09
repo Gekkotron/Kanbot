@@ -123,6 +123,7 @@ src/
                           awake.rs (caffeinate, systemd-inhibit),
                           claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
+  maintenance_stale.rs    doctor: stale autopilot and review state
   service.rs              launchd plist / systemd unit
 static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js, img/ (logo, icons)
 templates/                worker-brief.md, claude-md-block.md, plan.md
