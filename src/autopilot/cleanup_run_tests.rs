@@ -4,19 +4,19 @@ use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdOutput;
 use crate::store::worker_ops;
 
-const NOW: &str = "2026-12-08T10:00:00+00:00";
-const LATER: &str = "2026-12-08T12:00:00+00:00";
+pub(super) const NOW: &str = "2026-12-08T10:00:00+00:00";
+pub(super) const LATER: &str = "2026-12-08T12:00:00+00:00";
 
-struct Case {
-    f: Fixture,
-    card: String,
-    worker: i64,
-    wt: String,
+pub(super) struct Case {
+    pub(super) f: Fixture,
+    pub(super) card: String,
+    pub(super) worker: i64,
+    pub(super) wt: String,
 }
 
 /// A released worker on a card in `status`, its worktree a real directory, and a fake
 /// `se workspace list` with the primary checkout and that worktree.
-fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
+pub(super) fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
     let f = Fixture::new();
     let repo = f.project("demo", "normal");
     let card = f.card_in("demo", "a card", status, "normal");
@@ -41,7 +41,7 @@ fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
     }
 }
 
-fn run(c: &Case, now: &str) -> Vec<(String, String, String)> {
+pub(super) fn run(c: &Case, now: &str) -> Vec<(String, String, String)> {
     cleanup_released(&c.f.ctx, &c.f.ctx.gh(), now).unwrap()
 }
 

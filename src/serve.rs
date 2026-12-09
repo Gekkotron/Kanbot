@@ -97,6 +97,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         se_cache: Arc::new(SeCache::default()),
         backoff: Arc::default(),
         forced: Arc::default(),
+        awake: Arc::default(),
     });
     let hooks = Combined {
         review: review_hooks,

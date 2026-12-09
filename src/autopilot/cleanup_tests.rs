@@ -217,24 +217,56 @@ fn act_delete_falls_through_to_close_then_to_failed() {
     fake.on("/bin/se worktree close", CmdOutput::ok("{}"));
     let se = Se::new(&fake, se_bin);
     assert_eq!(
-        act(&se, Action::Delete, "ok", String::new()),
+        act(&se, Action::Delete, "ok", String::new(), || Ok(())),
         ("deleted", String::new())
     );
-    let (res, why) = act(&se, Action::Delete, "refused", String::new());
+    let (res, why) = act(&se, Action::Delete, "refused", String::new(), || Ok(()));
     assert_eq!(res, "closed");
     assert_eq!(why, "delete refused (se worktree delete failed (3): dirty)");
     assert_eq!(
-        act(&se, Action::Close, "x", "card blocked".into()),
+        act(&se, Action::Close, "x", "card blocked".into(), || Ok(())),
         ("closed", "card blocked".into())
     );
 
     let fake = FakeCmd::new();
     fake.on("/bin/se worktree close", CmdOutput::fail(1, "no"));
     let se = Se::new(&fake, se_bin);
-    let (res, why) = act(&se, Action::Close, "x", "card blocked".into());
+    let (res, why) = act(&se, Action::Close, "x", "card blocked".into(), || Ok(()));
     assert_eq!(res, "failed");
     assert_eq!(
         why,
         "card blocked; close failed (se worktree close failed (1): no)"
     );
+}
+
+#[test]
+fn act_forces_a_no_upstream_refusal_only_when_verified() {
+    let fake = FakeCmd::new();
+    fake.on("/bin/se worktree delete a --force", CmdOutput::ok("{}"));
+    fake.on(
+        "/bin/se worktree delete b --force",
+        CmdOutput::fail(2, "still refused"),
+    );
+    fake.on(
+        "/bin/se worktree delete",
+        CmdOutput::fail(2, "branch x with No Upstream (push state unverifiable)"),
+    );
+    fake.on("/bin/se worktree close", CmdOutput::ok("{}"));
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    assert_eq!(
+        act(&se, Action::Delete, "a", String::new(), || Ok(())),
+        ("deleted", String::new())
+    );
+    let (res, why) = act(&se, Action::Delete, "b", String::new(), || Ok(()));
+    assert_eq!(res, "closed");
+    assert!(why.contains("forced delete refused"), "{why}");
+    let (res, why) = act(&se, Action::Delete, "c", String::new(), || {
+        Err("HEAD 1 is not the PR head 2".into())
+    });
+    assert_eq!(res, "closed");
+    assert!(
+        why.ends_with("; not forced: HEAD 1 is not the PR head 2"),
+        "{why}"
+    );
+    assert!(!fake.calls().iter().any(|l| l.contains("delete c --force")));
 }

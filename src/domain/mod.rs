@@ -14,8 +14,10 @@ pub mod question;
 pub mod retry;
 pub mod settings;
 pub mod status;
+pub mod stopped;
 pub mod time;
 pub mod worker;
+pub mod zone;
 
 /// A value a caller sent that the domain refuses. The message is the client-facing text
 /// (it ends up in `{"detail": ...}` or an MCP `error`), so its wording is part of the

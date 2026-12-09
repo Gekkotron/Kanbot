@@ -64,6 +64,8 @@ pub fn pending_question(history: &[HistoryRow], since: &str) -> Option<Pending> 
     let answer = relay_text(history, Some(&asked.ts), &[]).map(|(t, _)| t);
     Some(Pending { question, answer })
 }
+/// Prefix of the human's comments sent to an idle or stopped worker.
+pub const MESSAGE_PREFIX: &str = "Message from the human (via the board): ";
 
 /// The question in a worker's last message: scanning from the last line backwards, the
 /// first line that starts with [`MARKER`] (case-sensitive, at line start) with the marker

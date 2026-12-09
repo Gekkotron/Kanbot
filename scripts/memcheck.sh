@@ -41,6 +41,19 @@ export KANBAN_URL="http://127.0.0.1:$port"
 
 rss_kb() { ps -o rss= -p "$1" | tr -d ' '; }
 
+# Where the memory of a process goes, on Linux: anonymous vs file-backed, and the biggest
+# mappings. Printed when a limit is missed, so a CI failure says what grew.
+breakdown() {
+  [ -r "/proc/$1/smaps" ] || return 0
+  echo "  $2:"
+  grep -E '^(Rss|Pss_Anon|Pss_File|Anonymous|Private_Dirty|Shared_Clean|Private_Clean):' \
+    "/proc/$1/smaps_rollup" | sed 's/^/    /'
+  awk '/^[0-9a-f]+-[0-9a-f]+ /{name=$6; if (name=="") name="[anon]"; name=$2 " " name}
+       /^Rss:/{rss[name]+=$2}
+       END{for (n in rss) if (rss[n] > 0) printf "    %6d KB  %s\n", rss[n], n}' \
+    "/proc/$1/smaps" | sort -rn | head -8
+}
+
 "$KANBOT_BIN" serve >"$tmp/serve.log" 2>&1 &
 board_pid=$!
 
@@ -62,9 +75,12 @@ mkfifo "$tmp/in"
 "$KANBOT_BIN" mcp <"$tmp/in" >"$tmp/mcp.out" 2>"$tmp/mcp.err" &
 mcp_pid=$!
 exec 3>"$tmp/in"
+sleep 0.5
+mcp_start_kb=$(rss_kb "$mcp_pid")
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"memcheck","version":"0"}}}' >&3
 sleep 1
+mcp_init_kb=$(rss_kb "$mcp_pid")
 printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' >&3
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' >&3
 sleep 2
@@ -76,9 +92,14 @@ grep -q '"kanban_list"' "$tmp/mcp.out" || {
 mcp_kb=$(rss_kb "$mcp_pid")
 
 echo "board idle (${IDLE_SECS}s): ${board_kb} KB (limit ${BOARD_MAX_KB} KB)"
-echo "kanbot mcp:        ${mcp_kb} KB (limit ${MCP_MAX_KB} KB)"
+echo "kanbot mcp:        ${mcp_kb} KB (limit ${MCP_MAX_KB} KB;" \
+  "${mcp_start_kb} KB at start, ${mcp_init_kb} KB after initialize)"
 
 status=0
 [ "$board_kb" -le "$BOARD_MAX_KB" ] || { echo "memcheck: the board is over its limit" >&2; status=1; }
 [ "$mcp_kb" -le "$MCP_MAX_KB" ] || { echo "memcheck: kanbot mcp is over its limit" >&2; status=1; }
+if [ "$status" -ne 0 ] || [ -n "${MEMCHECK_VERBOSE:-}" ]; then
+  breakdown "$board_pid" board
+  breakdown "$mcp_pid" "kanbot mcp"
+fi
 exit $status

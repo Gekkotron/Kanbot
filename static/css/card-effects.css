@@ -24,6 +24,7 @@
 .chip--agent-working { background: rgba(46, 160, 67, 0.16); color: #2ea043; border-color: rgba(46, 160, 67, 0.45); }
 .chip--agent-idle, .chip--agent-unknown { background: rgba(128, 128, 128, 0.16); color: #888; border-color: rgba(128, 128, 128, 0.4); }
 .chip--agent-question { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+.chip--agent-gone { background: rgba(220, 38, 38, 0.12); color: #dc2626; border-color: rgba(220, 38, 38, 0.5); }
 .chip--agent-approval { background: #dc2626; color: #fff; border-color: #991b1b; font-weight: 700; }
 .chip--pr { border: 1px solid rgba(128, 128, 128, 0.4); background: rgba(128, 128, 128, 0.12); }
 .chip--pr.is-link { cursor: pointer; }
@@ -62,6 +63,7 @@
   --trace-color: #2F6FE0;
   --trace-tail: #A9C6FA;
   --trace-base: transparent; /* the steady ring under the light (dark mode only) */
+  --trace-glow: rgba(47, 111, 224, 0.28); /* the inner glow that breathes with each lap */
   --stale-color: #d97706;
 }
 
@@ -82,7 +84,12 @@
 
 .card.is-working::before {
   background:
-    conic-gradient(from var(--trace-angle), transparent 0 55%, var(--trace-tail) 72%, var(--trace-color) 88%, transparent 100%),
+    conic-gradient(from var(--trace-angle),
+      transparent 0 50%,
+      color-mix(in srgb, var(--trace-tail) 35%, transparent) 64%,
+      var(--trace-tail) 78%,
+      var(--trace-color) 92%,
+      transparent 100%),
     var(--trace-base);
   animation: card-trace var(--trace-duration) linear infinite;
   animation-delay: var(--trace-delay, 0ms);
@@ -100,6 +107,25 @@
   to { --trace-angle: 360deg; }
 }
 
+/* A soft inner glow that breathes once per lap (T-403). It sits inside the
+   card, so the clip-path profiles keep it, and only its opacity animates. */
+.card.is-working::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: inset 0 0 14px -2px var(--trace-glow);
+  opacity: 0.35;
+  animation: card-breathe var(--trace-duration) ease-in-out infinite;
+  animation-delay: var(--trace-delay, 0ms);
+}
+
+@keyframes card-breathe {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
 /* Dark mode: a white card on the navy column hides a thin travelling light
    most of the lap (T-333). So a running card gets a steady blue ring all
    round, and a wider, brighter light travels on top of it with a near-white
@@ -110,6 +136,7 @@
   --trace-color: #EAF6FF;
   --trace-tail: #5AAEFF;
   --trace-base: #2F6FE0;
+  --trace-glow: rgba(90, 174, 255, 0.40);
 }
 
 :root:not([data-theme="light"]) .card.is-working::before {
@@ -126,6 +153,49 @@
 :root:not([data-theme="light"])[data-profile="horizon"] .card.is-working::before {
   inset: 0;
 }
+
+/* Each theme style has its own light (T-403). Cyberpunk: a magenta head with
+   a cyan tail on a faint cyan ring, its two neons. Horizon: a bronze head
+   with a copper tail on a faint copper ring. The band lies inside the white or
+   cream card there, so the head is saturated: a near-white one would vanish. */
+[data-profile="cyberpunk"] .card {
+  --trace-color: #E0167A;
+  --trace-tail: #00C8E0;
+  --trace-base: rgba(0, 200, 224, 0.22);
+  --trace-glow: rgba(255, 45, 146, 0.38);
+}
+
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .card {
+  --trace-color: #FF2D92;
+  --trace-tail: #00F0FF;
+  --trace-base: rgba(0, 240, 255, 0.30);
+  --trace-glow: rgba(0, 240, 255, 0.45);
+}
+
+[data-profile="horizon"] .card {
+  --trace-color: #8A4F2C;
+  --trace-tail: #E09A64;
+  --trace-base: rgba(201, 129, 82, 0.28);
+  --trace-glow: rgba(201, 129, 82, 0.45);
+}
+
+:root:not([data-theme="light"])[data-profile="horizon"] .card {
+  --trace-color: #8A4F2C;
+  --trace-tail: #E09A64;
+  --trace-base: rgba(201, 129, 82, 0.35);
+  --trace-glow: rgba(224, 154, 100, 0.50);
+}
+
+/* The Agents button and the sidebar's running badge share the light's colour:
+   the deeper tone on light panels, the bright one on dark panels. */
+[data-profile="cyberpunk"] .agents-btn,
+[data-profile="cyberpunk"] .proj__running { --agents-light: #C41877; }
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .agents-btn,
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .proj__running { --agents-light: #00F0FF; }
+[data-profile="horizon"] .agents-btn,
+[data-profile="horizon"] .proj__running { --agents-light: #8A4F2C; }
+:root:not([data-theme="light"])[data-profile="horizon"] .agents-btn,
+:root:not([data-theme="light"])[data-profile="horizon"] .proj__running { --agents-light: #E09A64; }
 
 .card.is-archived {
   opacity: 0.55;

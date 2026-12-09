@@ -148,7 +148,8 @@ fn auto_mode_stops_when_auto_merge_was_turned_off() {
         h.comments(),
         ["review: auto-merge was turned off, not merging"]
     );
-    assert_eq!(h.called("git -C"), 0);
+    assert_eq!(h.called("fetch"), 0);
+    assert_eq!(h.called("worktree"), 0);
 }
 
 #[test]

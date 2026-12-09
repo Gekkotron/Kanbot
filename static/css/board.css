@@ -77,6 +77,24 @@
 .col__head:hover .col__quickadd { display: inline-flex; align-items: center; justify-content: center; }
 .col__quickadd:hover { color: var(--fg-strong); background: var(--bg-panel-2); border-color: var(--line); }
 
+/* Blocked column: recheck its cards (docs/BEHAVIOR.md, A.2.9). */
+.col__recheck {
+  margin-left: auto;
+  height: 22px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.col__recheck:hover { color: var(--fg-strong); background: var(--bg-panel-2); }
+.col__recheck:disabled { opacity: 0.5; cursor: progress; }
+.col__recheck + .col__quickadd { margin-left: 4px; }
+
 .col__quickadd-form {
   padding: 8px;
   border-bottom: 1px solid var(--line);
@@ -127,6 +145,7 @@
 }
 .col.is-collapsed .col__list,
 .col.is-collapsed .col__quickadd,
+.col.is-collapsed .col__recheck,
 .col.is-collapsed .col__quickadd-form { display: none; }
 .col.is-collapsed .col__head {
   flex-direction: column;

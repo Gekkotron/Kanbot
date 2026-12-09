@@ -123,6 +123,14 @@ impl<'a> Gh<'a> {
         Ok(v.get("state").and_then(Value::as_str).map(String::from))
     }
 
+    /// `gh pr view <url> --json headRefOid`: the commit the PR's branch points at.
+    pub fn pr_head_oid(&self, url: &str) -> Result<Option<String>, String> {
+        let v = self.json(&["pr", "view", url, "--json", "headRefOid"], None)?;
+        Ok(v.get("headRefOid")
+            .and_then(Value::as_str)
+            .map(String::from))
+    }
+
     /// `gh pr list --head <branch> --json url --limit 1`, run in the worktree.
     pub fn pr_for_branch(&self, worktree: &Path, branch: &str) -> Result<Option<String>, String> {
         let v = self.json(
@@ -192,6 +200,15 @@ mod tests {
         assert_eq!(gh.pr_state("u").unwrap().as_deref(), Some("MERGED"));
         assert_eq!(fake.calls(), ["gh pr view u --json state"]);
         assert!(fake.specs()[0].env.iter().all(|(k, _)| k != "GH_TOKEN"));
+    }
+
+    #[test]
+    fn pr_head_oid_reads_the_head_commit() {
+        let fake = FakeCmd::new();
+        fake.on("gh pr view", CmdOutput::ok(r#"{"headRefOid":"abc123"}"#));
+        let gh = gh(&fake, None);
+        assert_eq!(gh.pr_head_oid("u").unwrap().as_deref(), Some("abc123"));
+        assert_eq!(fake.calls(), ["gh pr view u --json headRefOid"]);
     }
 
     #[test]

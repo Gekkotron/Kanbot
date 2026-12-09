@@ -135,12 +135,30 @@ pub fn evaluate(
 }
 
 /// Run the `se` action. Never fails: a refused delete falls through to close, a refused
-/// close is `failed`.
-pub fn act(se: &Se, action: Action, item_id: &str, mut reason: String) -> (&'static str, String) {
+/// close is `failed`. A delete refused for a missing upstream is retried with `--force` when
+/// `verify` (HEAD is the PR's head commit) says the work is on GitHub; its `Err` is why not.
+pub fn act(
+    se: &Se,
+    action: Action,
+    item_id: &str,
+    mut reason: String,
+    verify: impl FnOnce() -> Result<(), String>,
+) -> (&'static str, String) {
     if action == Action::Delete {
         match se.worktree_delete(item_id) {
             Ok(()) => return ("deleted", String::new()),
-            Err(e) => reason = format!("delete refused ({e})"),
+            Err(e) => {
+                reason = format!("delete refused ({e})");
+                if e.to_lowercase().contains("no upstream") {
+                    match verify() {
+                        Ok(()) => match se.worktree_delete_force(item_id) {
+                            Ok(()) => return ("deleted", String::new()),
+                            Err(e2) => reason = format!("{reason}; forced delete refused ({e2})"),
+                        },
+                        Err(why) => reason = format!("{reason}; not forced: {why}"),
+                    }
+                }
+            }
         }
     }
     match se.worktree_close(item_id) {

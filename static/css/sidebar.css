@@ -100,7 +100,9 @@
   flex-wrap: wrap;
 }
 .proj:hover { background: var(--bg-panel-hover); color: var(--fg); }
-.proj--active {
+/* `.proj:hover` outranks `.proj--active`: the active row keeps its look on hover. */
+.proj--active,
+.proj--active:hover {
   background: var(--bg-panel-2);
   color: var(--fg-strong);
 }

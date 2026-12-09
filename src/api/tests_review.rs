@@ -322,3 +322,64 @@ async fn a_quiet_actor_move_does_not_start_one() {
     tail.poll(true).unwrap();
     assert!(spawned(&fake).is_empty());
 }
+
+#[tokio::test]
+async fn recheck_blocked_moves_merged_cards_and_reports_every_card() {
+    let (h, fake) = Harness::new().with_review(|_| {});
+    let merged = pr_card(&h, "testing").await;
+    let (code, _) = h
+        .post(
+            &format!("/api/tasks/{merged}/move"),
+            json!({"to_status": "blocked", "comment": "review: merge refused: conflict"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let stuck = h.card("no PR", "blocked");
+    fake.on("gh auth token --user bot", CmdOutput::ok("tok\n"));
+    fake.on("gh pr view", CmdOutput::ok(r#"{"state":"MERGED"}"#));
+    let (code, body) = h
+        .req_with(
+            "POST",
+            "/api/projects/default/recheck-blocked",
+            &[("x-kanban-actor", "tester")],
+            None,
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(keys(&body), ["checked", "items"]);
+    assert_eq!(body["checked"], 2);
+    let item = |id: &str| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        keys(&item(&merged)),
+        ["id", "title", "action", "reason", "note"]
+    );
+    assert_eq!(item(&merged)["action"], "done");
+    assert_eq!(item(&merged)["reason"], "review: merge refused: conflict");
+    assert_eq!(item(&stuck)["action"], "left");
+    let (_, card) = h.get(&format!("/api/tasks/{merged}?history_limit=1")).await;
+    assert_eq!(card["status"], "done");
+    assert_eq!(card["history"][0]["actor"], "tester");
+}
+
+#[tokio::test]
+async fn recheck_blocked_needs_a_known_project_and_a_review_queue() {
+    let (h, _) = Harness::new().with_review(|_| {});
+    let (code, body) = h
+        .post("/api/projects/nope/recheck-blocked", json!({}))
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND, "{body}");
+    let bare = Harness::new();
+    let (code, body) = bare
+        .post("/api/projects/default/recheck-blocked", json!({}))
+        .await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body, json!({"detail": "review queue not started"}));
+}

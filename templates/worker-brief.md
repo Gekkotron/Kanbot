@@ -33,7 +33,7 @@ Steps:
    same change, the way done items are written there.
 5. Commit your work, with a message ending with `Co-Authored-By: {{coauthor}}`.
 {{identity_line}}
-   Push your branch{{gh_token}} and open a PR with `gh pr create --base {{target}}` (body ends with
+   Push your branch with `git push -u origin <branch>`{{gh_token}} (the upstream must be set) and open a PR with `gh pr create --base {{target}}` (body ends with
    `🤖 Generated with [Claude Code](https://claude.com/claude-code)`). Never merge, never force-push,
    never push to {{target}}.
 6. Watch CI (`gh pr checks --watch`). Fix failures your change caused and push again; re-run known flakes

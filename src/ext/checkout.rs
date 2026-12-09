@@ -18,6 +18,27 @@ fn refspec(head: &str) -> String {
     format!("+refs/heads/{head}:refs/remotes/origin/{head}")
 }
 
+/// `owner/repo` of a GitHub remote URL: `https://github.com/o/r(.git)`, `ssh://git@github.com/o/r`
+/// or scp-style `git@github.com:o/r.git`, where an SSH host alias such as `github.com-work`
+/// counts as GitHub. `None` for anything else.
+pub fn github_repo(remote: &str) -> Option<String> {
+    let s = remote.trim().trim_end_matches('/');
+    let s = s.strip_suffix(".git").unwrap_or(s);
+    let (host, path) = match s.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        None => s.split_once(':')?,
+    };
+    let host = host.rsplit('@').next().unwrap_or(host);
+    let tail = host.strip_prefix("github.com")?;
+    if !(tail.is_empty() || tail.starts_with(['-', ':'])) {
+        return None;
+    }
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        [owner, repo] if !owner.is_empty() && !repo.is_empty() => Some(format!("{owner}/{repo}")),
+        _ => None,
+    }
+}
+
 fn combined(out: &CmdOutput) -> String {
     format!("{}{}", out.stdout, out.stderr)
 }
@@ -83,6 +104,16 @@ impl<'a> ReviewGit<'a> {
             "git {} failed: {short}",
             args.first().unwrap_or(&"")
         ))
+    }
+
+    /// The GitHub `owner/repo` of the repo's `origin` remote; `None` when it cannot be read
+    /// or is not on GitHub.
+    pub fn origin_repo(&self, repo: &Path) -> Option<String> {
+        let (ok, text) = self.git(repo, &["remote", "get-url", "origin"]);
+        if !ok {
+            return None;
+        }
+        github_repo(text.lines().next().unwrap_or(""))
     }
 
     /// Fetch the PR branch into the repo and add a detached worktree of it under the run
@@ -173,6 +204,42 @@ mod tests {
                 .iter()
                 .any(|(k, _)| k == "GIT_AUTHOR_NAME")
         );
+    }
+
+    #[test]
+    fn github_remotes_give_their_owner_and_repo() {
+        for (remote, want) in [
+            ("https://github.com/o/r.git", Some("o/r")),
+            ("https://github.com/o/r", Some("o/r")),
+            ("https://github.com/o/r/\n", Some("o/r")),
+            ("https://user@github.com/o/r.git", Some("o/r")),
+            ("git@github.com:o/r.git", Some("o/r")),
+            ("git@github.com-alias:O/R.git", Some("O/R")),
+            ("ssh://git@github.com/o/r.git", Some("o/r")),
+            ("ssh://git@github.com:22/o/r", Some("o/r")),
+            ("https://gitlab.com/o/r.git", None),
+            ("git@example.com:o/r.git", None),
+            ("https://github.company.dev/o/r", None),
+            ("https://github.com/o", None),
+            ("https://github.com/o/r/x", None),
+            ("/srv/git/r.git", None),
+            ("", None),
+        ] {
+            assert_eq!(github_repo(remote).as_deref(), want, "{remote}");
+        }
+    }
+
+    #[test]
+    fn origin_repo_reads_the_origin_remote() {
+        let fake = FakeCmd::new();
+        fake.once(
+            "git -C /repo remote get-url origin",
+            CmdOutput::ok("git@github.com:o/r.git\n"),
+        );
+        fake.once("git -C /other", CmdOutput::fail(2, "no such remote"));
+        let g = git(&fake);
+        assert_eq!(g.origin_repo(Path::new("/repo")).as_deref(), Some("o/r"));
+        assert_eq!(g.origin_repo(Path::new("/other")), None);
     }
 
     #[test]

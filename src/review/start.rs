@@ -1,7 +1,7 @@
 //! The first phase of the review runner (docs/BEHAVIOR.md, A.2.3, `start()`): which card and
 //! PR, who owns it, the merge method and the checkout.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -17,21 +17,47 @@ fn pr_url_re() -> &'static Regex {
     })
 }
 
-/// The card's PR: the agent status first, else the first `pr` link.
-fn pr_url(card: &Value) -> Option<String> {
+/// Every PR of the card: the agent status first, then the `pr` links, without repeats.
+fn pr_urls(card: &Value) -> Vec<String> {
     let agent = card
         .get("agent")
         .and_then(|a| a.get("pr_url"))
-        .and_then(Value::as_str)
-        .filter(|u| !u.is_empty());
-    let link = || {
-        card.get("links")?
-            .as_array()?
-            .iter()
-            .find(|l| text(l, "type") == "pr")
-            .map(|l| text(l, "value").to_string())
+        .and_then(Value::as_str);
+    let links = card
+        .get("links")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|l| text(l, "type") == "pr")
+        .map(|l| text(l, "value"));
+    let mut out: Vec<String> = Vec::new();
+    for u in agent.into_iter().chain(links) {
+        if !u.is_empty() && !out.iter().any(|o| o == u) {
+            out.push(u.to_string());
+        }
+    }
+    out
+}
+
+/// `owner/repo` of a PR URL.
+fn repo_of(url: &str) -> Option<String> {
+    pr_url_re()
+        .captures(url)
+        .map(|c| format!("{}/{}", &c[1], &c[2]))
+}
+
+/// The PR to review and the PRs of other repos than `project_repo` (the project's origin).
+/// A card can carry PRs of several repos; only one of the project's own can be checked out
+/// and merged here. With no known project repo, the first PR, as before.
+fn split_prs(urls: &[String], project_repo: Option<&str>) -> (Option<String>, Vec<String>) {
+    let Some(project_repo) = project_repo else {
+        return (urls.first().cloned(), Vec::new());
     };
-    agent.map(String::from).or_else(link)
+    let (elsewhere, ours): (Vec<String>, Vec<String>) = urls
+        .iter()
+        .cloned()
+        .partition(|u| repo_of(u).is_some_and(|r| !r.eq_ignore_ascii_case(project_repo)));
+    (ours.into_iter().next(), elsewhere)
 }
 
 impl Run<'_> {
@@ -45,10 +71,33 @@ impl Run<'_> {
             self.say(&format!("review: card is {status}{note}, not Testing"));
             return Err(Stop::Exit(0));
         }
-        let Some(url) = pr_url(&card) else {
+        let urls = pr_urls(&card);
+        if urls.is_empty() {
             self.say("review: card has no PR");
             return Err(Stop::Exit(0));
+        }
+        self.project_id = text(&card, "project_id").to_string();
+        let project = self.t.board.project(&self.project_id)?;
+        let path = text(&project, "path").to_string();
+        let project_repo = (!path.is_empty())
+            .then(|| self.t.git.origin_repo(Path::new(&path)))
+            .flatten();
+        let (url, elsewhere) = split_prs(&urls, project_repo.as_deref());
+        let mut notes: Vec<String> = elsewhere
+            .iter()
+            .map(|u| format!("review: PR in another repo, review it there: {u}"))
+            .collect();
+        let Some(url) = url else {
+            let repo = project_repo.unwrap_or_default();
+            notes.push(format!(
+                "review: no PR of {repo} on this card, nothing to merge"
+            ));
+            self.say(&notes.join("\n"));
+            return Err(Stop::Exit(0));
         };
+        if !notes.is_empty() {
+            self.say(&notes.join("\n"));
+        }
         let user = self.cfg.gh_user.as_deref().unwrap_or("");
         let caps = pr_url_re().captures(&url);
         if !caps
@@ -59,15 +108,12 @@ impl Run<'_> {
             self.say(&format!("review: refused, {repo} is not owned by {user}"));
             return Err(Stop::Exit(0));
         }
-        self.project_id = text(&card, "project_id").to_string();
         if self.mode == Mode::Auto && !self.auto_enabled()? {
             self.say("review: auto-merge was turned off, not merging");
             return Err(Stop::Exit(0));
         }
         self.url = url;
         let pr = self.fresh_pr()?;
-        let project = self.t.board.project(&self.project_id)?;
-        let path = text(&project, "path");
         if path.is_empty() {
             return Err(Stop::Block("review: project has no local path".into()));
         }
@@ -126,3 +172,7 @@ impl Run<'_> {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "start_tests.rs"]
+mod tests;

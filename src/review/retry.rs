@@ -23,7 +23,7 @@ const GIVE_UP_PREFIX: &str = "review: still failing after automatic retries";
 
 /// What to do with a blocked card.
 #[derive(Debug, PartialEq, Eq)]
-enum Plan {
+pub(super) enum Plan {
     Skip,
     /// Post the "still failing" comment.
     GiveUp {
@@ -37,6 +37,11 @@ enum Plan {
     },
 }
 
+/// The comment of the move back to Testing for retry `attempt`.
+pub(super) fn retry_comment(reason: &str, attempt: u32) -> String {
+    format!("{RETRY_PREFIX} ({reason}), attempt {attempt} of {MAX_RETRIES}")
+}
+
 fn is_move(r: &HistoryRow, to: &str) -> bool {
     r.action == "move" && r.to_status.as_deref() == Some(to)
 }
@@ -45,17 +50,23 @@ fn starts_with(r: &HistoryRow, prefix: &str) -> bool {
     r.comment.as_deref().is_some_and(|c| c.starts_with(prefix))
 }
 
-/// Read the episode of a blocked card from its history (oldest first).
-fn plan(rows: &[HistoryRow]) -> Plan {
-    let Some(block) = rows.iter().rev().find(|r| is_move(r, "blocked")) else {
-        return Plan::Skip;
-    };
+/// The card's latest move into Blocked, when the review made it for a transient failure,
+/// with the reason (the comment without `review: `).
+pub(super) fn transient_block(rows: &[HistoryRow]) -> Option<(&HistoryRow, String)> {
+    let block = rows.iter().rev().find(|r| is_move(r, "blocked"))?;
     let comment = block.comment.as_deref().unwrap_or("");
     let transient = comment == TIMEOUT_BLOCK || comment.starts_with(CHECKOUT_BLOCK_PREFIX);
     if block.actor != REVIEW_ACTOR || !transient {
-        return Plan::Skip;
+        return None;
     }
-    let reason = comment.trim_start_matches(BLOCK_PREFIX).to_string();
+    Some((block, comment.trim_start_matches(BLOCK_PREFIX).to_string()))
+}
+
+/// Read the episode of a blocked card from its history (oldest first).
+pub(super) fn plan(rows: &[HistoryRow]) -> Plan {
+    let Some((block, reason)) = transient_block(rows) else {
+        return Plan::Skip;
+    };
     let episode_start = rows
         .iter()
         .rev()
@@ -149,13 +160,14 @@ Testing and click Review & merge to try again"
                 if !due {
                     return Ok(false);
                 }
-                let text = format!("{RETRY_PREFIX} ({reason}), attempt {attempt} of {MAX_RETRIES}");
-                self.retry_review(id, &text)
+                self.retry_review(id, &retry_comment(&reason, attempt))
             }
         }
     }
 
-    fn retry_review(&self, id: &str, comment: &str) -> Result<bool> {
+    /// Move the card `blocked -> testing` with `comment`, reset its run budget and submit
+    /// its review; `false` when it has no PR, there is no GitHub user, or it left Blocked.
+    pub(super) fn retry_review(&self, id: &str, comment: &str) -> Result<bool> {
         let Some(task) = self
             .store
             .read(|c| tasks::get(c, &self.att_dir, id, Some(0)))?

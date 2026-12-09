@@ -44,6 +44,11 @@ pub fn current_branch(cmd: &dyn Cmd, path: &str, worktree: &Path) -> Result<Stri
     git(cmd, path, worktree, &["rev-parse", "--abbrev-ref", "HEAD"])
 }
 
+/// The commit checked out in a worktree: `rev-parse HEAD`.
+pub fn head_commit(cmd: &dyn Cmd, path: &str, worktree: &Path) -> Result<String, String> {
+    git(cmd, path, worktree, &["rev-parse", "HEAD"])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +67,16 @@ mod tests {
         assert_eq!(
             fake.calls()[0],
             "git -C /r symbolic-ref --short refs/remotes/origin/HEAD"
+        );
+    }
+
+    #[test]
+    fn head_commit_is_trimmed() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /wt rev-parse HEAD", CmdOutput::ok("abc123\n"));
+        assert_eq!(
+            head_commit(&fake, "/bin", Path::new("/wt")).unwrap(),
+            "abc123"
         );
     }
 

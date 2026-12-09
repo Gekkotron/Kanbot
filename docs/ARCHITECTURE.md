@@ -90,6 +90,7 @@ src/
   domain/                 pure, no I/O: status.rs (normalize, aliases), priority.rs,
                           ids.rs, actor.rs, links.rs, ci.rs (ci_state, both inputs),
                           glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN),
+                          stopped.rs (API error stops, transient kinds),
                           retry.rs (retry count and delays)
   store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
                           tasks.rs, projects.rs, history.rs, attachments.rs,
@@ -106,16 +107,19 @@ src/
                           workers get a new agent), start.rs (claim,
                           brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
                           caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks),
-                          backoff.rs, forced.rs (forced start requests)
+                          backoff.rs, forced.rs (forced start requests), awake.rs (sleep
+                          assertion while workers run)
   review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
                           start.rs (detached spawn), serve.rs (queue loop, CI sweep),
                           hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
                           cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
                           fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs,
-                          retry.rs (transient blocks retried)
+                          retry.rs (transient blocks retried), recheck.rs (Recheck
+                          button: blocked cards with a merged PR to Done, retries now)
   plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
+                          awake.rs (caffeinate, systemd-inhibit),
                           claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
   service.rs              launchd plist / systemd unit
@@ -128,9 +132,18 @@ Main dependencies (versions and minor choices are up to the implementation):
 - rusqlite (bundled SQLite) with r2d2/r2d2_sqlite
 - serde/serde_json, clap, tracing
 - rmcp (stdio and streamable HTTP; needs Rust 1.88, the crate's minimum)
-- rust-embed, utoipa, chrono/chrono-tz, regex, sha1/sha2, directories. The stdio MCP's kick
+- rust-embed, utoipa, chrono, tz-rs, regex, sha1/sha2, directories. The stdio MCP's kick
   is a hand-written HTTP/1.1 POST over a plain socket (no HTTP client crate, no TLS), which
   keeps `kanbot mcp` small; it only supports `http://` URLs.
+- Footprint rules (goal 6, `scripts/memcheck.sh` in CI on Linux and macOS):
+  - No dependency that links CoreFoundation on macOS (about 4 MB per process): chrono
+    uses the `now` feature, not `clock`.
+  - No large static tables with pointers: on Linux each pointer is a relocation, and
+    the pages holding them are dirtied at start-up in every process. Time zones are read
+    from the system tz database (`$TZDIR`, else `/usr/share/zoneinfo`) when asked for,
+    not compiled in (`src/domain/zone.rs`).
+  - `build.rs` packs relative relocations (DT_RELR) for native glibc builds on glibc
+    2.36 or later.
 
 ### Conventions
 
@@ -178,8 +191,8 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`. This is the per-card sync
-  memo.
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`. This is the
+  per-card sync memo.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
   `<data dir>/*-main-agent-state.json` files exist (the JSON worker files of an existing
@@ -306,6 +319,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
+- **Recheck of blocked cards** (`review/recheck.rs`; BEHAVIOR.md, A.2.9) runs only when a person
+  clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
+  review block is retried at once instead of after its delay, and the rest stay blocked. The
+  board shows each blocked card's reason (its latest move into Blocked).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.

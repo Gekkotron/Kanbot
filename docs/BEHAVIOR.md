@@ -85,6 +85,14 @@ Kanbot-specific behavior in one place:
   dispatch:{...same}}` (503 if the runner is missing).
 - `POST /api/autopilot/run` runs one sync + dispatch pass and returns `{"result": str}`; 409 when
   a pass is already running or the autopilot is off.
+- Sleep assertion: after every sync and dispatcher pass, while at least one `workers` row is
+  `running`, the board holds one assertion that keeps the machine from idle-sleeping, and ends
+  it (`kill -TERM <pid>`) once none runs; it is started again if it died. macOS: `caffeinate -i
+  -w <board pid>`; Linux: `systemd-inhibit --what=idle:sleep --who=kanbot --why="kanbot workers
+  running" --mode=block tail --pid=<board pid> -f /dev/null`; other systems: none. Started
+  detached (output in `<data dir>/logs/awake.log`); both wait on the board's pid, so they end
+  with it. A failed start is logged once and retried each pass. Closing a laptop's lid still
+  sleeps it: a worker mid-reply then stops on an API error (A.1.4).
 - The previous `POST /api/autopilot/tick` and the `main` and `tick` status fields are not
   served.
 
@@ -110,10 +118,12 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
 2. Find worker: `se agents list --worktree <entry.worktree> --output json` -> `response.agents[]`.
    Exit nonzero with `error.code=="not_found"` => no agent. Other failure => card skipped this
    pass (exception logged). Pick: if entry.`target` set, the agent whose `stable_target_id ==
-   target`; else if exactly one agent with `provider_key=="claude"` use it (restart recovery);
-   with no target, first claude agent. If a different `stable_target_id` is found than stored:
-   update the worker row's `target=<new>` (in one transaction, only if worktree and old target
-   are unchanged) and use it.
+   target`; else the one `claude` agent whose `label` starts with the same card id as the
+   worker's label (a worktree may also hold an idle Claude Code tab); else if exactly one
+   agent with `provider_key=="claude"` use it (restart recovery); with no target, first claude
+   agent. If a `stable_target_id` is found that differs from the stored one (or none is
+   stored, as after a `layout run` that gave none): update the worker row's `target=<new>`
+   (in one transaction, only if worktree and old target are unchanged) and use it.
 3. Last text: `se agent read --worktree <wt> --to id:<stable_target_id> --last 1 --output json`
    -> `response.targets[0].messages[-1].text`.
 4. Worker state (`worker_state`): no agent -> `gone`; raw `state` map {working->working,
@@ -131,24 +141,27 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    check value = first non-empty of `conclusion`, `state`, `status`, uppercased; any in
    {FAILURE, ERROR, CANCELLED, TIMED_OUT} -> `failure`; all in {SUCCESS, SKIPPED, NEUTRAL} ->
    `success`; else `pending`.
-7. If state == question: load the card history (`limit=100`, `.items[]`).
+7. If state is question or idle: load the card history (`limit=100`, `.items[]`).
 8. Plan (pure `plan_card`), memo per card in `worker_sync` (see A.1.5).
    - Status payload `PUT /api/tasks/{id}/agent-status`: `{"state","detail","worktree","pr_url","pr_number","ci"}`;
      `detail` = question capped to 2000 chars (`text[:1999]+"…"`) only when state==question,
      else null; `worktree` = basename of path. Put only if sha1(json sorted keys of payload) !=
      memo.pushed OR no `pushed_at` OR age >= HEARTBEAT=120 s (the heartbeat keeps the board's
      NEEDS_ME staleness window of 300 s alive).
-   - Question relay (A.1.4).
+   - Question relay, comment relay and resume (A.1.4).
    - Local macOS notification (`osascript -e 'display notification "<msg>" with title "Kanban"'`)
      on state change into `question` ("<id>: worker asks a question") or `approval` ("<id>:
      worker needs approval"). Best effort.
 9. Execute in order, checkpointing the memo after irreversible steps: PUT status; for each
    comment `POST /api/tasks/{id}/comment {"text"}` then persist q_key,q_at,relayed=[],delivered=false;
-   if relay text: re-read the agent and last text, re-verify the state is still `question` with
-   the same extracted question, then `se agent send --worktree <wt> --to id:<tid> --prompt
-   <text> --output json` (not_found => false); success -> persist q_key,q_at,relayed,delivered
-   and comment `"↪ sent to the worker"`; else comment `"not delivered: the worker is no longer
-   waiting"`.
+   if a text to send: re-read the agent and last text, re-verify the state is still `question`
+   with the same extracted question (for an idle worker: still `idle` with the same last
+   message, i.e. sha1 == q_key), then `se agent send --worktree <wt> --to id:<tid> --prompt
+   <text> --output json` (not_found => false); success -> persist
+   q_key,q_at,relayed,delivered,resumed, comment `"↻ resumed after: <error line>"` if it was a
+   resume and `"↪ sent to the worker"` if it carried comments; else, if it carried comments,
+   comment `"not delivered: the worker is no longer waiting"` (a resume alone that is no longer
+   needed says nothing).
 
 ### A.1.4 Worker question relay
 - Marker: line starting with `QUESTION FOR HUMAN:` (case-sensitive, at line start).
@@ -163,16 +176,42 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (exact string; agent and automation comments never count), `id` not in memo.relayed, `ts >
   q_at`; sorted by (ts,id); texts joined with `"\n\n"`. Sent once per episode (`delivered`
   latch) as `"Answer from the human (via the board) to your question: " + text`.
-- Leaving question state resets q_key/q_at/delivered, except for `gone`: a worker that is gone
-  keeps its episode, because super.engineering may bring the same conversation back (after a
-  restart, once its tab is opened), still asking. The same last message then gives the same
-  key, so there is no second "❓ Worker asks" comment, and an answer given while it was gone
-  is relayed as usual. (Kanbot; agent-kanban reset the episode on `gone` too.)
+- An idle worker (finished or stopped on an error) also waits: the same episode rule applies
+  with `q_key = sha1(last_text)` (sha1 of "" when empty) and no comment when it starts; q_at is
+  when the sync first saw that last message. Human comments after q_at (same `relay_text`
+  rule) are sent once per episode as `"Message from the human (via the board): " + text`.
+  Only to a worker whose `workers` row is `running` (a released worker's tab gets nothing; a
+  question is still relayed as above).
+- Leaving the question and idle states (working, approval, unknown) resets
+  q_key/q_at/delivered, except for `gone`: a worker that is gone keeps its episode, because
+  super.engineering may bring the same conversation back (after a restart, once its tab is
+  opened), still asking. The same last message then gives the same key, so there is no second
+  "❓ Worker asks" comment, and an answer given while it was gone is relayed as usual. (Kanbot;
+  agent-kanban reset the episode on `gone` too.)
 - A terminal worker's sleeping conversation cannot be reached from the CLI: `se agent send
   --to id:conv:claude:<id>` answers `not_found` and `se chat send` asks to open it on the
   desktop. `se chat list` shows a terminal worker's conversation as `sleeping` even while it
   runs. So a worker se has not restored is reached through the resume (A.1.8 step 5).
-- States used by the board: working|question|approval|idle|gone|unknown.
+- States used by the board: working|question|approval|idle|gone|unknown. The sync sets
+  `detail` for `question` (the question) and for `idle` when the worker's last message starts
+  with `API Error` (that line): the worker stopped on an error instead of finishing.
+- Resume after a transient error (only a `running` worker, idle, whose last message's first
+  non-empty line starts with `API Error`): the error is transient when (case-insensitive) it
+  contains `went to sleep` (kind `sleep`), `overloaded` or `API Error: 529` (`overloaded`),
+  `timed out` or `timeout` (`timeout`), `connection error|connection reset|connection
+  refused|econnreset|socket hang up|fetch failed|network error` (`connection`), or a 5xx status
+  right after the prefix (`API Error: 5xx`, `API Error (5xx`) or `internal server error|bad
+  gateway|service unavailable|gateway timeout` (`server`). If memo.`resumed` != that kind: send
+  `"Your last turn ended on a transient API error. Continue from where you stopped: check git
+  status first, then carry on with the task."`, set `resumed=<kind>`, and comment `"↻ resumed
+  after: <error line>"` once sent. The same kind again in a row is not resent: the card shows
+  the worker stopped. The kind, not the whole line, keys it, because a request id in the
+  message would make every error look new. Another kind is resumed once more. A turn that ends
+  normally (idle without an error, or a question) clears `resumed`; working, approval, gone,
+  unknown and a non-transient error keep it. Other errors (content filter, bad request, usage
+  limit...) are never resent: the worker shows stopped until a person acts.
+- When a resume and comments are due in the same pass, one text goes: the resume text, a blank
+  line, then the message text.
 - Nothing but the card's owner answers a question; there is no automatic answering.
 
 ### A.1.5 State
@@ -183,7 +222,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   row; its current worker is its newest row.
 - `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
-  `pr_number`, `ci`.
+  `pr_number`, `ci`, `resumed` (kind of the transient error last resumed after; added to the v14
+  table later, idempotently and without a version bump, so a v14 file from an older kanbot
+  gains it on open).
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
@@ -257,11 +298,20 @@ Per entry:
   ("uncommitted or unpushed work"); else delete.
 - merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
   (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
-- Actions: delete = `se worktree delete <item.id> --json` (never --force); if refused fall
-  through to `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)");
-  close failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
-- `seen == closed` re-check that again decides close: result closed, no se call. closed + failed
-  result stays `closed`.
+- Actions: delete = `se worktree delete <item.id> --json`; if refused fall through to
+  `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)"); close
+  failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
+- The one `--force` exception: a delete refused with an error containing `no upstream` (case
+  insensitive; the branch was pushed without `-u`) is retried as `se worktree delete <item.id>
+  --force --json`, but only when the work is verified to be on GitHub: `git -C <worktree>
+  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` for one of the card's PR urls (worker row, `pr` links, agent status; a card may carry an older PR first). Any
+  git/gh error or a mismatch means no force: close, reason `delete refused (...); not forced:
+  <why>` (e.g. `HEAD <8 chars> is not the PR head <8 chars>`). A forced delete that is refused
+  too closes with `...; forced delete refused (...)`. A forced delete that succeeds is `deleted`.
+  The worker brief tells workers to push with `git push -u origin <branch>`.
+- `seen == closed` re-check that again decides close: result closed, no se call. One that now
+  decides delete runs the actions above (so a merged, clean, no-upstream worktree is deleted).
+  closed + failed result stays `closed`.
 - Record `worktree_cleanup` + `cleanup_checked` (only if the row is unchanged since read). If the
   result equals the previous one, no comment. Comments (POST comment): `"worktree {name}
   deleted"`, `"worktree {name} closed, files kept on disk: {reason}"`, `"worktree {name} cleanup
@@ -314,7 +364,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
-     in a row: <error>` and releases the row `blocked`; nothing retries it.
+     in a row: <error>` and releases the row `blocked`; nothing retries it. A card in back-off
+     is simply skipped: no `se` call, no claim, no comment and no history row, however many
+     passes run in the window. A start that succeeds, or the block, clears its count. A
+     restart forgets the back-off.
    - On failure of step two (the worktree exists): the card moves to `blocked` with `autopilot:
      worktree <path> was created but the worker did not start: <error>`; the row keeps the
      worktree and is released `blocked`. It is never retried automatically.
@@ -500,8 +553,14 @@ failure the runner comments `review: could not start: <e>` and exits 1); all gh 
 start():
 1. `method = $KANBAN_MERGE_METHOD` (valid: merge|squash; "rebase" never).
 2. Fetch the card; if not testing/archived -> comment `review: card is <status>[ (archived)], not
-   Testing`, exit 0. PR url = `card.agent.pr_url` else first `links[type=pr]`; none -> `review:
-   card has no PR`, exit 0.
+   Testing`, exit 0. PR candidates = `card.agent.pr_url`, then every `links[type=pr]` (no
+   repeats); none -> `review: card has no PR`, exit 0. Kanbot only: the project repo is `owner/repo`
+   of `git -C <project.path> remote get-url origin` (https, `ssh://` or scp-style, an SSH host
+   alias `github.com-*` counts as GitHub). When it is known, candidates whose PR repo differs
+   (case-insensitive) are not reviewed: one comment lists them, a line each, `review: PR in
+   another repo, review it there: <url>`; the PR url is the first remaining candidate; none left
+   -> those lines plus `review: no PR of <owner/repo> on this card, nothing to merge`, exit 0
+   (the card stays in Testing). Origin unknown -> the first candidate, as agent-kanban does.
 3. URL must match `https://github.com/<owner>/<repo>/pull/<n>` and owner (case-insens.) ==
    gh_user, else comment `review: refused, <repo> is not owned by <user>`, exit 0.
 4. mode auto and project.auto_merge off -> comment `review: auto-merge was turned off, not
@@ -656,6 +715,25 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
 
+### A.2.9 Recheck of blocked cards (on request: `POST /api/projects/{id}/recheck-blocked`)
+A person asks for it with the Recheck button of the Blocked column. Needs the review queue (503
+`review queue not started` otherwise); 404 for an unknown project. `autopilot_enabled` is not
+needed. For each card of the project in `blocked`, not archived:
+- The reason is the comment of its latest move into `blocked` (null when there is none).
+- PR (the agent status's `pr_url`, else the first `pr` link) and `KANBAN_GH_USER` set: `gh pr
+  view <url> --json state`. `MERGED`: the card moves `blocked -> done` (`expected_from:
+  blocked`, actor = the request's actor, comment `recheck: PR <url> is already merged`); action
+  `done`. `CLOSED`: action `left`, nothing moves. This runs even while `automation_paused` is set.
+  A `gh` failure is added to the note and the recheck goes on.
+- Else, a transient review block (A.2.8 candidate) whose 5 retries are not spent: unless
+  `automation_paused` is set, the next retry runs now, without waiting for its delay (the same
+  move, comment, `command_runs` reset and review as A.2.8); action `retried`. Retries spent,
+  paused, or the review could not restart: action `left`.
+- Any other card: action `left`, with a note on what a person can do.
+- Response `{checked: n, items: [{id, title, action: done|retried|left, reason, note}]}`.
+- The board (B.2.3) gives each card in `blocked` a `blocked_reason`: `{comment, actor, ts}` of
+  that latest move into `blocked`, or null; the UI shows its first line under the card title.
+
 ## A.3 Agents, live updates and stats
 
 ### A.3.1 `GET /api/agents`
@@ -665,7 +743,8 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}}`.
   There is no `main` field.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
-    state in {question, approval} and not stale. Workers sorted needs-me first, then `started`.
+    state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
+    error), and not stale. Workers sorted needs-me first, then `started`.
 - `task_agent_status` table: `task_id PK, state (working|question|approval|idle|gone|unknown),
   detail, worktree, pr_url, pr_number, ci (none|pending|success|failure), source, updated_at`.
   Written by `PUT /api/tasks/{id}/agent-status` (ephemeral: no history row, no event; then
@@ -699,6 +778,8 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   blocked, cancelled}, or testing with a PR link) -> (start, now), counts in `running`; else
   `ended` if present (exact); else end = first later move in {testing, uat, done, blocked,
   cancelled}, else card `moved_at` if > start else zero length; inexact.
+- Zones are IANA names read from the system tz database (`$TZDIR`, else
+  `/usr/share/zoneinfo`); a name that is not `Area/City` style or has no zone file is UTC.
 - Periods `today` (local midnight of tz), `7d`, `30d` (rolling from now), `all`; `daily` last 30
   local days (`DAYS=30`) with plain values per metric; `projects` per-project table
   (non-archived; empty when filtered) with totals per period. A count in a range is exact only if
@@ -735,6 +816,9 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   --abbrev-ref HEAD`, `log --first-parent --format=%s A..HEAD`, `push origin HEAD:H`, `checkout
   --detach origin/H`, `worktree remove --force`, `worktree prune`.
 - osascript notifications (best effort, macOS).
+- Sleep assertion (A.1.2): `caffeinate -i -w <pid>` (macOS), `systemd-inhibit
+  --what=idle:sleep --who=kanbot --why=kanbot workers running --mode=block tail --pid=<pid> -f
+  /dev/null` (Linux), ended with `kill -TERM <pid>`.
 - Board REST used by the autopilot and review: the project list, settings, the board, `GET
   /api/tasks/{id}?history_limit=0`, `GET /api/tasks/{id}/history?limit=100`; `PUT|DELETE
   /api/tasks/{id}/agent-status`; `POST /api/tasks/{id}/comment|move|links`. Move body
@@ -808,7 +892,8 @@ source, updated_at). Ephemeral worker status; never written to history.
   12): add projects.priority, `UPDATE projects SET priority='high' WHERE high_priority != 0` if the
   old column exists, bump. v13 (BEGIN IMMEDIATE): drop projects.high_priority if present (ignore
   OperationalError), bump to 13.
-- v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`.
+- v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`; later
+  `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14).
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
   v14 adds tables only, so an older server can still be started on the same file as a rollback.
 
@@ -905,8 +990,9 @@ counter is global across projects.
 - Project public JSON: id,name,color,icon,sort_order,archived(bool),created_at,path,task_counts{status:n}
   (non-archived tasks only),total_tasks,needs_me,auto_merge(bool),max_workers,priority,description,goal,
   and `problem` (the autopilot problem text, absent or null when there is none). `needs_me` =
-  count of non-archived tasks with agent state in (question, approval) and agent `updated_at >=
-  now-300s`. List order: `sort_order, name`; archived hidden unless include_archived.
+  count of non-archived tasks with agent state in (question, approval), or `idle` with a
+  non-empty `detail` while the card has a running worker (stopped on an error), and agent
+  `updated_at >= now-300s`. List order: `sort_order, name`; archived hidden unless include_archived.
 - Agent status JSON: task_id,state,detail,worktree,pr_url,pr_number,ci,source,updated_at.
 
 ### B.1.7 Archive semantics
@@ -1003,7 +1089,7 @@ Body shapes: Task = the task JSON in B.1.6.
 
 | Method + path | Body / query | Response | Errors / side effects |
 |---|---|---|---|
-| GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
+| GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count); cards in `blocked` also carry blocked_reason{comment,actor,ts}\|null (A.2.9) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
 | GET /api/projects | include_archived=false | `{projects:[public]}` | |
 | POST /api/projects | `{id,name,color?,icon?,sort_order?,path?,description?(≤4000),goal?(≤2000)}` | 201 project | id regex `^[a-z][a-z0-9-]{1,31}$` else 400; duplicate 409 `project {id} already exists`; path normalized (`~` expand + absolute, "" → null, no existence check); description/goal stripped; live `{type:"project",id}` |
 | PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal | project | 404; path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; live project |
@@ -1034,6 +1120,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/tasks/{id}/blockers | `{blocker_ids:[..]}` | `{ok:true,blockers:[..]}` | 404; 400 unknown/self/cycle |
 | PUT /api/tasks/{id}/agent-status | `{state,detail?,worktree?,pr_url?,pr_number?,ci?="none"}` | the agent status object | 404; 400 bad state/ci/detail>2000. source = actor. Publishes `{type:"agent",id}`; runs `maybe_auto_review`. No history row |
 | DELETE /api/tasks/{id}/agent-status | | `{ok:true,deleted:bool}` | 404; publishes agent |
+| POST /api/projects/{id}/recheck-blocked | none | `{checked,items:[{id,title,action,reason,note}]}` (A.2.9) | 404 project; 503 `review queue not started`; may move cards to done (actor = request actor) and restart reviews |
 | POST /api/tasks/{id}/review | | `{ok:true,result:str,queued:{rule,position}\|null}` | 404; 409 with the refusal reason (archived / not in testing / no PR / already queued) |
 | POST /api/tasks/{id}/attachments | raw body = image bytes (Content-Type ignored); q: filename (≤255) | 201 attachment JSON | 413 if Content-Length or streamed bytes >10 MiB (`image is over the 10 MB limit`); 400 not an image / 20 per card; 404 task. Live task action "attach" |
 | GET /api/tasks/{id}/attachments/{att} | | file bytes, `Content-Type` = stored mime | headers `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=31536000, immutable`, `Content-Disposition: inline`; 404 `image {att} not found on {task}` |
@@ -1209,8 +1296,8 @@ immediately).
 | Area | Features | API |
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
-| Sidebar | project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle | GET /api/projects; (agents data) |
-| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chips with stale 5 min, CI icons, worker/working animation, queued/running chips, attachments count), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived= |
+| Sidebar | project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
+| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
@@ -1250,6 +1337,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
 6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
    comment, history render, archive, approve, copy link, worker panel, field fit.
 7. `review.js`: review button, auto-merge toggle, queued chips, `refreshOpenReview`.
+   `blocked.js`: the blocked reason line of a card and the Blocked column's Recheck button.
 8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
 9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).
 10. `project-modal.js`: project create/edit, source wizard (plan candidates, tabs), connect, folder

@@ -1,8 +1,10 @@
 /* The board: columns, cards, collapse, quick-add, drag-drop and loading. */
 
-import { $, $$, STATUS_TITLE, AGE_COLUMNS, saveCollapsed, state, api, toast, escapeHTML, localTime, ageLabel, elapsedShort, AGENT_ICON, CI_ICON, agentStale, safeUrl, emit } from "./core.js";
+import { $, $$, STATUS_TITLE, AGE_COLUMNS, saveCollapsed, state, api, toast, escapeHTML, localTime, ageLabel, elapsedShort, emit } from "./core.js";
 import { renderTaskCount, matchesFilters } from "./filters.js";
+import { cardWorkState, agentChipsHTML, agentDetailLine } from "./agent-status.js";
 import { queuedChipHTML } from "./review.js";
+import { blockedReasonLine, blockedReasonTitle, recheckBlocked } from "./blocked.js";
 import { navigateTo } from "./router.js";
 import { updateNeedsMe, loadProjects } from "./sidebar.js";
 
@@ -41,6 +43,7 @@ export function render(board) {
         <span class="col__chevron">▾</span>
         <span class="col__title">${escapeHTML(col.title)}</span>
         <span class="col__count">${list.length}</span>
+        ${col.id === "blocked" && list.length > 0 ? `<button class="col__recheck" title="Recheck the blocked cards: a merged PR moves its card to Done, a review stopped by a transient failure restarts now">↻ Recheck</button>` : ""}
         <button class="col__quickadd" title="Quick add (n)" aria-label="Add">+</button>
       </header>
       <div class="col__list" data-status="${col.id}"></div>
@@ -64,9 +67,16 @@ export function render(board) {
     });
     // col head click toggles collapse
     colEl.querySelector(".col__head").addEventListener("click", (e) => {
-      if (e.target.closest(".col__quickadd")) return;
+      if (e.target.closest(".col__quickadd, .col__recheck")) return;
       toggleColCollapse(col.id, list.length > 0);
     });
+    const recheck = colEl.querySelector(".col__recheck");
+    if (recheck) {
+      recheck.addEventListener("click", (e) => {
+        e.stopPropagation();
+        recheckBlocked(drawn, recheck);
+      });
+    }
     colEl.querySelector(".col__quickadd").addEventListener("click", (e) => {
       e.stopPropagation();
       // If the column is collapsed — expand first, then open quickadd
@@ -122,31 +132,6 @@ export function restoreColumnScroll(saved) {
 // One lap of the working-card light. Must match --trace-duration in styles.css.
 export const TRACE_MS = 2600;
 
-// "working" when a job, a worker or a fresh agent report is on the card;
-// "stale" when the only signal is an agent "working" report gone quiet.
-export function cardWorkState(t) {
-  if ((t.running || []).length > 0 || (t.worker && t.worker.started)) return "working";
-  if (t.agent && t.agent.state === "working") return agentStale(t.agent) ? "stale" : "working";
-  return null;
-}
-
-export function agentChipsHTML(a) {
-  if (!a) return "";
-  const stale = agentStale(a);
-  const suffix = stale ? " · stale: sync not running?" : "";
-  const cls = stale ? " is-stale" : "";
-  let out = "";
-  if (a.state !== "gone" && AGENT_ICON[a.state]) {
-    const title = `${a.state} · ${a.worktree || "-"} · updated ${localTime(a.updated_at)}${suffix}`;
-    out += `<span class="chip chip--agent chip--agent-${escapeHTML(a.state)}${cls}" title="${escapeHTML(title)}">${AGENT_ICON[a.state]}</span>`;
-  }
-  if (a.pr_number != null && CI_ICON[a.ci]) {
-    const title = `PR #${a.pr_number} · CI ${a.ci}${suffix}`;
-    out += `<span class="chip chip--pr chip--pr-${escapeHTML(a.ci)}${cls}" data-pr-url="${escapeHTML(safeUrl(a.pr_url))}" title="${escapeHTML(title)}">#${escapeHTML(String(a.pr_number))} ${CI_ICON[a.ci]}</span>`;
-  }
-  return out;
-}
-
 // Same glyphs as the project markers in the sidebar: ▲ above normal, ▼ below.
 export const PRIO_CHIP = {
   critical: ["▲▲ CRIT", "Critical priority"],
@@ -186,11 +171,12 @@ export function cardEl(t) {
       ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
       ${t.attachments > 0 ? `<span class="chip chip--images" title="${t.attachments} image${t.attachments === 1 ? "" : "s"}">\u{1F5BC} ${t.attachments}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
-      ${agentChipsHTML(t.agent)}
+      ${agentChipsHTML(t)}
       ${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">\u23F1 ${elapsedShort(t.worker.started)}</span>` : ""}
     </div>
     <div class="card__title">${escapeHTML(t.title)}</div>
-    ${t.agent && t.agent.state === "question" && t.agent.detail ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(t.agent.detail.split("\n")[0])}</div>` : ""}
+    ${agentDetailLine(t) ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(agentDetailLine(t))}</div>` : ""}
+    ${blockedReasonLine(t) ? `<div class="card__question card__blocked" title="${escapeHTML(blockedReasonTitle(t))}">⛔ ${escapeHTML(blockedReasonLine(t))}</div>` : ""}
     ${t.external_blocker ? `<div class="card__meta"><span class="card__blocker" title="${escapeHTML(t.external_blocker)}">${escapeHTML(t.external_blocker)}</span></div>` : ""}
   `;
   const pr = div.querySelector(".chip--pr");

@@ -15,7 +15,8 @@ Node is a development tool only: users never need it.
 
 Contract tests compare Kanbot with answers recorded from the Python board
 (`tests/contract/`); `scripts/record_contract.py` re-records them. `scripts/memcheck.sh`
-checks the memory targets (idle board under 20 MB, `kanbot mcp` under 8 MB).
+checks the memory targets (idle board under 20 MB, `kanbot mcp` under 8 MB); CI runs it
+on Linux and macOS, and `MEMCHECK_VERBOSE=1` prints where the memory goes (Linux).
 
 ## Releasing
 

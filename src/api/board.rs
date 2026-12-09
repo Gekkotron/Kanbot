@@ -14,7 +14,7 @@ use crate::domain::status::{STATUSES, status_meta};
 use crate::store::projects;
 use crate::store::slots::Slot;
 use crate::store::tasks::{self, ListQuery};
-use crate::store::{agent_status, jobs, snapshot};
+use crate::store::{agent_status, history, jobs, snapshot};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -64,12 +64,13 @@ pub async fn get_board(
                         Some(std::slice::from_ref(&project_id)),
                     )?;
                     let (running, queued) = card_jobs(&jobs::list(c)?);
+                    let blocks = history::latest_blocks(c, &project_id)?;
                     let mut by_status: Map<String, Value> = STATUSES
                         .iter()
                         .map(|s| (s.to_string(), Value::Array(Vec::new())))
                         .collect();
                     for t in &cards {
-                        let card = json!({
+                        let mut card = json!({
                             "id": t.id,
                             "title": t.title,
                             "status": t.status,
@@ -88,6 +89,12 @@ pub async fn get_board(
                             "worker": slots.get(&t.id).map(worker_public),
                             "attachments": t.attachments.len(),
                         });
+                        if t.status == "blocked" {
+                            card["blocked_reason"] = blocks.get(&t.id).map_or(
+                                Value::Null,
+                                |r| json!({"comment": r.comment, "actor": r.actor, "ts": r.ts}),
+                            );
+                        }
                         let col = by_status
                             .entry(t.status.clone())
                             .or_insert_with(|| json!([]));

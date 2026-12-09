@@ -55,6 +55,23 @@ kanbot service status
 
 Coming from agent-kanban? See [docs/SWITCH.md](docs/SWITCH.md).
 
+## Updating
+
+From a checkout of this repository, one command pulls `main`, builds it, swaps the
+installed binary and restarts the service:
+
+```bash
+scripts/update.sh               # pull main, build, install, restart, wait for the board
+scripts/update.sh --no-pull     # build the checkout as it is
+scripts/update.sh --no-restart  # install only
+scripts/update.sh --rollback    # put back the previous build and restart
+```
+
+It installs next to the `kanbot` on your `PATH` (or `KANBOT_INSTALL_DIR`) and keeps the
+previous build as `kanbot.prev`. The new binary is copied beside the old one and renamed
+over it, so a review or MCP server that is running keeps its file. From a release instead,
+run the install one-liner above again, then restart the service.
+
 ## Building from source
 
 ```bash

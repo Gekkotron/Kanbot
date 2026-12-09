@@ -26,31 +26,7 @@ pub fn tool_path(se_bin: &Path) -> String {
     )
 }
 
-/// One agent of `se agents list`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeAgent {
-    pub state: String,
-    pub stable_target_id: Option<String>,
-    pub provider_key: Option<String>,
-}
-
-/// The worker among a worktree's agents: the one whose id is `target`; with no target the
-/// first `claude` agent. When `target` matches nothing (super.engineering ids expire when
-/// the app restarts) the sole `claude` agent, never a guess among several.
-pub fn pick_agent(agents: &[SeAgent], target: Option<&str>) -> Option<SeAgent> {
-    let claude: Vec<&SeAgent> = agents
-        .iter()
-        .filter(|a| a.provider_key.as_deref() == Some("claude"))
-        .collect();
-    match target.filter(|t| !t.is_empty()) {
-        None => claude.first().map(|a| (*a).clone()),
-        Some(t) => agents
-            .iter()
-            .find(|a| a.stable_target_id.as_deref() == Some(t))
-            .or_else(|| (claude.len() == 1).then(|| claude[0]))
-            .cloned(),
-    }
-}
+pub use super::se_agent::{SeAgent, parse_agents, pick_agent};
 
 /// Every dict with `id`, `project_id` and `path` in a `se workspace list --json` answer.
 pub fn workspace_items(data: &Value) -> Vec<Value> {
@@ -249,27 +225,16 @@ impl<'a> Se<'a> {
     }
 
     /// The worker in `worktree` (see [`pick_agent`]); `None` when there is no workspace.
-    pub fn agent(&self, worktree: &str, target: Option<&str>) -> Result<Option<SeAgent>, String> {
+    pub fn agent(
+        &self,
+        worktree: &str,
+        target: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<Option<SeAgent>, String> {
         let Some(data) = self.call(&["agents", "list", "--worktree", worktree])? else {
             return Ok(None);
         };
-        let agents: Vec<SeAgent> = data
-            .pointer("/response/agents")
-            .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .map(|a| {
-                        let text = |k: &str| a.get(k).and_then(Value::as_str).map(String::from);
-                        SeAgent {
-                            state: text("state").unwrap_or_default(),
-                            stable_target_id: text("stable_target_id"),
-                            provider_key: text("provider_key"),
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(pick_agent(&agents, target))
+        Ok(pick_agent(&parse_agents(&data), target, label))
     }
 
     /// The worker's last message: `se agent read ... --last 1`.
@@ -319,9 +284,16 @@ impl<'a> Se<'a> {
         self.call_json(&["workspace", "list"], timeout)
     }
 
-    /// `se worktree delete <id> --json` (never `--force`).
+    /// `se worktree delete <id> --json`.
     pub fn worktree_delete(&self, id: &str) -> Result<(), String> {
         self.call_json(&["worktree", "delete", id], WORKTREE_TIMEOUT)
+            .map(|_| ())
+    }
+
+    /// `se worktree delete <id> --force --json`: only after the caller has checked that the
+    /// work is on GitHub (docs/BEHAVIOR.md, A.1.7).
+    pub fn worktree_delete_force(&self, id: &str) -> Result<(), String> {
+        self.call_json(&["worktree", "delete", id, "--force"], WORKTREE_TIMEOUT)
             .map(|_| ())
     }
 

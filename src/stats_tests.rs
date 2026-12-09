@@ -30,7 +30,7 @@ fn projects() -> Vec<(String, String)> {
 }
 
 fn run(rows: &Rows, slots: &[Slot], project: Option<&str>) -> Value {
-    compute(rows, slots, &projects(), at(NOW), Tz::UTC, project)
+    compute(rows, slots, &projects(), at(NOW), &Zone::utc(), project)
 }
 
 fn all(v: &Value, period: &str, key: &str) -> Value {
@@ -268,7 +268,7 @@ fn an_unknown_end_is_the_next_finishing_move_or_the_card_time_or_nothing() {
         &[slot("p", "a", false, started, None)],
         &[],
         at("2026-12-20T12:00:00+00:00"),
-        Tz::UTC,
+        &Zone::utc(),
         None,
     );
     assert_eq!(all(&v, "today", "agent_hours")["exact"], true);
@@ -354,7 +354,7 @@ fn prs_opened_is_dated_by_the_first_testing_move_and_is_an_estimate() {
         &[],
         &[],
         at("2026-12-20T12:00:00+00:00"),
-        Tz::UTC,
+        &Zone::utc(),
         None,
     );
     assert_eq!(
