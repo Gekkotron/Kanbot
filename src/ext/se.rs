@@ -284,9 +284,16 @@ impl<'a> Se<'a> {
         self.call_json(&["workspace", "list"], timeout)
     }
 
-    /// `se worktree delete <id> --json` (never `--force`).
+    /// `se worktree delete <id> --json`.
     pub fn worktree_delete(&self, id: &str) -> Result<(), String> {
         self.call_json(&["worktree", "delete", id], WORKTREE_TIMEOUT)
+            .map(|_| ())
+    }
+
+    /// `se worktree delete <id> --force --json`: only after the caller has checked that the
+    /// work is on GitHub (docs/BEHAVIOR.md, A.1.7).
+    pub fn worktree_delete_force(&self, id: &str) -> Result<(), String> {
+        self.call_json(&["worktree", "delete", id, "--force"], WORKTREE_TIMEOUT)
             .map(|_| ())
     }
 

@@ -161,7 +161,7 @@ mod tests {
             "Commit as Bot Name <bot@example.test>: `git -c user.name=Bot Name -c user.email=bot@example.test commit`."
         ));
         assert!(b.contains(
-            "Push your branch with `GH_TOKEN=$(gh auth token --user bot)` and open a PR"
+            "`git push -u origin <branch>` with `GH_TOKEN=$(gh auth token --user bot)` (the upstream must be set) and open a PR"
         ));
     }
 
@@ -177,7 +177,7 @@ mod tests {
             !b.contains("Commit as"),
             "no identity line without a git name"
         );
-        assert!(b.contains("Push your branch and open a PR with `gh pr create"));
+        assert!(b.contains("`git push -u origin <branch>` (the upstream must be set) and open a PR with `gh pr create"));
         assert!(!b.contains("GH_TOKEN"));
         assert!(!b.contains("Project goal"));
         assert!(!b.contains("Images"));
