@@ -697,6 +697,25 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
 
+### A.2.9 Recheck of blocked cards (on request: `POST /api/projects/{id}/recheck-blocked`)
+A person asks for it with the Recheck button of the Blocked column. Needs the review queue (503
+`review queue not started` otherwise); 404 for an unknown project. `autopilot_enabled` is not
+needed. For each card of the project in `blocked`, not archived:
+- The reason is the comment of its latest move into `blocked` (null when there is none).
+- PR (the agent status's `pr_url`, else the first `pr` link) and `KANBAN_GH_USER` set: `gh pr
+  view <url> --json state`. `MERGED`: the card moves `blocked -> done` (`expected_from:
+  blocked`, actor = the request's actor, comment `recheck: PR <url> is already merged`); action
+  `done`. `CLOSED`: action `left`, nothing moves. This runs even while `automation_paused` is set.
+  A `gh` failure is added to the note and the recheck goes on.
+- Else, a transient review block (A.2.8 candidate) whose 5 retries are not spent: unless
+  `automation_paused` is set, the next retry runs now, without waiting for its delay (the same
+  move, comment, `command_runs` reset and review as A.2.8); action `retried`. Retries spent,
+  paused, or the review could not restart: action `left`.
+- Any other card: action `left`, with a note on what a person can do.
+- Response `{checked: n, items: [{id, title, action: done|retried|left, reason, note}]}`.
+- The board (B.2.3) gives each card in `blocked` a `blocked_reason`: `{comment, actor, ts}` of
+  that latest move into `blocked`, or null; the UI shows its first line under the card title.
+
 ## A.3 Agents, live updates and stats
 
 ### A.3.1 `GET /api/agents`
@@ -1052,7 +1071,7 @@ Body shapes: Task = the task JSON in B.1.6.
 
 | Method + path | Body / query | Response | Errors / side effects |
 |---|---|---|---|
-| GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
+| GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count); cards in `blocked` also carry blocked_reason{comment,actor,ts}\|null (A.2.9) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
 | GET /api/projects | include_archived=false | `{projects:[public]}` | |
 | POST /api/projects | `{id,name,color?,icon?,sort_order?,path?,description?(≤4000),goal?(≤2000)}` | 201 project | id regex `^[a-z][a-z0-9-]{1,31}$` else 400; duplicate 409 `project {id} already exists`; path normalized (`~` expand + absolute, "" → null, no existence check); description/goal stripped; live `{type:"project",id}` |
 | PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal | project | 404; path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; live project |
@@ -1083,6 +1102,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/tasks/{id}/blockers | `{blocker_ids:[..]}` | `{ok:true,blockers:[..]}` | 404; 400 unknown/self/cycle |
 | PUT /api/tasks/{id}/agent-status | `{state,detail?,worktree?,pr_url?,pr_number?,ci?="none"}` | the agent status object | 404; 400 bad state/ci/detail>2000. source = actor. Publishes `{type:"agent",id}`; runs `maybe_auto_review`. No history row |
 | DELETE /api/tasks/{id}/agent-status | | `{ok:true,deleted:bool}` | 404; publishes agent |
+| POST /api/projects/{id}/recheck-blocked | none | `{checked,items:[{id,title,action,reason,note}]}` (A.2.9) | 404 project; 503 `review queue not started`; may move cards to done (actor = request actor) and restart reviews |
 | POST /api/tasks/{id}/review | | `{ok:true,result:str,queued:{rule,position}\|null}` | 404; 409 with the refusal reason (archived / not in testing / no PR / already queued) |
 | POST /api/tasks/{id}/attachments | raw body = image bytes (Content-Type ignored); q: filename (≤255) | 201 attachment JSON | 413 if Content-Length or streamed bytes >10 MiB (`image is over the 10 MB limit`); 400 not an image / 20 per card; 404 task. Live task action "attach" |
 | GET /api/tasks/{id}/attachments/{att} | | file bytes, `Content-Type` = stored mime | headers `X-Content-Type-Options: nosniff`, `Cache-Control: private, max-age=31536000, immutable`, `Content-Disposition: inline`; 404 `image {att} not found on {task}` |
@@ -1259,7 +1279,7 @@ immediately).
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
 | Sidebar | project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
-| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived= |
+| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
@@ -1299,6 +1319,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
 6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
    comment, history render, archive, approve, copy link, worker panel, field fit.
 7. `review.js`: review button, auto-merge toggle, queued chips, `refreshOpenReview`.
+   `blocked.js`: the blocked reason line of a card and the Blocked column's Recheck button.
 8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
 9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).
 10. `project-modal.js`: project create/edit, source wizard (plan candidates, tabs), connect, folder

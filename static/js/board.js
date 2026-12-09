@@ -4,6 +4,7 @@ import { $, $$, STATUS_TITLE, AGE_COLUMNS, saveCollapsed, state, api, toast, esc
 import { renderTaskCount, matchesFilters } from "./filters.js";
 import { cardWorkState, agentChipsHTML, agentDetailLine } from "./agent-status.js";
 import { queuedChipHTML } from "./review.js";
+import { blockedReasonLine, blockedReasonTitle, recheckBlocked } from "./blocked.js";
 import { navigateTo } from "./router.js";
 import { updateNeedsMe, loadProjects } from "./sidebar.js";
 
@@ -42,6 +43,7 @@ export function render(board) {
         <span class="col__chevron">▾</span>
         <span class="col__title">${escapeHTML(col.title)}</span>
         <span class="col__count">${list.length}</span>
+        ${col.id === "blocked" && list.length > 0 ? `<button class="col__recheck" title="Recheck the blocked cards: a merged PR moves its card to Done, a review stopped by a transient failure restarts now">↻ Recheck</button>` : ""}
         <button class="col__quickadd" title="Quick add (n)" aria-label="Add">+</button>
       </header>
       <div class="col__list" data-status="${col.id}"></div>
@@ -65,9 +67,16 @@ export function render(board) {
     });
     // col head click toggles collapse
     colEl.querySelector(".col__head").addEventListener("click", (e) => {
-      if (e.target.closest(".col__quickadd")) return;
+      if (e.target.closest(".col__quickadd, .col__recheck")) return;
       toggleColCollapse(col.id, list.length > 0);
     });
+    const recheck = colEl.querySelector(".col__recheck");
+    if (recheck) {
+      recheck.addEventListener("click", (e) => {
+        e.stopPropagation();
+        recheckBlocked(drawn, recheck);
+      });
+    }
     colEl.querySelector(".col__quickadd").addEventListener("click", (e) => {
       e.stopPropagation();
       // If the column is collapsed — expand first, then open quickadd
@@ -167,6 +176,7 @@ export function cardEl(t) {
     </div>
     <div class="card__title">${escapeHTML(t.title)}</div>
     ${agentDetailLine(t) ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(agentDetailLine(t))}</div>` : ""}
+    ${blockedReasonLine(t) ? `<div class="card__question card__blocked" title="${escapeHTML(blockedReasonTitle(t))}">⛔ ${escapeHTML(blockedReasonLine(t))}</div>` : ""}
     ${t.external_blocker ? `<div class="card__meta"><span class="card__blocker" title="${escapeHTML(t.external_blocker)}">${escapeHTML(t.external_blocker)}</span></div>` : ""}
   `;
   const pr = div.querySelector(".chip--pr");

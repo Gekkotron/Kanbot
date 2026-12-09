@@ -287,3 +287,33 @@ async fn openapi_lists_the_routes() {
         assert!(paths.contains_key(p), "{p}");
     }
 }
+
+#[tokio::test]
+async fn blocked_cards_say_why_they_are_blocked() {
+    let h = Harness::new();
+    let id = h.card("stuck", "testing");
+    let created_blocked = h.card("born blocked", "blocked");
+    let (code, _) = h
+        .req_with(
+            "POST",
+            &format!("/api/tasks/{id}/move"),
+            &[("x-kanban-actor", "agent:review")],
+            Some(json!({"to_status": "blocked", "comment": "review: claude timed out"})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, body) = h.get("/api/board?project=default").await;
+    let cards = body["tasks"]["blocked"].as_array().unwrap();
+    let card = |id: &str| cards.iter().find(|c| c["id"] == id).unwrap().clone();
+    let why = &card(&id)["blocked_reason"];
+    assert_eq!(keys(why), ["comment", "actor", "ts"]);
+    assert_eq!(why["comment"], "review: claude timed out");
+    assert_eq!(why["actor"], "agent:review");
+    assert_eq!(card(&created_blocked)["blocked_reason"], json!(null));
+    // Only blocked cards carry the field.
+    let (_, body) = h.get("/api/board?project=default").await;
+    assert!(body["tasks"]["testing"].as_array().unwrap().is_empty());
+    h.card("other", "backlog");
+    let (_, body) = h.get("/api/board?project=default").await;
+    assert!(body["tasks"]["backlog"][0].get("blocked_reason").is_none());
+}

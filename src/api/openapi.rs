@@ -29,6 +29,7 @@ use super::{
         tasks::assign_task,
         tasks::archive_task,
         review::review_task,
+        review::recheck_blocked,
         tasks::add_comment,
         task_extras::add_link,
         task_extras::set_blockers,
