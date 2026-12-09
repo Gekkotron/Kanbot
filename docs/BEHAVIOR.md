@@ -1077,6 +1077,26 @@ kept as is) and returns the path.
   `done-as-cancelled`, `orphan-tasks`, `mcp-db-mismatch` (a project's `.mcp.json` with a Kanban
   MCP server whose env KANBAN_DB resolves elsewhere). The `fix` text is guidance; there are no
   automatic repair commands. Notes: project path missing; no .mcp.json in the project path.
+- Stale autopilot and review state (Kanbot, `maintenance_stale.rs`), after those problems and
+  in this order. Each `fix` starts with the built-in mechanism that should have cleared it
+  (`should have been ...`), so the bug is easy to file. Each `what` names at most 10 cards,
+  then `and N more`.
+  - `worker-slot-held`: `workers` rows in `running` whose card is done, uat or cancelled; they
+    count in the caps (A.1.6). Mechanism: the sync's auto-release (`release_finished`).
+  - `review-job-gone`: `command_jobs` rows in `running` with no pid, or whose
+    `ps -o lstart= -p <pid>` no longer equals `proc_start`. Mechanism: the review queue's
+    watcher and restore (A.2.2).
+  - `review-job-overdue`: a live running job whose `started_at` is more than
+    `RUN_DEADLINE_SEC` (7200 s) ago. Mechanism: the runner's deadline (A.2.3).
+  - `stale-worktree`: a worktree recorded on a released worker (newest row per worktree, no
+    running row on it) that is still on disk while its card is done or archived, and whose
+    `worktree_cleanup` is not `closed` (kept on purpose). Mechanism: worktree cleanup (A.1.7).
+  - `idle-in-progress`: a card in `in_progress`, not archived, with no running worker and no
+    move, history row or agent status for 24 h. Mechanism: the sync's re-open (A.1.6) or the
+    gone-worker check (A.1.8 step 5).
+
+  These checks only read the database and the file system. The one command they run is
+  `ps`, read-only.
 - `vacuum`: wal_checkpoint(TRUNCATE), VACUUM, checkpoint; prints before_mb/after_mb. Stop the
   server first.
 - Output is JSON, indent 2, non-ASCII kept as is.
