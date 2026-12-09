@@ -25,6 +25,14 @@ export function agentDetailLine(t) {
   return "";
 }
 
+// Whether the card needs a person: a fresh question, a permission, or a running worker that
+// stopped on an error. The server counts the same for the sidebar badges.
+export function needsMe(t) {
+  const a = t && t.agent;
+  if (!a || agentStale(a)) return false;
+  return a.state === "question" || a.state === "approval" || agentStopped(t);
+}
+
 // Whether a worker runs for the card right now.
 export function hasWorker(t) {
   return !!(t && t.worker && t.worker.started);

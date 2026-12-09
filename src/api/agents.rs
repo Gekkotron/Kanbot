@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use super::errors::{ApiError, ApiResult};
-use crate::domain::agent::NEEDS_ME_STALE_SECONDS;
+use crate::domain::agent::{NEEDS_ME_STALE_SECONDS, needs_person};
 use crate::domain::time::format_iso;
 use crate::store::agent_status::{self, AgentStatus};
 use crate::store::slots::running_slots;
@@ -21,7 +21,7 @@ fn needs_me(agent: &Option<AgentStatus>, stale: bool) -> bool {
     !stale
         && agent
             .as_ref()
-            .is_some_and(|a| matches!(a.state.as_str(), "question" | "approval"))
+            .is_some_and(|a| needs_person(&a.state, a.detail.as_deref()))
 }
 
 #[utoipa::path(get, path = "/api/agents", responses((status = 200, description = "Workers, jobs and counts")))]

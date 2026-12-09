@@ -43,7 +43,7 @@ test("assignee:<name> matches that assignee only", () => {
   assert.equal(matchesFilters(card({ assignee: "amy" }), "", f), false);
 });
 
-test("needs-me wants a fresh question or approval from the agent", () => {
+test("needs-me wants a fresh question, approval or stopped worker", () => {
   const f = new Set(["needs-me"]);
   assert.equal(matchesFilters(card({ agent: { state: "question", updated_at: fresh() } }), "", f), true);
   assert.equal(matchesFilters(card({ agent: { state: "approval", updated_at: fresh() } }), "", f), true);
@@ -51,6 +51,11 @@ test("needs-me wants a fresh question or approval from the agent", () => {
   const old = new Date(Date.now() - 3600000).toISOString();
   assert.equal(matchesFilters(card({ agent: { state: "question", updated_at: old } }), "", f), false);
   assert.equal(matchesFilters(card(), "", f), false);
+  const worker = { started: "2026-12-09T00:00:00Z" };
+  const stopped = { state: "idle", detail: "API Error: Your computer went to sleep mid-response.", updated_at: fresh() };
+  assert.equal(matchesFilters(card({ worker, agent: stopped }), "", f), true, "a stopped worker needs me");
+  assert.equal(matchesFilters(card({ agent: stopped }), "", f), false, "not once the worker is released");
+  assert.equal(matchesFilters(card({ worker, agent: { state: "idle", updated_at: fresh() } }), "", f), false);
 });
 
 test("chips combine with AND", () => {
