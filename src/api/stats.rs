@@ -45,7 +45,7 @@ pub async fn get_stats(
                     .collect();
                 Ok((rows, slots, table))
             })?;
-            let body = compute(&rows, &slots, &table, Utc::now(), tz, q.project.as_deref());
+            let body = compute(&rows, &slots, &table, Utc::now(), &tz, q.project.as_deref());
             Ok(Json(body))
         })
         .await

@@ -128,9 +128,18 @@ Main dependencies (versions and minor choices are up to the implementation):
 - rusqlite (bundled SQLite) with r2d2/r2d2_sqlite
 - serde/serde_json, clap, tracing
 - rmcp (stdio and streamable HTTP; needs Rust 1.88, the crate's minimum)
-- rust-embed, utoipa, chrono/chrono-tz, regex, sha1/sha2, directories. The stdio MCP's kick
+- rust-embed, utoipa, chrono, tz-rs, regex, sha1/sha2, directories. The stdio MCP's kick
   is a hand-written HTTP/1.1 POST over a plain socket (no HTTP client crate, no TLS), which
   keeps `kanbot mcp` small; it only supports `http://` URLs.
+- Footprint rules (goal 6, `scripts/memcheck.sh` in CI on Linux and macOS):
+  - No dependency that links CoreFoundation on macOS (about 4 MB per process): chrono
+    uses the `now` feature, not `clock`.
+  - No large static tables with pointers: on Linux each pointer is a relocation, and
+    the pages holding them are dirtied at start-up in every process. Time zones are read
+    from the system tz database (`$TZDIR`, else `/usr/share/zoneinfo`) when asked for,
+    not compiled in (`src/domain/zone.rs`).
+  - `build.rs` packs relative relocations (DT_RELR) for native glibc builds on glibc
+    2.36 or later.
 
 ### Conventions
 
