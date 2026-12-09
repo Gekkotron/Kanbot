@@ -36,19 +36,10 @@ jobs:
         continue-on-error: true
         env:
           MEMCHECK_VERBOSE: "1"
-      # TEMPORARY (T-384 experiment): relocations.
+      # TEMPORARY (T-384 experiment): packed relocations on top.
       - name: variants
         continue-on-error: true
         run: |
-          ldd --version | head -1; ld --version | head -1
-          readelf -S -W target/release/kanbot | awk '$2 ~ /^\./ {print}' | sort -k6 -r | head -20
-          readelf -S -W target/release/kanbot | grep -E "rela|relr|data.rel.ro|rodata|eh_frame"
-          for v in "relr:-C link-arg=-Wl,-z,pack-relative-relocs" "nopie:-C relocation-model=static"; do
-            name=${v%%:*}; flags=${v#*:}; dir="target/v-$name"
-            RUSTFLAGS="$flags" CARGO_TARGET_DIR="$dir" cargo build --release --quiet
-            echo "=== $name: $(stat -c %s "$dir/release/kanbot") bytes"
-            readelf -S -W "$dir/release/kanbot" | grep -E "rela|relr|data.rel.ro"
-            objdump -T "$dir/release/kanbot" | grep -o "GLIBC_[0-9A-Z_.]*" | sort -uV | tail -3
-            KANBOT_BIN="$dir/release/kanbot" MEMCHECK_VERBOSE=1 IDLE_SECS=2 scripts/memcheck.sh || true
-          done
-          objdump -T target/release/kanbot | grep -o "GLIBC_[0-9A-Z_.]*" | sort -uV | tail -3
+          readelf -S -W target/release/kanbot | grep -E "rela.dyn|data.rel.ro|rodata"
+          RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" CARGO_TARGET_DIR=target/v-relr cargo build --release --quiet
+          KANBOT_BIN=target/v-relr/release/kanbot MEMCHECK_VERBOSE=1 IDLE_SECS=2 scripts/memcheck.sh || true

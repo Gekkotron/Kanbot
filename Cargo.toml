@@ -14,7 +14,6 @@ categories = ["command-line-utilities", "development-tools"]
 [dependencies]
 axum = { version = "0.8.9", features = ["ws"] }
 chrono = { version = "0.4.45", default-features = false, features = ["now", "std"] }
-chrono-tz = "0.10.4"
 clap = { version = "4", features = ["derive"] }
 directories = "6.0.0"
 futures-util = "0.3.34"
@@ -34,6 +33,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "
 tower-http = { version = "0.7.1", features = ["cors"] }
 tracing = "0.1.44"
 utoipa = "5.5.0"
+tz-rs = "0.7.3"
 
 [dev-dependencies]
 assert_cmd = "2"

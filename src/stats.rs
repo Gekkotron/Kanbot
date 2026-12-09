@@ -8,11 +8,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, Duration, LocalResult, NaiveDate, Offset, TimeZone, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, Duration, LocalResult, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::domain::time::{format_iso, parse_iso};
+use crate::domain::zone::Zone;
 
 pub const METRICS: [&str; 5] = [
     "cards_done",
@@ -110,11 +110,11 @@ pub struct Slot {
 }
 
 /// The IANA zone named by `tz`; UTC when absent or unknown.
-pub fn parse_tz(tz: Option<&str>) -> Tz {
+pub fn parse_tz(tz: Option<&str>) -> Zone {
     tz.map(str::trim)
         .filter(|s| !s.is_empty())
-        .and_then(|s| s.parse::<Tz>().ok())
-        .unwrap_or(Tz::UTC)
+        .and_then(Zone::named)
+        .unwrap_or_else(Zone::utc)
 }
 
 /// key -> times, each with whether it is exact: a key counts once in a range when any of
@@ -277,16 +277,16 @@ fn totals(f: &Facts, lo: Option<DateTime<Utc>>, hi: Option<DateTime<Utc>>) -> Ma
 
 /// Midnight of `day` in `tz`, as a UTC instant. An ambiguous midnight is the first one; a
 /// midnight skipped by a clock change takes the offset in force before it.
-fn local_midnight(day: NaiveDate, tz: Tz) -> DateTime<Utc> {
+fn local_midnight(day: NaiveDate, tz: &Zone) -> DateTime<Utc> {
     let naive = day.and_hms_opt(0, 0, 0).unwrap_or_default();
-    match tz.from_local_datetime(&naive) {
-        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t.with_timezone(&Utc),
+    match tz.from_local(naive) {
+        LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => t,
         LocalResult::None => {
             let before = naive - Duration::hours(1);
             let offset = tz
-                .from_local_datetime(&before)
+                .from_local(before)
                 .earliest()
-                .map_or(0, |t| t.offset().fix().local_minus_utc());
+                .map_or(0, |t| tz.offset_at(t));
             (naive - Duration::seconds(i64::from(offset))).and_utc()
         }
     }
@@ -301,10 +301,10 @@ pub fn compute(
     slots: &[Slot],
     projects: &[(String, String)],
     now: DateTime<Utc>,
-    tz: Tz,
+    tz: &Zone,
     project_id: Option<&str>,
 ) -> Value {
-    let today = now.with_timezone(&tz).date_naive();
+    let today = (now + Duration::seconds(i64::from(tz.offset_at(now)))).date_naive();
     let bounds = |period: &str| -> Bounds {
         match period {
             "today" => (Some(local_midnight(today, tz)), None),
