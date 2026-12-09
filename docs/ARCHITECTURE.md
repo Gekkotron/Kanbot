@@ -123,7 +123,7 @@ src/
                           claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
   service.rs              launchd plist / systemd unit
-static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js
+static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js, img/ (logo, icons)
 templates/                worker-brief.md, claude-md-block.md, plan.md
 ```
 

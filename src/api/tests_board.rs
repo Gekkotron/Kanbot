@@ -207,8 +207,34 @@ async fn pages_serve_the_embedded_index() {
         let ct = res.headers()["content-type"].to_str().unwrap().to_string();
         assert!(ct.starts_with("text/html"), "{ct}");
         let body = super::testutil::parse(res).await;
-        assert!(body.as_str().unwrap().contains("<html"), "{path}");
+        let html = body.as_str().unwrap();
+        assert!(html.contains("<html"), "{path}");
+        // The Kanbot logo is the tab icon, with a PNG fallback and a home-screen icon.
+        for link in [
+            r#"<link rel="icon" type="image/svg+xml" href="/static/img/logo.svg" />"#,
+            r#"<link rel="icon" type="image/png" sizes="32x32" href="/static/img/favicon-32.png" />"#,
+            r#"<link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png" />"#,
+        ] {
+            assert!(html.contains(link), "{path} lacks {link}");
+        }
     }
+}
+
+#[tokio::test]
+async fn favicon_ico_is_the_embedded_icon() {
+    let h = Harness::new();
+    let res = h.send("GET", "/favicon.ico", &[], Vec::new()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["content-type"], "image/x-icon");
+    let want = std::fs::read(format!(
+        "{}/static/img/favicon.ico",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let got = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(got.as_ref(), want.as_slice());
 }
 
 /// Every file under `dir`, as paths relative to it, with `/` separators.
@@ -230,13 +256,17 @@ async fn static_files_are_served_unchanged() {
     let root = std::path::PathBuf::from(format!("{}/static", env!("CARGO_MANIFEST_DIR")));
     let mut files = Vec::new();
     static_files(&root, "", &mut files);
-    // The module entry, a nested module, an area stylesheet and the vendored script.
+    // The module entry, a nested module, an area stylesheet, the vendored script and the logo.
     for must in [
         "js/main.js",
         "js/core.js",
         "css/base.css",
         "css/stats.css",
         "vendor/Sortable.min.js",
+        "img/logo.svg",
+        "img/favicon-32.png",
+        "img/apple-touch-icon.png",
+        "img/favicon.ico",
     ] {
         assert!(files.iter().any(|f| f == must), "{must} is not in static/");
     }
@@ -245,6 +275,9 @@ async fn static_files_are_served_unchanged() {
         let want_ct = match file.rsplit('.').next().unwrap() {
             "js" => "text/javascript",
             "css" => "text/css",
+            "svg" => "image/svg+xml",
+            "png" => "image/png",
+            "ico" => "image/x-icon",
             other => panic!("unexpected static file type .{other}: {file}"),
         };
         let res = h.send("GET", &path, &[], Vec::new()).await;
