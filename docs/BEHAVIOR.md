@@ -695,13 +695,17 @@ crashed: <e>`, exit 1.
   -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.
 
 ### A.2.5 Dependency install (before every fix-round claude call and before push)
-Only if `package.json` exists at the checkout root; first lockfile present wins: `pnpm-lock.yaml`
+Runs in the checkout root, then in each direct subfolder in name order (hidden folders and
+`node_modules` skipped), each one only if it has a `package.json` and a lockfile (a monorepo often
+has none at the root; kanbot addition, the Python runner looked at the root only). First lockfile
+present wins: `pnpm-lock.yaml`
 -> `pnpm install --frozen-lockfile`; `yarn.lock` -> `yarn install --frozen-lockfile` (or `yarn
 install --immutable` if `.yarnrc.yml` exists); `bun.lock`/`bun.lockb` -> `bun install
 --frozen-lockfile`; `package-lock.json`/`npm-shrinkwrap.json` -> `npm ci`. Skipped if sha256 over
-(package.json + lockfiles) name+bytes equals the last install digest for this checkout (a failed
-install is not retried unchanged). Failure only comments `review: could not install dependencies,
-the push may fail: <tail 600>`.
+(package.json + lockfiles) name+bytes equals the last install digest for that folder (a failed
+install is not retried unchanged). A failing folder does not stop the others; failure only comments
+`review: could not install dependencies, the push may fail: <tail 600>`, one line per failed folder,
+prefixed `<folder>: ` outside the root.
 
 ### A.2.6 Auto-merge blockers (sensitive files; only in mode `auto`)
 `SENSITIVE_PATTERNS = ["**/migrations/**", "*migration*", ".github/**", "*.lock", "package-lock.json", "pnpm-lock.yaml", "uv.lock", "Cargo.lock", "Podfile.lock", "gradle/libs.versions.toml", ".env*", "*secret*", "*.pem", "*.key"]`
