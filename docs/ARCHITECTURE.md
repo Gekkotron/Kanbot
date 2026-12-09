@@ -76,7 +76,10 @@ are out of scope and will not be added:
 - A rewrite of the browser code in Rust/WASM. It stays plain JavaScript (ES modules, no build
   step, no Node for users).
 - Postgres, multi-user accounts, authentication, or any new product feature beyond the
-  dispatcher and the cleanups described here.
+  dispatcher and the cleanups described here. One exception: dictation in the card forms.
+  It runs only in the browser (Web Speech API, `static/js/dictation.js` and `mic.js`),
+  with no server route and no new dependency. A local speech model run through `src/ext/`
+  is not included.
 
 ## Layout
 

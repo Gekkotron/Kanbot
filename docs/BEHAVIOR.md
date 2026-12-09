@@ -1422,6 +1422,7 @@ immediately).
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
 | Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
+| Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |
 | Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card | GET /api/agents |
@@ -1434,7 +1435,7 @@ immediately).
   `X-Kanban-Actor` (actor = server KANBAN_ACTOR = "user"). Error bodies stay readable as the
   `{"detail": ...}` form.
 - localStorage keys: kb.sidebar, kb.collapsedCols, kb.expandedCols, kb.archiveOpen, kb.theme,
-  kb.profile, kb.lastProject, kb.statsPeriod.
+  kb.profile, kb.lastProject, kb.statsPeriod, kb.dictationLang.
 - index.html: one inline script (theme/profile pre-apply), modal ids: modal, new-modal,
   stats-modal, agents-modal, settings-modal, proj-modal; loads Sortable from
   `/static/vendor/Sortable.min.js` (global script) then the module entry (`<script
@@ -1461,6 +1462,8 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    `blocked.js`: the blocked reason line of a card and the Blocked column's Recheck button.
 8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
 9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).
+   `dictation.js`: pure dictation helpers (support check, title split, insert at the caret,
+   transcript, language, messages); `mic.js`: the mic buttons and Settings › Dictation.
 10. `project-modal.js`: project create/edit, source wizard (plan candidates, tabs), connect, folder
     picker.
 11. `settings.js`: settings modal, agent limits, autopilot status and Run now, snapshot, profile,

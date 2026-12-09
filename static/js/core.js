@@ -25,6 +25,7 @@ export const LS = {
   PROFILE: "kb.profile",
   LAST_PROJECT: "kb.lastProject",
   STATS_PERIOD: "kb.statsPeriod",
+  DICTATION_LANG: "kb.dictationLang",
 };
 
 export const PROFILES = ["standard", "cyberpunk", "horizon"];
