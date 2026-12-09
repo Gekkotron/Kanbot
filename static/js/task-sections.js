@@ -3,6 +3,8 @@
 import { $, STATUS_TITLE, state, api, escapeHTML, localTime, elapsedLong, AGENT_ICON, CI_ICON, agentStale, safeUrl, canStartNow } from "./core.js";
 import { renderImages } from "./images.js";
 import { renderReview } from "./review.js";
+import { wireCommentEdits } from "./comment-edit.js";
+import { reloadOpenTask } from "./task-modal.js";
 
 // Each live section's data as last drawn: a refresh that brings nothing new
 // leaves the section's DOM alone (text selection, hover, an armed Remove kept).
@@ -133,6 +135,7 @@ export function renderHistory(history, total) {
   for (const h of (history || [])) {
     const li = document.createElement("li");
     li.className = `tl tl--${h.action}`;
+    li.dataset.hid = h.id;
     let what;
     if (h.action === "move") {
       what = `moved it from <span class="tl__st" data-status="${escapeHTML(h.from_status || "")}">${escapeHTML(statusName(h.from_status))}</span>`
@@ -155,4 +158,6 @@ export function renderHistory(history, total) {
   if (!history || !history.length) {
     el.innerHTML = `<li class="tl tl--empty">No activity yet.</li>`;
   }
+  const taskId = $("#modal").dataset.taskId;
+  wireCommentEdits(el, history, taskId, () => reloadOpenTask(taskId));
 }

@@ -100,6 +100,20 @@ impl ReviewService {
         title: &str,
         mode: Mode,
     ) -> Result<Submitted> {
+        self.submit_with(task_id, project_id, title, mode, false)
+    }
+
+    /// [`submit`](Self::submit); with `fresh_budget` (a person's "try again") the card's run
+    /// budget starts over first when no job of it is queued or running, as when a person
+    /// moves it out of Blocked, so it never ends in [`Submitted::MaxRuns`].
+    pub(crate) fn submit_with(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        title: &str,
+        mode: Mode,
+        fresh_budget: bool,
+    ) -> Result<Submitted> {
         let _gate = lock(&self.gate);
         let ctx = json!({
             "task_id": task_id, "mode": mode.as_str(), "project_id": project_id, "title": title
@@ -112,6 +126,9 @@ impl ReviewService {
                 } else {
                     Submitted::AlreadyQueued
                 });
+            }
+            if fresh_budget {
+                command_ops::reset_runs(tx, REVIEW_KEY, task_id)?;
             }
             let runs = command_ops::runs(tx, REVIEW_KEY, task_id)?;
             if runs >= REVIEW_MAX_RUNS {

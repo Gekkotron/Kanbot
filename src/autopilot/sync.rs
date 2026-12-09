@@ -4,10 +4,10 @@
 
 use std::path::Path;
 
-use super::plan::{Actions, Snapshot, StatusPut, plan_card, worker_state};
+use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::pr::{PrSources, resolve_pr_url};
 use super::relay::{self, Answer};
-use super::{Ctx, cleanup_run, es, release};
+use super::{Ctx, cleanup_run, es, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::ci::ci_state;
 use crate::domain::question::extract_question;
@@ -213,6 +213,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
         target_id.as_deref(),
         question.as_deref(),
         &acts,
+        now,
     )?;
     Ok(true)
 }
@@ -241,6 +242,7 @@ fn finish_closed(ctx: &Ctx, acts: &Actions, task_id: &str) -> Result<(), String>
 
 /// Do the plan in order. Irreversible steps checkpoint the memo, so a later failure cannot
 /// repeat them; the final memo is saved only when everything worked.
+#[allow(clippy::too_many_arguments)]
 fn execute(
     ctx: &Ctx,
     se: &Se,
@@ -249,8 +251,10 @@ fn execute(
     target_id: Option<&str>,
     question: Option<&str>,
     acts: &Actions,
+    now: &str,
 ) -> Result<(), String> {
     let wt = w.worktree.as_deref().unwrap_or_default();
+    let mut memo = acts.memo.clone();
     if let Some(put) = &acts.put {
         put_status(ctx, &w.task_id, put)?;
     }
@@ -267,7 +271,7 @@ fn execute(
     }
     if let Some(send) = &acts.send {
         let tid = target_id.ok_or("no agent id to send to")?;
-        relay::deliver(
+        let delivered = relay::deliver(
             ctx,
             se,
             &Answer {
@@ -281,12 +285,17 @@ fn execute(
                 memo: &acts.memo,
             },
         )?;
+        if delivered && let Some(put) = &acts.sent {
+            put_status(ctx, &w.task_id, put)?;
+            record_push(&mut memo, put, now);
+            memo.last_state = Some(put.state.clone());
+        }
     }
     if let Some(msg) = &acts.notify {
         notify(ctx, msg);
     }
     ctx.store
-        .write(|tx| worker_sync::put(tx, &acts.memo))
+        .write(|tx| worker_sync::put(tx, &memo))
         .map_err(es)
 }
 
@@ -303,6 +312,11 @@ pub fn run_sync(ctx: &Ctx) -> String {
         return format!("skip: board or super.engineering not reachable ({e})");
     }
     let now = now_iso();
+    // Before the cards are read, so this pass already relays to a re-opened worker.
+    let reopened = match reopen::reopen_returned(ctx) {
+        Ok(ids) => ids,
+        Err(e) => return format!("error: {e}"),
+    };
     let tracked = match ctx.store.read(worker_ops::tracked) {
         Ok(t) => t,
         Err(e) => return format!("error: {e}"),
@@ -318,6 +332,9 @@ pub fn run_sync(ctx: &Ctx) -> String {
         }
     }
     let mut msg = format!("synced {synced} card(s)");
+    if !reopened.is_empty() {
+        msg.push_str(&format!("; re-opened {}", reopened.join(", ")));
+    }
     match release::release_finished(ctx) {
         Ok(released) if !released.is_empty() => {
             let list: Vec<String> = released

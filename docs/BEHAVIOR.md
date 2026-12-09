@@ -25,6 +25,7 @@ Kanbot-specific behavior in one place:
 | Forced start | `POST /api/tasks/{id}/start` starts one Approved card next, regardless of the caps (A.1.8) |
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
+| Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 
 ---
 
@@ -71,7 +72,10 @@ Kanbot-specific behavior in one place:
   `{"type":"autopilot"}`. Changing `max_reviewers` updates the review limit and drains the queue.
 
 ### A.1.2 Runner schedule
-- Sync every 60 s. Loop poll granularity 0.5 s.
+- Sync every 60 s. Loop poll granularity 0.5 s. A person's comment on a card whose worker
+  waits brings the next sync forward (`wake_sync`, see B.2.5): it runs at the next look, and a
+  wake that arrives while a sync runs makes one more run after it. A wake while the autopilot is
+  off or paused is forgotten.
 - While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
   dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
   enabled and due, a pass runs unless that kind is already running.
@@ -101,10 +105,11 @@ Order:
 1. Preflight (else return `"skip: board or super.engineering not reachable (...)"`): the
    project list is readable (5 s timeout) and `se agents list --worktree <root> --output json`
    returns a JSON object (any JSON, even an error, passes).
-2. `run_once`: for every tracked card -> `_process`.
+2. Re-open (A.1.6) the workers whose card came back to work, then `run_once`: for every
+   tracked card -> `_process` (so a re-opened worker gets the relay in the same pass).
 3. `release_finished`.
 4. `cleanup_released` (failures logged, appended to the message, never fatal).
-5. Result string: `"synced N card(s)"` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
+5. Result string: `"synced N card(s)"` + `"; re-opened T-1, ..."` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
@@ -159,9 +164,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    message, i.e. sha1 == q_key), then `se agent send --worktree <wt> --to id:<tid> --prompt
    <text> --output json` (not_found => false); success -> persist
    q_key,q_at,relayed,delivered,resumed, comment `"↻ resumed after: <error line>"` if it was a
-   resume and `"↪ sent to the worker"` if it carried comments; else, if it carried comments,
-   comment `"not delivered: the worker is no longer waiting"` (a resume alone that is no longer
-   needed says nothing).
+   resume and `"↪ sent to the worker"` if it carried comments, then PUT the status again as
+   `working` with no detail (the worker is busy with the text; the memo records that push and
+   `last_state=working`, so the card leaves `question` in this pass, not the next); else, if it
+   carried comments, comment `"not delivered: the worker is no longer waiting"` (a resume alone
+   that is no longer needed says nothing, and the status stays as read).
 
 ### A.1.4 Worker question relay
 - Marker: line starting with `QUESTION FOR HUMAN:` (case-sensitive, at line start).
@@ -181,7 +188,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   when the sync first saw that last message. Human comments after q_at (same `relay_text`
   rule) are sent once per episode as `"Message from the human (via the board): " + text`.
   Only to a worker whose `workers` row is `running` (a released worker's tab gets nothing; a
-  question is still relayed as above).
+  question is still relayed as above). A person moving the card back to work re-opens the row
+  (A.1.6), so comments made after that reach the worker again.
 - Leaving the question and idle states (working, approval, unknown) resets
   q_key/q_at/delivered, except for `gone`: a worker that is gone keeps its episode, because
   super.engineering may bring the same conversation back (after a restart, once its tab is
@@ -275,6 +283,16 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   in approved/backlog are released as `cancelled` by the dispatcher (A.1.8). Card fetch failure
   keeps the row. The update sets `state, released_by:"kanban-sync", ended:now` after re-reading
   inside the transaction.
+- Re-open (`reopen_returned`, sync step 2, Kanbot): a card's newest row with a worktree that
+  the sync released (`state` done or blocked, `released_by=="kanban-sync"`), whose
+  `worktree_cleanup` is empty, goes back to `running` (`ended`, `released_by`, `gone_since`
+  cleared) when its card (not archived) is in `analyst` or `in_progress` with `moved_at >=
+  ended`. In the same transaction the card gets the `agent:kanban-sync` comment `"↺ the card
+  is back in <status>: its worker in <worktree name> gets your comments again"`. The worker
+  then counts as running again: the relay sends it the person's comments (A.1.4), and a lost
+  agent is resumed in the same worktree and branch (A.1.8 step 5), so its PR stays the same.
+  A row released `cancelled`, or by the autopilot, or whose worktree was cleaned up or closed
+  stays released: moving such a card to Approved starts a new worker.
 
 ### A.1.7 Worktree cleanup (runs each sync after release)
 Pending entries: worker rows with `worktree` and `state != running` and (`worktree_cleanup`
@@ -473,7 +491,10 @@ parts come from variables, not constants:
 
 ### A.2.1 Entry points and triggers
 - Manual: `POST /api/tasks/{id}/review` -> 404 if no card; 409 + reason if `review_refusal`; else
-  `submit_review(mode="button")`. Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
+  `submit_review(mode="button")`. Kanbot: when the actor (`resolve_actor`) is not a machine actor,
+  the click is a person's "try again" and gets a fresh run budget (A.2.2), so it starts or queues
+  a review and never moves the card to Blocked; an agent calling the route stays capped
+  (agent-kanban counted every click). Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
   if queued: result text `"Review queued: waiting for a free reviewer slot (N ahead of it)"` or
   `"(next in line)"`.
 - `review_refusal(task)`: archived -> "card is archived"; status != testing -> "card must be in
@@ -528,7 +549,8 @@ parts come from variables, not constants:
   Testing, is deleted. Queued rows are resubmitted in order (card deleted/archived => row
   dropped; rows older than ORPHAN_TTL of 7 days are dropped).
 - `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
-  non-machine actor.
+  non-machine actor, and (Kanbot) when a person clicks Review & merge on a card with no job
+  queued or running: in the submit transaction, before the `max_runs` check.
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
@@ -960,6 +982,19 @@ counter is global across projects.
   {name|—}`.
 - add_comment: empty/whitespace → "comment text must not be empty"; history action=comment,
   comment=text (not stripped).
+- edit_comment(id, history_id, text, actor) (Kanbot), in BEGIN IMMEDIATE: a person fixes their
+  comment before a worker gets it. Checks in order: empty/whitespace text → "comment text must
+  not be empty"; unknown card → not found; the row is not an `action=comment` row of that card →
+  not found `comment {hid} not found on task {id}`; actor (empty = `user`) is not the row's
+  actor → forbidden `only the comment's author can edit it`; posted more than 60 s ago (whole
+  seconds, `now - ts > 60`) → conflict `the comment can only be edited within 60 s of posting`;
+  already sent to a worker → conflict `the comment was already sent to the worker`. Sent means
+  its id is in the card's `worker_sync.relayed`, or a later comment row of the card (id greater)
+  by a machine actor reads exactly `↪ sent to the worker` or `↪ sent to the resumed worker (in
+  its resume prompt)` (the memo's `relayed` is reset when a new question starts, so the row
+  check covers a relay earlier in the minute). Then the row's comment is replaced; id, ts, actor
+  are kept and no history row is written. Limit: a sync pass that read the comment and is
+  sending it at that very moment delivers the text it read.
 - update_fields: only non-None fields; title stripped, "" → error; priority/size normalized;
   external_blocker stripped, "" → NULL; only changed columns written; one history row
   action=update, comment = "; ".join of `priority: old → new`, `size: old → new`, or bare field
@@ -1118,6 +1153,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/tasks/{id}/assign | `{assignee: str\|null}` | Task | 404 |
 | POST /api/tasks/{id}/archive | `{archived?=true,comment?}` | Task | 404 |
 | POST /api/tasks/{id}/comment | `{text}` (alias `comment` accepted) | 201 `{ok:true}` | 404; 400 empty |
+| PATCH /api/tasks/{id}/comment/{hid} | `{text}` (alias `comment` accepted) | 200 `{ok:true, comment:<history row>}`; live `{type:"task",id,project_id,action:"comment_edit"}` (Kanbot) | edit_comment (B.1.5): 400 empty; 404 card or comment; 403 not the author; 409 older than 60 s or sent to the worker |
 | POST /api/tasks/{id}/links | `{type,value}` | 201 `{ok:true,added:bool}` | 404; 400 invalid. If added: live `{type:"task",id,project_id,action:"link"}`; if type=pr and the card is in testing: `maybe_auto_review` else `check_github_soon` |
 | POST /api/tasks/{id}/blockers | `{blocker_ids:[..]}` | `{ok:true,blockers:[..]}` | 404; 400 unknown/self/cycle |
 | PUT /api/tasks/{id}/agent-status | `{state,detail?,worktree?,pr_url?,pr_number?,ci?="none"}` | the agent status object | 404; 400 bad state/ci/detail>2000. source = actor. Publishes `{type:"agent",id}`; runs `maybe_auto_review`. No history row |
@@ -1156,10 +1192,10 @@ Body shapes: Task = the task JSON in B.1.6.
 - On accept the server sends `{"type":"hello"}`. Per-client queue max 200, send timeout 2 s; a
   stalled client is dropped.
 - Messages carry no data; the page refetches by REST: `{type:"task",id,project_id,action}` (action
-  is a history action or "link"/"attach"/"detach"), `{type:"agent",id}`, `{type:"jobs",id}`
+  is a history action or "link"/"attach"/"detach"/"comment_edit"), `{type:"agent",id}`, `{type:"jobs",id}`
   (review jobs), `{type:"project",id}`, `{type:"autopilot"}`.
 - Sources: the history tail publishes one `task` message per distinct task per batch; the REST
-  handlers publish agent/project/link/attach/detach/autopilot; the review queue publishes jobs.
+  handlers publish agent/project/link/attach/detach/comment_edit/autopilot; the review queue publishes jobs.
 - Client behavior: reconnect backoff 1s·2^n capped 30 s; on hello refetch board/agents/open card;
   debounce 300 ms / max-wait 1000 ms; while disconnected poll board+projects+agents every 10 s;
   while connected a safety reload every 60 s, plus on visibilitychange/online.
@@ -1169,7 +1205,9 @@ Body shapes: Task = the task JSON in B.1.6.
   only when `PRAGMA data_version` changed. Quiet actors (env KANBAN_EVENTS_QUIET_ACTORS, default
   plan-import,maintenance) are counted but never trigger `maybe_auto_review`. For a `move` into
   testing, and a `create` directly into testing, it calls `maybe_auto_review` (A.2.1). Action
-  `attach`/`detach` produce no review trigger.
+  `attach`/`detach` produce no review trigger. A `comment` by the actor `user` (exactly, as the
+  question relay counts it, A.1.4) on a card whose agent status is `question` or `idle` calls
+  `wake_sync` (A.1.2), so the answer reaches the worker within about a second.
 
 ### B.2.6 `/mcp`
 - `/mcp` is a streamable HTTP MCP endpoint serving the same 16 `kanban_*` tools as stdio (B.3.4),
@@ -1298,12 +1336,12 @@ immediately).
 | Area | Features | API |
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
-| Sidebar | project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
+| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
 | Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review button + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |

@@ -51,20 +51,11 @@
     <!-- ========== Sidebar ========== -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar__head">
-        <svg class="brand__mark" viewBox="0 0 64 64" aria-hidden="true">
-          <rect class="brand__tile" width="64" height="64" rx="15" />
-          <path class="brand__antenna" d="M32 9.5V15" />
-          <circle class="brand__accent" cx="32" cy="8" r="4.2" />
-          <rect class="brand__ear" x="7" y="27" width="5" height="13" rx="2.5" />
-          <rect class="brand__ear" x="52" y="27" width="5" height="13" rx="2.5" />
-          <rect class="brand__head" x="11" y="15" width="42" height="38" rx="11" />
-          <rect class="brand__face" x="16" y="21" width="32" height="26" rx="6" />
-          <rect class="brand__todo" x="20" y="25" width="6.5" height="5" rx="1.6" />
-          <rect class="brand__todo brand__dim" x="20" y="32" width="6.5" height="5" rx="1.6" />
-          <rect class="brand__accent" x="28.75" y="25" width="6.5" height="9" rx="1.6" />
-          <rect class="brand__done" x="37.5" y="25" width="6.5" height="5" rx="1.6" />
-          <rect class="brand__done brand__dim" x="37.5" y="32" width="6.5" height="5" rx="1.6" />
-          <path class="brand__smile" d="M26 41.5q6 3.5 12 0" />
+        <svg class="brand__mark" id="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+          <rect class="brand__tile" width="64" height="64" rx="14" />
+          <g class="brand__stem"><rect x="13" y="11" width="12" height="42" rx="4" /></g>
+          <g class="brand__done"><rect x="34" y="30" width="12" height="27" rx="4" transform="rotate(-48 40 43.5)" /></g>
+          <g class="brand__doing"><rect x="32" y="7" width="12" height="28" rx="4" transform="rotate(48 38 21)" /></g>
         </svg>
         <span class="sidebar__brand">Kanbot</span>
         <button class="btn btn--icon sidebar__toggle" id="btn-sidebar" title="Collapse (\\)" aria-label="Collapse">‹</button>

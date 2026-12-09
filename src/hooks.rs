@@ -1,6 +1,6 @@
 //! The seam where phases plug in: review, autopilot and GitHub polling react to board
-//! events through this trait. [`NoHooks`] does nothing; the autopilot's
-//! `AutopilotHooks` makes `wake_dispatcher` live and the review's `ReviewHooks` the other
+//! events through this trait. [`NoHooks`] does nothing; the autopilot's `AutopilotHooks`
+//! makes `wake_dispatcher` and `wake_sync` live and the review's `ReviewHooks` the other
 //! three; [`Combined`] puts both behind the one object the board holds.
 
 /// Reactions to board events. Every method is called from a blocking thread (a REST
@@ -17,12 +17,16 @@ pub trait Hooks: Send + Sync {
     /// Something that may let the dispatcher start a worker happened (a card became
     /// Approved, autopilot was turned on).
     fn wake_dispatcher(&self) {}
+    /// A person commented on a card whose worker waits: run the sync soon, so the answer
+    /// reaches the worker without waiting for the 60 s pass.
+    fn wake_sync(&self) {}
     /// `max_reviewers` changed: apply the new limit to the review queue.
     fn apply_review_limit(&self, _limit: i64) {}
 }
 
 /// Routes each reaction to the half that owns it: the review answers `maybe_auto_review`,
-/// `check_github_soon` and `apply_review_limit`; the dispatcher answers `wake_dispatcher`.
+/// `check_github_soon` and `apply_review_limit`; the autopilot answers `wake_dispatcher` and
+/// `wake_sync`.
 pub struct Combined {
     pub review: std::sync::Arc<dyn Hooks>,
     pub dispatcher: std::sync::Arc<dyn Hooks>,
@@ -39,6 +43,10 @@ impl Hooks for Combined {
 
     fn wake_dispatcher(&self) {
         self.dispatcher.wake_dispatcher();
+    }
+
+    fn wake_sync(&self) {
+        self.dispatcher.wake_sync();
     }
 
     fn apply_review_limit(&self, limit: i64) {
