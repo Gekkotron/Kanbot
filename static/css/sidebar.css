@@ -39,23 +39,45 @@
   flex-shrink: 0;
 }
 
-/* The Kanbot logo (static/img/logo.svg), inline so its accent follows the profile. */
+/* The Kanbot logo (static/img/logo.svg): a K made of three cards, inline so the card in
+   progress follows the profile accent. It assembles once on load; while a worker or a
+   review job runs (sidebar.js logoWorking) its red card lifts and settles in a loop. */
 .brand__mark {
   display: inline-block;
   width: 26px;
   height: 26px;
   flex-shrink: 0;
 }
-.brand__tile   { fill: var(--brand-tile, #1B3A68); }
-.brand__antenna { stroke: #E6ECF5; stroke-width: 3; stroke-linecap: round; }
-.brand__ear    { fill: #D5DEEB; }
-.brand__head   { fill: #F4F7FB; }
-.brand__face   { fill: #0A1932; }
-.brand__todo   { fill: #94A3B8; }
-.brand__done   { fill: var(--green); }
-.brand__dim    { opacity: 0.55; }
-.brand__accent { fill: var(--red); }
-.brand__smile  { fill: none; stroke: #E6ECF5; stroke-width: 2.4; stroke-linecap: round; }
+.brand__tile  { fill: var(--brand-tile, #0A1932); }
+.brand__stem  { fill: #F4F7FB; }
+.brand__done  { fill: var(--green); }
+.brand__doing { fill: var(--red); }
+.brand__mark g { transform-box: view-box; }
+.brand__stem {
+  transform-origin: 19px 32px;
+  animation: brand-in-stem 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.brand__done {
+  transform-origin: 30px 34px;
+  animation: brand-in-done 0.6s 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.brand__doing {
+  transform-origin: 27.6px 30.4px;
+  animation: brand-in-doing 0.75s 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+.brand__mark.is-working .brand__doing {
+  animation: brand-in-doing 0.75s 0.32s cubic-bezier(0.2, 0.9, 0.3, 1.25) both,
+             brand-work 3.2s 1.2s ease-in-out infinite;
+}
+@keyframes brand-in-stem  { from { transform: translateY(-26px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes brand-in-done  { from { transform: translate(18px, 10px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes brand-in-doing { from { transform: rotate(-80deg); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes brand-work {
+  0%, 62%, 100% { transform: none; }
+  72% { transform: translate(1.5px, -2.5px) rotate(-9deg); }
+  84% { transform: rotate(3deg); }
+  92% { transform: none; }
+}
 
 .sidebar__brand {
   font-weight: 600;
@@ -218,6 +240,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .proj__running-dot { animation: none; }
+  .brand__mark * { animation: none; }
 }
 /* Narrow sidebar: only the mark is left, so the count sits on its corner. */
 .sidebar.is-collapsed .proj__running {

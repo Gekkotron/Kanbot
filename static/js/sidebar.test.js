@@ -83,3 +83,17 @@ test("hovering the active project keeps its active look", () => {
   assert.match(bodies, /background:\s*var\(--bg-panel-2\)/);
   assert.match(bodies, /color:\s*var\(--fg-strong\)/);
 });
+
+import { logoWorking } from "./sidebar.js";
+
+test("the logo works while any worker or review job runs, in any project", () => {
+  assert.equal(logoWorking({ counts: { workers: 1, jobs_running: 0 } }), true);
+  assert.equal(logoWorking({ counts: { workers: 0, jobs_running: 2 } }), true);
+  assert.equal(logoWorking({ counts: { workers: 0, jobs_running: 0 } }), false);
+});
+
+test("the logo rests before /api/agents has answered", () => {
+  assert.equal(logoWorking(null), false);
+  assert.equal(logoWorking(undefined), false);
+  assert.equal(logoWorking({}), false);
+});
