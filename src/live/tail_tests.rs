@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::hooks::NoHooks;
+use crate::store::agent_status::{self, NewAgentStatus};
 use crate::store::task_ops::{self, NewTask};
 use crate::store::testutil::temp_store;
 
@@ -79,6 +80,56 @@ impl Hooks for Recorder {
     fn wake_dispatcher(&self) {
         self.0.lock().unwrap().push("wake".into());
     }
+    fn wake_sync(&self) {
+        self.0.lock().unwrap().push("sync".into());
+    }
+}
+
+#[test]
+fn only_a_persons_comment_on_a_waiting_worker_wakes_the_sync() {
+    let mut c = row(1, "T-1", "user", "comment", None);
+    let waiting = |id: &str| (id == "T-1").then(|| "question".to_string());
+    assert!(answered_waiting(std::slice::from_ref(&c), waiting));
+    let idle = |_: &str| Some("idle".to_string());
+    assert!(answered_waiting(std::slice::from_ref(&c), idle));
+    for state in ["working", "approval", "gone"] {
+        let st = |_: &str| Some(state.to_string());
+        assert!(!answered_waiting(std::slice::from_ref(&c), st), "{state}");
+    }
+    assert!(
+        !answered_waiting(std::slice::from_ref(&c), |_| None),
+        "no worker"
+    );
+    for actor in ["agent:kanban-sync", "claude:T-1", "alice"] {
+        c.actor = actor.into();
+        assert!(
+            !answered_waiting(std::slice::from_ref(&c), waiting),
+            "{actor}"
+        );
+    }
+    let moved = row(2, "T-1", "user", "move", Some("blocked"));
+    assert!(!answered_waiting(&[moved], waiting));
+}
+
+#[test]
+fn poll_wakes_the_sync_when_a_person_answers_a_waiting_worker() {
+    let (_d, store) = temp_store();
+    let rec = Arc::new(Recorder::default());
+    let mut tail = Tail::new(&store, Hub::new(), rec.clone(), vec![]).unwrap();
+    let id = new_card(&store, "in_progress", "alice");
+    store
+        .write(|tx| {
+            let st = NewAgentStatus {
+                state: "question".into(),
+                ci: "none".into(),
+                ..Default::default()
+            };
+            agent_status::set(tx, &id, &st, "agent:kanban-sync")?;
+            task_ops::comment(tx, &id, "sqlite", "user")
+        })
+        .unwrap();
+    tail.poll(true).unwrap();
+    assert_eq!(*rec.0.lock().unwrap(), vec!["sync".to_string()]);
 }
 
 fn new_card(store: &Store, status: &str, actor: &str) -> String {

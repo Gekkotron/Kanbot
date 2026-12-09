@@ -83,6 +83,8 @@ pub struct Runner {
     state: Mutex<State>,
     wake: Notify,
     wanted: AtomicBool,
+    /// A sync was asked for before its time (a person answered a waiting worker).
+    sync_wanted: AtomicBool,
     stopped: AtomicBool,
     stop_signal: Notify,
     sync_every: Duration,
@@ -158,6 +160,7 @@ impl Runner {
             state: Mutex::default(),
             wake: Notify::new(),
             wanted: AtomicBool::new(false),
+            sync_wanted: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             stop_signal: Notify::new(),
             sync_every,
@@ -298,6 +301,13 @@ impl Runner {
         self.wake.notify_one();
     }
 
+    /// A person answered a waiting worker: run a sync soon. Asked while a sync runs, one
+    /// more runs after it (that pass may have read the card before the answer).
+    pub fn wake_sync(&self) {
+        self.sync_wanted.store(true, Ordering::SeqCst);
+        self.wake.notify_one();
+    }
+
     /// `POST /api/autopilot/run`: one sync pass and one dispatcher run.
     pub fn run_now(&self) -> Result<String, RunError> {
         let s = self.settings();
@@ -342,13 +352,14 @@ impl Runner {
         if !s.autopilot_enabled || s.automation_paused {
             lock(&self.state).next_sync = None;
             self.wanted.store(false, Ordering::SeqCst);
+            self.sync_wanted.store(false, Ordering::SeqCst);
             return;
         }
         let due = lock(&self.state)
             .next_sync
             .is_none_or(|at| Instant::now() >= at);
         let mut synced = false;
-        if due {
+        if self.sync_wanted.swap(false, Ordering::SeqCst) || due {
             synced = self.sync_once().is_some();
             lock(&self.state).next_sync = Some(Instant::now() + self.sync_every);
         }
@@ -381,7 +392,8 @@ impl Runner {
 }
 
 /// The hooks this phase makes live: a card became Approved, a setting changed or the
-/// autopilot was turned on, so the dispatcher runs soon.
+/// autopilot was turned on, so the dispatcher runs soon; a person answered a waiting worker,
+/// so the sync runs soon.
 pub struct AutopilotHooks {
     runner: Arc<Runner>,
 }
@@ -395,6 +407,10 @@ impl AutopilotHooks {
 impl Hooks for AutopilotHooks {
     fn wake_dispatcher(&self) {
         self.runner.wake();
+    }
+
+    fn wake_sync(&self) {
+        self.runner.wake_sync();
     }
 }
 

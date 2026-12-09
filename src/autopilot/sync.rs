@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::plan::{Actions, Snapshot, StatusPut, plan_card, worker_state};
+use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::pr::{PrSources, resolve_pr_url};
 use super::relay::{self, Answer};
 use super::{Ctx, cleanup_run, es, release};
@@ -213,6 +213,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
         target_id.as_deref(),
         question.as_deref(),
         &acts,
+        now,
     )?;
     Ok(true)
 }
@@ -241,6 +242,7 @@ fn finish_closed(ctx: &Ctx, acts: &Actions, task_id: &str) -> Result<(), String>
 
 /// Do the plan in order. Irreversible steps checkpoint the memo, so a later failure cannot
 /// repeat them; the final memo is saved only when everything worked.
+#[allow(clippy::too_many_arguments)]
 fn execute(
     ctx: &Ctx,
     se: &Se,
@@ -249,8 +251,10 @@ fn execute(
     target_id: Option<&str>,
     question: Option<&str>,
     acts: &Actions,
+    now: &str,
 ) -> Result<(), String> {
     let wt = w.worktree.as_deref().unwrap_or_default();
+    let mut memo = acts.memo.clone();
     if let Some(put) = &acts.put {
         put_status(ctx, &w.task_id, put)?;
     }
@@ -267,7 +271,7 @@ fn execute(
     }
     if let Some(send) = &acts.send {
         let tid = target_id.ok_or("no agent id to send to")?;
-        relay::deliver(
+        let delivered = relay::deliver(
             ctx,
             se,
             &Answer {
@@ -281,12 +285,17 @@ fn execute(
                 memo: &acts.memo,
             },
         )?;
+        if delivered && let Some(put) = &acts.sent {
+            put_status(ctx, &w.task_id, put)?;
+            record_push(&mut memo, put, now);
+            memo.last_state = Some(put.state.clone());
+        }
     }
     if let Some(msg) = &acts.notify {
         notify(ctx, msg);
     }
     ctx.store
-        .write(|tx| worker_sync::put(tx, &acts.memo))
+        .write(|tx| worker_sync::put(tx, &memo))
         .map_err(es)
 }
 

@@ -71,7 +71,10 @@ Kanbot-specific behavior in one place:
   `{"type":"autopilot"}`. Changing `max_reviewers` updates the review limit and drains the queue.
 
 ### A.1.2 Runner schedule
-- Sync every 60 s. Loop poll granularity 0.5 s.
+- Sync every 60 s. Loop poll granularity 0.5 s. A person's comment on a card whose worker
+  waits brings the next sync forward (`wake_sync`, see B.2.5): it runs at the next look, and a
+  wake that arrives while a sync runs makes one more run after it. A wake while the autopilot is
+  off or paused is forgotten.
 - While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
   dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
   enabled and due, a pass runs unless that kind is already running.
@@ -159,9 +162,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    message, i.e. sha1 == q_key), then `se agent send --worktree <wt> --to id:<tid> --prompt
    <text> --output json` (not_found => false); success -> persist
    q_key,q_at,relayed,delivered,resumed, comment `"↻ resumed after: <error line>"` if it was a
-   resume and `"↪ sent to the worker"` if it carried comments; else, if it carried comments,
-   comment `"not delivered: the worker is no longer waiting"` (a resume alone that is no longer
-   needed says nothing).
+   resume and `"↪ sent to the worker"` if it carried comments, then PUT the status again as
+   `working` with no detail (the worker is busy with the text; the memo records that push and
+   `last_state=working`, so the card leaves `question` in this pass, not the next); else, if it
+   carried comments, comment `"not delivered: the worker is no longer waiting"` (a resume alone
+   that is no longer needed says nothing, and the status stays as read).
 
 ### A.1.4 Worker question relay
 - Marker: line starting with `QUESTION FOR HUMAN:` (case-sensitive, at line start).
@@ -1173,7 +1178,9 @@ Body shapes: Task = the task JSON in B.1.6.
   only when `PRAGMA data_version` changed. Quiet actors (env KANBAN_EVENTS_QUIET_ACTORS, default
   plan-import,maintenance) are counted but never trigger `maybe_auto_review`. For a `move` into
   testing, and a `create` directly into testing, it calls `maybe_auto_review` (A.2.1). Action
-  `attach`/`detach` produce no review trigger.
+  `attach`/`detach` produce no review trigger. A `comment` by the actor `user` (exactly, as the
+  question relay counts it, A.1.4) on a card whose agent status is `question` or `idle` calls
+  `wake_sync` (A.1.2), so the answer reaches the worker within about a second.
 
 ### B.2.6 `/mcp`
 - `/mcp` is a streamable HTTP MCP endpoint serving the same 16 `kanban_*` tools as stdio (B.3.4),
