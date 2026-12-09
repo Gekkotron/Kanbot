@@ -114,7 +114,8 @@ src/
                           hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
                           cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
                           fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs,
-                          retry.rs (transient blocks retried)
+                          retry.rs (transient blocks retried), recheck.rs (Recheck
+                          button: blocked cards with a merged PR to Done, retries now)
   plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
@@ -312,6 +313,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
+- **Recheck of blocked cards** (`review/recheck.rs`; BEHAVIOR.md, A.2.9) runs only when a person
+  clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
+  review block is retried at once instead of after its delay, and the rest stay blocked. The
+  board shows each blocked card's reason (its latest move into Blocked).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.

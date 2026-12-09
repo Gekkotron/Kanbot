@@ -1,5 +1,7 @@
 //! The `task_history` table (docs/BEHAVIOR.md, B.1.6): one row per change to a card.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, Row, params};
 use serde::Serialize;
 
@@ -135,3 +137,22 @@ pub fn max_id(conn: &Connection) -> Result<i64> {
         })?,
     )
 }
+
+/// The latest move into `blocked` of each card of `project_id` that is in Blocked now, by
+/// card id: why it is blocked. A card created in Blocked has none.
+pub fn latest_blocks(conn: &Connection, project_id: &str) -> Result<HashMap<String, HistoryRow>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM task_history WHERE id IN (\
+         SELECT MAX(h.id) FROM task_history h JOIN tasks t ON t.id = h.task_id \
+         WHERE t.project_id=?1 AND t.status='blocked' AND h.action='move' \
+         AND h.to_status='blocked' GROUP BY h.task_id)"
+    ))?;
+    let rows = st
+        .query_map([project_id], from_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().map(|r| (r.task_id.clone(), r)).collect())
+}
+
+#[cfg(test)]
+#[path = "history_tests.rs"]
+mod tests;
