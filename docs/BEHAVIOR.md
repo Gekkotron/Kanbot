@@ -604,7 +604,10 @@ start():
    rebase merges, and the review never rebases`; API error -> preferred or `merge`.
 7. Checkout: `git -C <repo> fetch origin +refs/heads/<head>:refs/remotes/origin/<head>`; `git -C
    <repo> worktree add --detach <run_dir>/wt origin/<head>`. Failure -> Block `review: could not
-   check out the PR branch: ...`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
+   check out the PR branch: ...` (the error capped at 300 chars). (Kanbot) An error containing
+   `couldn't find remote ref` (the branch is gone from the remote) -> Block `review: the PR
+   branch <head> is missing on the remote: check the PR (closed with its branch deleted, or the
+   wrong PR linked), re-link it, then move the card to Testing`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
    `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
@@ -743,7 +746,10 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
   `agent:review` with the comment `review: claude timed out` or a comment starting with
   `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`.
-  The reason is that comment without `review: `.
+  The reason is that comment without `review: `. (Kanbot) A checkout block whose comment
+  contains `couldn't find remote ref` is not transient (the branch is gone from the remote and
+  waiting won't bring it back), nor is `review: the PR branch <head> is missing on the remote`
+  (A.2.3 step 7): neither is retried. Other fetch failures (network, auth) stay transient.
 - Retries of the episode: moves `blocked -> testing` by `agent:review` whose comment starts with
   `review: retrying after a transient failure`, after the latest move into `testing` by any
   other actor (a person or worker sending the card to Testing starts a new episode).

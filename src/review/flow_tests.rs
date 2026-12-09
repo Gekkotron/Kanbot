@@ -223,10 +223,21 @@ fn setup_problems_block_the_card() {
     assert_eq!(h.run(Mode::Button), 0);
     blocked(
         &h,
-        "review: could not check out the PR branch: git fetch failed: fatal: couldn't find remote ref",
+        "review: the PR branch feat/x is missing on the remote: check the PR (closed with its \
+branch deleted, or the wrong PR linked), re-link it, then move the card to Testing",
     );
     // No checkout, nothing to remove.
     assert_eq!(h.called("worktree remove"), 0);
+
+    let h = Harness::new();
+    h.world().checkout_fails = true;
+    h.world().checkout_stderr = "fatal: unable to access: Could not resolve host".into();
+    assert_eq!(h.run(Mode::Button), 0);
+    blocked(
+        &h,
+        "review: could not check out the PR branch: git fetch failed: fatal: unable to access: \
+Could not resolve host",
+    );
 }
 
 #[test]
