@@ -17,6 +17,7 @@ pub mod serve;
 pub mod service;
 pub mod stats;
 pub mod store;
+pub mod worklog;
 
 #[cfg(test)]
 mod contract_tests;

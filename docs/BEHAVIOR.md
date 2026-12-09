@@ -26,6 +26,7 @@ Kanbot-specific behavior in one place:
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
+| Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
 
 ---
 
@@ -867,6 +868,32 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - Stats depend on worker `started`/`ended` and the exact `✅ merged #N` comment text; both are
   kept.
 
+### A.3.4 `GET /api/tasks/{id}/worker/log?limit=<1..1000, default 200>` (Kanbot)
+Read-only, no subprocess, no stored state.
+- Worker: the card's current `workers` row (its newest). 404 `task {id} not found` for an
+  unknown card, 404 `{id} has no worker` for a card that never had one; a `limit` out of range
+  is a 422.
+- Source: Claude Code writes each session to `<claude dir>/projects/<folder>/<session>.jsonl`,
+  where `<claude dir>` is `CLAUDE_CONFIG_DIR` (home expanded), else `~/.claude`, and `<folder>`
+  is the worktree's absolute path with every char that is not ASCII alphanumeric turned into
+  `-`. Every `*.jsonl` file directly in that folder is read (a resumed worker has one session
+  per agent); files last written before the worker's `started` are skipped. No folder, or a row
+  without a worktree yet, gives an empty log.
+- Entries: only `user` and `assistant` lines with a `timestamp`, not `isMeta` or `isSidechain`.
+  A string content or a `text` block is a `text` entry; a `tool_use` block is a `tool_use` entry
+  whose `tool` is the tool name and whose text is the first of the input's `command`,
+  `file_path`, `notebook_path`, `pattern`, `url`, `query`, `description`, `prompt`, else the
+  input as compact JSON; a `tool_result` block is a `tool_result` entry (its string, or its text
+  blocks one per line). Thinking blocks, images and empty texts are skipped. Texts are cut at
+  4000 chars, tool inputs at 300, tool results at 1000, with `… [N more chars]`.
+- `at` is the line's timestamp in the stored format (B.0). Only entries at or after the worker's
+  `started` count; they are sorted by `at` (stable), and the newest `limit` are kept.
+- Response: `{task_id, worktree, started, sessions:[short id], entries:[{at, session, role:
+  user|assistant, kind: text|tool_use|tool_result, tool, text}], total, truncated}`. `session`
+  is the first 8 chars of the session file name; `sessions` lists those with an entry, in order
+  of their first entry; `total` counts entries before the limit and `truncated` is `total >
+  entries.len()`.
+
 ## A.4 External command cheat sheet (exact)
 - `se agents list --worktree <path> --output json` -> `response.agents[]` fields: `label`,
   `state`, `phase`, `provider_key` ("claude"), `stable_target_id`. Error: nonzero + stdout JSON
@@ -1217,6 +1244,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | PATCH /api/settings | any of those, ints 1..20 strict, autopilot_enabled strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on → run the dispatcher (publishes `autopilot`); another toggle publishes `autopilot` |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
 | GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
+| GET /api/tasks/{id}/worker/log | q: limit (1..1000, default 200) | worker log (A.3.4) | 404 card, 404 no worker; 422 limit; read-only |
 | GET /api/autopilot/status | | `{enabled,paused,sync{...},dispatch{...}}` (A.1.2) | 503 `autopilot runner not started` |
 | POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
 | POST /api/tasks/{id}/start | | `{result:"start queued"}`; comment by the actor; wakes the dispatcher | 503; 404; 409 not Approved/archived, excluded project, project problem, running worker, off/paused (A.1.8, forced start) |
@@ -1416,7 +1444,7 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |
@@ -1451,6 +1479,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    middle-click pan.
 6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
    comment, history render, archive, approve, copy link, worker panel, field fit.
+   `worker-log.js`: the worker log section and its pure helpers (entry line, summary).
 7. `review.js`: review split button, auto-merge toggle, queued chips, `refreshOpenReview`;
    `review-menu.js`: its pure helpers (which actions are enabled, the request body, the fix
    brief pre-fill).

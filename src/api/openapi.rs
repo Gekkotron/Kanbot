@@ -5,7 +5,7 @@ use utoipa::OpenApi;
 
 use super::{
     agents, attachments, autopilot, board, connect, projects, review, settings, sources, stats,
-    system, task_extras, tasks,
+    system, task_extras, tasks, worker_log,
 };
 
 #[derive(OpenApi)]
@@ -23,6 +23,7 @@ use super::{
         connect::connect_project,
         tasks::get_task,
         tasks::get_history,
+        worker_log::get_worker_log,
         tasks::create_task,
         tasks::update_task,
         tasks::move_task,

@@ -98,7 +98,7 @@ src/
                           blockers.rs, settings.rs, agent_status.rs, workers.rs, jobs.rs
   api/                    axum routers: board.rs, tasks.rs, projects.rs, sources.rs,
                           attachments.rs, settings.rs, autopilot.rs, review.rs,
-                          stats.rs, system.rs, errors.rs (detail bodies), actor.rs
+                          stats.rs, system.rs, worker_log.rs, errors.rs (detail bodies), actor.rs
   live/                   ws.rs (hub, origin check), tail.rs (history tail -> messages)
   mcp/                    tools.rs (16 tools), args.rs (strict args + hints), stdio.rs,
                           http.rs, connect.rs (.mcp.json + CLAUDE.md block)
@@ -120,6 +120,8 @@ src/
                           manual.rs + ondemand.rs (Review only, Fix now, Force)
   plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
   stats.rs                pure computation; store/stats_rows.rs reads the facts
+  worklog/                a worker's log from its Claude Code session files: parse.rs
+                          (one transcript line, pure), mod.rs (folder, merge, limit)
   ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
                           awake.rs (caffeinate, systemd-inhibit),
                           claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)

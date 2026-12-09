@@ -157,6 +157,15 @@
               <input type="file" id="m-image-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
             </div>
           </section>
+          <section class="td__section wlog" id="m-worker-log" aria-labelledby="m-wlog-label" hidden>
+            <div class="wlog__head">
+              <h3 class="td__label" id="m-wlog-label">Worker log</h3>
+              <span class="wlog__summary" id="m-wlog-summary"></span>
+              <button type="button" class="btn btn--ghost" id="btn-wlog-refresh">Refresh</button>
+              <button type="button" class="btn btn--ghost" id="btn-wlog-hide">Hide</button>
+            </div>
+            <ol class="wlog__list" id="m-wlog-list"></ol>
+          </section>
           <section class="td__section td__activity" aria-labelledby="m-activity-label">
             <h3 class="td__label" id="m-activity-label">Activity</h3>
             <ol class="timeline history" id="m-history"></ol>
@@ -241,6 +250,9 @@
           <section class="td__group" id="m-worker-field" hidden>
             <h3 class="td__label">Worker</h3>
             <div class="worker" id="m-worker"></div>
+            <div class="review-row">
+              <button type="button" class="btn btn--ghost" id="btn-worker-log" title="Read the worker's messages and tool calls, with their times">Show log</button>
+            </div>
           </section>
 
           <section class="td__group">

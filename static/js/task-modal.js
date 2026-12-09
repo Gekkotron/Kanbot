@@ -5,6 +5,7 @@ import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage } from "./core
 import { parseTaskRoute } from "./router.js";
 import { loadProjects } from "./sidebar.js";
 import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
+import { initWorkerLog, resetWorkerLog } from "./worker-log.js";
 
 export const HISTORY_LIMIT = 200;
 
@@ -44,6 +45,7 @@ export async function openTaskModal(taskId) {
   $("#m-blocker").value = t.external_blocker || "";
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   resetPainted();
+  resetWorkerLog();
   paintTaskSections(t);
   $("#m-comment").value = "";
   syncModalPriority();
@@ -238,6 +240,7 @@ export function initTaskModal() {
   $("#btn-add-comment").addEventListener("click", addComment);
   $("#btn-approve").addEventListener("click", approveTask);
   $("#btn-start-now").addEventListener("click", startNow);
+  initWorkerLog();
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
   $("#m-priority").addEventListener("change", syncModalPriority);
