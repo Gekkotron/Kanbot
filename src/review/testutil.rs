@@ -68,6 +68,8 @@ pub struct World {
     /// The PR head moves to this sha while claude reviews.
     pub review_moves_head: Option<String>,
     pub pr_view_fails: bool,
+    /// What `git remote get-url origin` prints in the project repo ("" = unknown).
+    pub origin: String,
 }
 
 impl World {
@@ -93,6 +95,7 @@ impl World {
             review_timeout: false,
             review_moves_head: None,
             pr_view_fails: false,
+            origin: String::new(),
         }
     }
 
@@ -302,6 +305,9 @@ impl Harness {
             } else {
                 CmdOutput::ok("")
             }
+        });
+        self.on("git -C /repo remote get-url origin", |w, _| {
+            CmdOutput::ok(w.origin.clone())
         });
         self.fake.on("git -C", CmdOutput::ok(""));
     }
