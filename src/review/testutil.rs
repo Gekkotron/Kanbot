@@ -60,7 +60,9 @@ pub struct World {
     pub fix_out: VecDeque<CmdOutput>,
     pub fix_commits: bool,
     pub push: VecDeque<CmdOutput>,
-    pub merge: CmdOutput,
+    pub merge: VecDeque<CmdOutput>,
+    /// What `git diff origin/<base>...HEAD` prints; `None`: a diff of its own per commit.
+    pub diff: Option<String>,
     pub methods: String,
     pub checkout_fails: bool,
     pub runs: String,
@@ -90,7 +92,8 @@ impl World {
             fix_out: VecDeque::from([CmdOutput::ok(r#"{"result":"fixed"}"#)]),
             fix_commits: true,
             push: VecDeque::from([CmdOutput::ok("")]),
-            merge: CmdOutput::ok("merged"),
+            merge: VecDeque::from([CmdOutput::ok("merged")]),
+            diff: None,
             methods: r#"{"allow_merge_commit":true,"allow_squash_merge":true}"#.into(),
             checkout_fails: false,
             runs: "[]".into(),
@@ -269,7 +272,7 @@ impl Harness {
             }
         });
         self.on("gh api repos/", |w, _| CmdOutput::ok(w.methods.clone()));
-        self.on("gh pr merge", |w, _| w.merge.clone());
+        self.on("gh pr merge", |w, _| next(&mut w.merge));
         self.on("gh run list", |w, _| CmdOutput::ok(w.runs.clone()));
         self.fake.on("gh run", CmdOutput::ok(""));
         self.on("/fake/claude", |w, spec| {
@@ -301,6 +304,15 @@ impl Harness {
                 w.remote = w.local.clone();
             }
             out
+        });
+        self.on(&format!("git -C {wt} diff"), |w, _| {
+            let text = w.diff.clone().unwrap_or_else(|| {
+                format!(
+                    "diff --git a/a.rs b/a.rs\nindex 1..2\n@@ -1 +1 @@\n+{}\n",
+                    w.local
+                )
+            });
+            CmdOutput::ok(text)
         });
         self.on(&format!("git -C {wt} checkout --detach"), |w, _| {
             w.local = w.remote.clone();
