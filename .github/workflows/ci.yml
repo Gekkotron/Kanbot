@@ -22,24 +22,37 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
-  # Footprint targets (docs/ARCHITECTURE.md, goal 6). Non-blocking until the Linux numbers
-  # are known to be stable: RSS depends on the runner's libc and kernel.
+  # Footprint targets (docs/ARCHITECTURE.md, goal 6): the idle board under 20 MB and
+  # `kanbot mcp` under 8 MB of resident memory. The breakdown is printed on every run.
   memory:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # Non-blocking until kanbot mcp is under its target (card T-384): the step shows
-      # the failure, the job stays green.
       - run: scripts/memcheck.sh
-        continue-on-error: true
         env:
           MEMCHECK_VERBOSE: "1"
-      # TEMPORARY (T-384 experiment): packed relocations on top.
-      - name: variants
-        continue-on-error: true
-        run: |
-          readelf -S -W target/release/kanbot | grep -E "rela.dyn|data.rel.ro|rodata"
-          RUSTFLAGS="-C link-arg=-Wl,-z,pack-relative-relocs" CARGO_TARGET_DIR=target/v-relr cargo build --release --quiet
-          KANBOT_BIN=target/v-relr/release/kanbot MEMCHECK_VERBOSE=1 IDLE_SECS=2 scripts/memcheck.sh || true
+      # build.rs packs the relative relocations on glibc; without them kanbot mcp is
+      # about 1 MB heavier.
+      - if: runner.os == 'Linux'
+        run: readelf -d target/release/kanbot | grep -q RELR
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test static/js/*.test.js
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck install.sh scripts/update.sh

@@ -681,6 +681,8 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   blocked, cancelled}, or testing with a PR link) -> (start, now), counts in `running`; else
   `ended` if present (exact); else end = first later move in {testing, uat, done, blocked,
   cancelled}, else card `moved_at` if > start else zero length; inexact.
+- Zones are IANA names read from the system tz database (`$TZDIR`, else
+  `/usr/share/zoneinfo`); a name that is not `Area/City` style or has no zone file is UTC.
 - Periods `today` (local midnight of tz), `7d`, `30d` (rolling from now), `all`; `daily` last 30
   local days (`DAYS=30`) with plain values per metric; `projects` per-project table
   (non-archived; empty when filtered) with totals per period. A count in a range is exact only if
