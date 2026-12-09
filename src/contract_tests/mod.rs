@@ -7,6 +7,7 @@
 //! mistyped argument fails in the Python board as a pydantic `isError` result, and in
 //! Kanbot as a `{"ok":false,"error":...}` envelope with the same text.
 
+mod coverage;
 mod diff;
 mod mcp;
 mod rest;
