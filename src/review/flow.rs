@@ -106,6 +106,10 @@ pub struct Run<'a> {
     pub(super) reran: HashSet<String>,
     pub(super) runner_reruns: u32,
     pub(super) had_checks: bool,
+    /// The PR conflicted at merge time: take the conflict step even if `mergeable` is stale.
+    pub(super) merge_conflict: bool,
+    /// The PR's diff as last reviewed clean, kept by a conflict at merge time.
+    pub(super) reviewed_diff: Option<String>,
     pub(super) url: String,
     pub(super) head: String,
     pub(super) repo_path: PathBuf,
@@ -144,6 +148,8 @@ impl<'a> Run<'a> {
             reran: HashSet::new(),
             runner_reruns: 0,
             had_checks: false,
+            merge_conflict: false,
+            reviewed_diff: None,
             url: String::new(),
             head: String::new(),
             repo_path: PathBuf::new(),
@@ -299,7 +305,8 @@ impl<'a> Run<'a> {
                     None => continue,
                 }
             }
-            if pr.mergeable == "CONFLICTING" {
+            let at_merge = std::mem::take(&mut self.merge_conflict);
+            if at_merge || pr.mergeable == "CONFLICTING" {
                 let base = &pr.base_ref_name;
                 self.fix_round(
                     Budget::Merge,
@@ -323,6 +330,12 @@ and resolve them."
                 continue;
             }
             let reviewed = self.head_sha()?;
+            if self.unchanged_since_review(&pr.base_ref_name) {
+                if self.merge(&reviewed)? {
+                    return Ok(());
+                }
+                continue;
+            }
             self.reviews += 1;
             let out = Self::claude_result(self.t.claude.review(
                 self.wt(),
@@ -355,22 +368,6 @@ and resolve them."
                 return Ok(());
             }
         }
-    }
-
-    /// Mergeability of a PR whose head differs from ours is stale: poll, bounded. The
-    /// refreshed PR once its head matches ours; `None` after re-syncing our checkout to a
-    /// head that moved under us.
-    fn settle_pr(&self) -> Flow<Option<Pr>> {
-        let sha = self.head_sha()?;
-        for _ in 0..STALE_POLLS {
-            self.t.clock.sleep(POLL_SEC);
-            let pr = self.fresh_pr()?;
-            if pr.head_ref_oid == sha {
-                return Ok(Some(pr));
-            }
-        }
-        self.refresh()?;
-        Ok(None)
     }
 
     /// Run to the end and return the exit code. The checkout is always removed.

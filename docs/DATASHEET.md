@@ -102,7 +102,8 @@ super.engineering, no GitHub user set) shows the reason under its name in the si
 Triggered from a card in Testing (**Review & merge**), or automatically when a project's
 **Auto-merge** toggle is on and CI is green.
 
-1. Resolve conflicts with the base branch, if any.
+1. Resolve conflicts with the base branch, if any, and again when another PR merges first
+   between the review and the merge.
 2. Wait for CI; on failure, run a fix round.
 3. Review the diff headlessly; blocking findings start a fix round.
 4. Merge once clean. After two code-fix rounds (CI and review findings) that are still not

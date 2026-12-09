@@ -305,7 +305,11 @@ fn a_card_that_left_testing_is_not_merged() {
 #[test]
 fn a_refused_merge_blocks_with_the_text() {
     let h = Harness::new();
-    h.world().merge = crate::ext::cmd::CmdOutput::fail(1, "Pull request is not mergeable");
+    h.world().merge = [crate::ext::cmd::CmdOutput::fail(
+        1,
+        "Pull request is not mergeable",
+    )]
+    .into();
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, "review: merge refused: Pull request is not mergeable");
 }
@@ -313,10 +317,11 @@ fn a_refused_merge_blocks_with_the_text() {
 #[test]
 fn a_head_that_keeps_moving_while_merging_blocks_on_the_second_time() {
     let h = Harness::new();
-    h.world().merge = crate::ext::cmd::CmdOutput::fail(
+    h.world().merge = [crate::ext::cmd::CmdOutput::fail(
         1,
         "GraphQL: Head branch was modified. Review and try the merge again.",
-    );
+    )]
+    .into();
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, "review: PR head kept moving while merging, not merging");
     assert_eq!(h.called("gh pr merge https"), 2);

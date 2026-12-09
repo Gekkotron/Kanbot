@@ -20,6 +20,7 @@ Kanbot-specific behavior in one place:
 |---|---|
 | Worker state | `workers` and `worker_sync` tables (schema v14). JSON worker files from an existing install are imported once (A.1.5) |
 | Pause flag | `settings.automation_paused` (0/1), set by `POST /api/automation/pause` |
+| Conflict at merge | a reviewed PR that conflicts when it is merged goes back through the conflict step instead of Blocked (A.2.3 `_merge`) |
 | Autopilot pass | `POST /api/autopilot/run` runs one sync + dispatch pass |
 | Worker start | the dispatcher starts workers itself (A.1.8) |
 | Forced start | `POST /api/tasks/{id}/start` starts one Approved card next, regardless of the caps (A.1.8) |
@@ -693,7 +694,22 @@ finish with NO merge (card stays Testing). Auto and project.auto_merge now off -
 `review: auto-merge was turned off, not merging`. Card not Testing -> comment `review: card left
 Testing, not merging`. Merge: `gh pr merge <url> --<merge|squash> --match-head-commit <reviewed
 sha>`; failure text matching `head branch was modified|head commit` (case-insens.) => head_moved
-path, else Block `review: merge refused: <text[:400]>`. Success: `POST /api/tasks/{id}/move
+path; failure text containing `merge commit cannot be cleanly created` (case-insens.) => conflict
+detour (below); else Block `review: merge refused: <text[:400]>` (branch protection, required
+reviews, ...).
+
+Conflict detour (**Kanbot change from the Python runner**, which blocked with `review: merge
+refused: ...` when another PR merged between the review and the merge): taken when the fresh PR
+of `_merge` (after the head check, before the checks) has `mergeable == CONFLICTING`, or on the
+refusal above. Keep the PR's own diff at the reviewed head (`git -C <wt> fetch origin
++refs/heads/<base>:refs/remotes/origin/<base>`, then `git -C <wt> diff --no-color --no-ext-diff
+origin/<base>...HEAD` without `index` lines and with each `@@ ... @@` line reduced to `@@`;
+unreadable = none), comment `review: PR #N conflicts with <base> since the review (another PR
+merged first); merging <base> again` and loop. The next pass takes step 2 (the conflict brief fix
+round, same round budget) even when `mergeable` no longer says CONFLICTING, then waits for CI.
+Before step 5's review, a kept diff is compared with the PR's diff now: equal -> comment `review:
+merging <base> left the PR's changes as reviewed, not reviewing again` and `_merge` the current
+head without a review; else review as usual. The kept diff is used once. Success: `POST /api/tasks/{id}/move
 {"to_status":"done","comment":"✅ merged #N at <sha7>","expected_from":"testing"}`; if the move is
 refused: plain comment; on a move error comment `<msg> (could not move the card: e)`. (Stats
 counts `✅ merged #%` comments.)
