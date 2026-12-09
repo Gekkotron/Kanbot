@@ -123,6 +123,14 @@ export function setRunningBadge(row, n) {
 
 export function updateRunningBadges() {
   $$("#sidebar .proj[data-proj]").forEach((row) => setRunningBadge(row, runningWorkers(row.dataset.proj)));
+  const mark = $("#brand-mark");
+  if (mark) mark.classList.toggle("is-working", logoWorking(state.agents));
+}
+
+// Whether the logo's red card lifts: a worker or a review job runs in any project.
+export function logoWorking(agents) {
+  const c = agents && agents.counts;
+  return !!c && ((c.workers || 0) > 0 || (c.jobs_running || 0) > 0);
 }
 
 export function toggleSidebar() {
