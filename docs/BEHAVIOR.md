@@ -26,6 +26,7 @@ Kanbot-specific behavior in one place:
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
+| Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
 ---
 
@@ -525,7 +526,7 @@ parts come from variables, not constants:
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
   survives a migration.
 - The review job runs `kanbot review <task_id> <mode>` with `env={"KANBAN_URL": board_url}`,
-  `log_file=<log dir>/review.log` (`KANBAN_LOG_DIR` or `<data dir>/logs`),
+  `log_file=<log dir>/review.log` (`KANBAN_LOG_DIR` or `<data dir>/logs`; line format A.5),
   `max_concurrent=settings.max_reviewers`, `max_runs=REVIEW_MAX_RUNS=3`.
 
 ### A.2.2 Job queue semantics (CommandRunner)
@@ -905,6 +906,41 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   /api/tasks/{id}/agent-status`; `POST /api/tasks/{id}/comment|move|links`. Move body
   `{to_status, comment, expected_from}` (optimistic, 4xx if the card is not in the expected
   status).
+
+## A.5 Logs
+
+The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
+
+- **`kanbot.log`** is the stderr of `kanbot serve`. The service file sends stdout and stderr
+  there (`StandardErrorPath` on launchd, `StandardError=append:` on systemd); run by hand, the
+  same lines go to the terminal. One line per event:
+  `<yyyy-mm-ddThh:mm:ssZ> <LEVEL> <message>`, with LEVEL one of `ERROR`, `WARN`, `INFO`, for
+  example `2026-12-09T08:05:03Z INFO dispatch: T-12: claimed (approved -> analyst)`. Kanbot's
+  own events are logged from INFO up, other crates' from WARN up. What is logged:
+  - startup (`kanbot: board at http://<addr> (database <path>)`) and errors that stop it;
+  - the dispatcher: `dispatch: <card>: claimed (approved -> analyst)`,
+    `dispatch: <card>: worker started in worktree <name>`, skips, refusals, failed starts;
+  - each autopilot pass's summary (`autopilot dispatch: ...`, `autopilot sync: ...`), only
+    when it differs from the previous pass of the same kind;
+  - sync: worker found or re-opened, worktree cleanup (`sync: <card>: worktree <name>
+    <result>`), PR lookup failures;
+  - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
+    `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
+    `review retry: <card>: back to Testing, review submitted`;
+  - log rotation and every warning or error of the loops.
+- **`review.log`** is the stdout and stderr of every `kanbot review <card> <mode>` job,
+  appended. Each line is `<yyyy-mm-ddThh:mm:ssZ> <card> <message>`; a run starts with
+  `review: <mode> run started` and ends with `review: run ended (exit <code>)`. The run's own
+  `runs/<card>/review-<stamp>/runner.log` keeps the bare messages.
+- A message of several lines (a command's stderr, hook output) gets the prefix on every line.
+- No secrets: before a line is written, GitHub tokens (`ghp_` `gho_` `ghu_` `ghs_` `ghr_`
+  `github_pat_`), Anthropic keys (`sk-ant-`), bearer tokens and the credentials of a URL
+  (`https://user:secret@host`) are replaced by `***`.
+- **Size:** `kanbot serve` checks every `*.log` file of the log dir at start and every 60 s.
+  A file over 5 MiB is copied to `<name>.1` (replacing the previous copy) and emptied in
+  place, so each log takes at most about 10 MiB with its copy. Emptying in place keeps the
+  writers that hold the file open in append mode (launchd, systemd, review jobs) writing to
+  it. Other files of the dir, such as `*.log.1`, are left alone.
 
 ---
 

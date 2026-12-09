@@ -45,6 +45,7 @@ pub fn run_with(
     mode: Mode,
 ) -> i32 {
     let start_failed = |why: &str| {
+        tracing::warn!("review: could not start: {why}");
         board.comment(card, &format!("review: could not start: {why}"));
         1
     };
@@ -91,7 +92,7 @@ pub fn run(card: &str, mode: Mode) -> i32 {
     let data_dir = match Config::from_env() {
         Ok(c) => c.data_dir,
         Err(e) => {
-            eprintln!("{e}");
+            tracing::error!("review: {e}");
             return 1;
         }
     };

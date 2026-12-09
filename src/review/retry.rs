@@ -128,7 +128,13 @@ impl ReviewService {
         let mut moved = Vec::new();
         for card in blocked {
             match self.retry_one(&card.id, now) {
-                Ok(true) => moved.push(card.id),
+                Ok(true) => {
+                    tracing::info!(
+                        "review retry: {}: back to Testing, review submitted",
+                        card.id
+                    );
+                    moved.push(card.id)
+                }
                 Ok(false) => {}
                 Err(e) => tracing::warn!("review retry of {} failed: {e}", card.id),
             }

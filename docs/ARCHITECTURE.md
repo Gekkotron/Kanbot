@@ -94,6 +94,11 @@ src/
   config.rs               env + defaults + data dir
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
+  logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
+    mod.rs                install the logger for `serve` or `review <card>`
+    line.rs               line format: time, level or card, per-line prefix, token masking
+    subscriber.rs         the `tracing` subscriber: one line per event
+    rotate.rs             copy to `.1` and empty a log over 5 MiB
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   maintenance.rs          doctor, vacuum
   maintenance_stale.rs    doctor: stale autopilot and review state
@@ -180,6 +185,7 @@ src/
   autopilot/              the 60 s sync, cleanup and the dispatcher
     mod.rs                shared context (`Ctx`, `SeCache`), path helpers
     runner.rs             loops, hooks
+    pass_log.rs           a pass's log line, only when its outcome changed
     config.rs             settings from the environment
     sync.rs               the sync pass
     plan.rs               pure core of the sync: worker state, plan per card
