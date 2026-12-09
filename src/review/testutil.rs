@@ -63,6 +63,8 @@ pub struct World {
     pub merge: CmdOutput,
     pub methods: String,
     pub checkout_fails: bool,
+    /// What the failing `git fetch` prints.
+    pub checkout_stderr: String,
     pub runs: String,
     pub review_timeout: bool,
     /// The PR head moves to this sha while claude reviews.
@@ -93,6 +95,7 @@ impl World {
             merge: CmdOutput::ok("merged"),
             methods: r#"{"allow_merge_commit":true,"allow_squash_merge":true}"#.into(),
             checkout_fails: false,
+            checkout_stderr: "fatal: couldn't find remote ref refs/heads/feat/x".into(),
             runs: "[]".into(),
             review_timeout: false,
             review_moves_head: None,
@@ -312,7 +315,7 @@ impl Harness {
         );
         self.on("git -C /repo fetch", |w, _| {
             if w.checkout_fails {
-                CmdOutput::fail(128, "fatal: couldn't find remote ref")
+                CmdOutput::fail(128, w.checkout_stderr.clone())
             } else {
                 CmdOutput::ok("")
             }
