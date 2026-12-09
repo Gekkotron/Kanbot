@@ -253,11 +253,20 @@ Per entry:
   ("uncommitted or unpushed work"); else delete.
 - merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
   (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
-- Actions: delete = `se worktree delete <item.id> --json` (never --force); if refused fall
-  through to `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)");
-  close failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
-- `seen == closed` re-check that again decides close: result closed, no se call. closed + failed
-  result stays `closed`.
+- Actions: delete = `se worktree delete <item.id> --json`; if refused fall through to
+  `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)"); close
+  failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
+- The one `--force` exception: a delete refused with an error containing `no upstream` (case
+  insensitive; the branch was pushed without `-u`) is retried as `se worktree delete <item.id>
+  --force --json`, but only when the work is verified to be on GitHub: `git -C <worktree>
+  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` (same PR url as for merged). Any
+  git/gh error or a mismatch means no force: close, reason `delete refused (...); not forced:
+  <why>` (e.g. `HEAD <8 chars> is not the PR head <8 chars>`). A forced delete that is refused
+  too closes with `...; forced delete refused (...)`. A forced delete that succeeds is `deleted`.
+  The worker brief tells workers to push with `git push -u origin <branch>`.
+- `seen == closed` re-check that again decides close: result closed, no se call. One that now
+  decides delete runs the actions above (so a merged, clean, no-upstream worktree is deleted).
+  closed + failed result stays `closed`.
 - Record `worktree_cleanup` + `cleanup_checked` (only if the row is unchanged since read). If the
   result equals the previous one, no comment. Comments (POST comment): `"worktree {name}
   deleted"`, `"worktree {name} closed, files kept on disk: {reason}"`, `"worktree {name} cleanup

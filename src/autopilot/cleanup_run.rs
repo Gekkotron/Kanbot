@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use std::path::Path;
+
 use serde_json::Value;
 
 use super::cleanup::{self, FINAL, Outcome};
@@ -10,6 +12,7 @@ use super::pr::{PrSources, known_pr_url};
 use super::sync::post_comment;
 use super::{Ctx, basename, es};
 use crate::ext::gh::Gh;
+use crate::ext::git;
 use crate::ext::se::{WORKTREE_TIMEOUT, workspace_items};
 use crate::store::tasks::{self, Task};
 use crate::store::workers::Worker;
@@ -32,6 +35,34 @@ fn merged_on_github(gh: &Gh, w: &Worker, card: &Task) -> bool {
             tracing::warn!("sync: PR state of {url} unavailable: {e}");
             false
         }
+    }
+}
+
+fn short(oid: &str) -> &str {
+    oid.get(..8).unwrap_or(oid)
+}
+
+/// `Ok` when the worktree's HEAD is the PR's head commit, so everything in it is on GitHub.
+fn head_is_pr_head(ctx: &Ctx, gh: &Gh, w: &Worker, card: &Task, wt: &str) -> Result<(), String> {
+    let src = PrSources {
+        worker_pr: w.pr.as_deref(),
+        links: &card.links,
+        agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
+    };
+    let url = known_pr_url(&src).ok_or("no PR url to compare with")?;
+    let head = git::head_commit(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(wt))?;
+    let pr_head = gh
+        .pr_head_oid(&url)?
+        .filter(|o| !o.is_empty())
+        .ok_or("the PR has no head commit")?;
+    if head == pr_head {
+        Ok(())
+    } else {
+        Err(format!(
+            "HEAD {} is not the PR head {}",
+            short(&head),
+            short(&pr_head)
+        ))
     }
 }
 
@@ -132,7 +163,9 @@ pub fn cleanup_released(
                 action,
                 item_id,
                 reason,
-            } => cleanup::act(&ctx.se(), action, &item_id, reason),
+            } => cleanup::act(&ctx.se(), action, &item_id, reason, || {
+                head_is_pr_head(ctx, gh, &w, &card, &wt)
+            }),
         };
         if seen.as_deref() == Some("closed") && result == "failed" {
             result = "closed";
