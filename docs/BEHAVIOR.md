@@ -105,10 +105,11 @@ Order:
 1. Preflight (else return `"skip: board or super.engineering not reachable (...)"`): the
    project list is readable (5 s timeout) and `se agents list --worktree <root> --output json`
    returns a JSON object (any JSON, even an error, passes).
-2. `run_once`: for every tracked card -> `_process`.
+2. Re-open (A.1.6) the workers whose card came back to work, then `run_once`: for every
+   tracked card -> `_process` (so a re-opened worker gets the relay in the same pass).
 3. `release_finished`.
 4. `cleanup_released` (failures logged, appended to the message, never fatal).
-5. Result string: `"synced N card(s)"` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
+5. Result string: `"synced N card(s)"` + `"; re-opened T-1, ..."` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
@@ -187,7 +188,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   when the sync first saw that last message. Human comments after q_at (same `relay_text`
   rule) are sent once per episode as `"Message from the human (via the board): " + text`.
   Only to a worker whose `workers` row is `running` (a released worker's tab gets nothing; a
-  question is still relayed as above).
+  question is still relayed as above). A person moving the card back to work re-opens the row
+  (A.1.6), so comments made after that reach the worker again.
 - Leaving the question and idle states (working, approval, unknown) resets
   q_key/q_at/delivered, except for `gone`: a worker that is gone keeps its episode, because
   super.engineering may bring the same conversation back (after a restart, once its tab is
@@ -281,6 +283,16 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   in approved/backlog are released as `cancelled` by the dispatcher (A.1.8). Card fetch failure
   keeps the row. The update sets `state, released_by:"kanban-sync", ended:now` after re-reading
   inside the transaction.
+- Re-open (`reopen_returned`, sync step 2, Kanbot): a card's newest row with a worktree that
+  the sync released (`state` done or blocked, `released_by=="kanban-sync"`), whose
+  `worktree_cleanup` is empty, goes back to `running` (`ended`, `released_by`, `gone_since`
+  cleared) when its card (not archived) is in `analyst` or `in_progress` with `moved_at >=
+  ended`. In the same transaction the card gets the `agent:kanban-sync` comment `"↺ the card
+  is back in <status>: its worker in <worktree name> gets your comments again"`. The worker
+  then counts as running again: the relay sends it the person's comments (A.1.4), and a lost
+  agent is resumed in the same worktree and branch (A.1.8 step 5), so its PR stays the same.
+  A row released `cancelled`, or by the autopilot, or whose worktree was cleaned up or closed
+  stays released: moving such a card to Approved starts a new worker.
 
 ### A.1.7 Worktree cleanup (runs each sync after release)
 Pending entries: worker rows with `worktree` and `state != running` and (`worktree_cleanup`

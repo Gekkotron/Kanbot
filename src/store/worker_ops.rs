@@ -88,6 +88,19 @@ pub fn release(
     Ok(n > 0)
 }
 
+/// Make a released worker run again (its card came back to work): clears `ended`,
+/// `released_by` and `gone_since`. Only a row still `done` or `blocked`, released by
+/// `released_by` and with no cleanup result. `false` when the row is not like that any more.
+pub fn reopen(conn: &Connection, id: i64, released_by: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE workers SET state='running', ended=NULL, released_by=NULL, gone_since=NULL \
+         WHERE id=?1 AND state IN ('done', 'blocked') AND released_by=?2 \
+         AND worktree_cleanup IS NULL",
+        params![id, released_by],
+    )?;
+    Ok(n > 0)
+}
+
 /// A new agent was started for a running worker: store its target (`None`: the next sync
 /// takes the worktree's claude agent) and restart the gone clock at `now`, so the next
 /// resume waits its full delay. `false` when the row is not running any more.
