@@ -59,6 +59,13 @@ impl ReviewService {
         self.submit(&task.id, &task.project_id, &task.title, mode)
     }
 
+    /// A person clicked Review & merge: a `button` review on a fresh run budget, so a card
+    /// whose earlier runs used it up (a green review that asked for this click, say) is
+    /// reviewed instead of being moved to Blocked.
+    pub fn submit_by_hand(&self, task: &Task) -> Result<Submitted> {
+        self.submit_with(&task.id, &task.project_id, &task.title, Mode::Button, true)
+    }
+
     fn load(&self, task_id: &str) -> Result<Option<Task>> {
         self.store
             .read(|c| tasks::get(c, &self.att_dir, task_id, Some(0)))

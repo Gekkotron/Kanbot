@@ -473,7 +473,10 @@ parts come from variables, not constants:
 
 ### A.2.1 Entry points and triggers
 - Manual: `POST /api/tasks/{id}/review` -> 404 if no card; 409 + reason if `review_refusal`; else
-  `submit_review(mode="button")`. Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
+  `submit_review(mode="button")`. Kanbot: when the actor (`resolve_actor`) is not a machine actor,
+  the click is a person's "try again" and gets a fresh run budget (A.2.2), so it starts or queues
+  a review and never moves the card to Blocked; an agent calling the route stays capped
+  (agent-kanban counted every click). Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
   if queued: result text `"Review queued: waiting for a free reviewer slot (N ahead of it)"` or
   `"(next in line)"`.
 - `review_refusal(task)`: archived -> "card is archived"; status != testing -> "card must be in
@@ -528,7 +531,8 @@ parts come from variables, not constants:
   Testing, is deleted. Queued rows are resubmitted in order (card deleted/archived => row
   dropped; rows older than ORPHAN_TTL of 7 days are dropped).
 - `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
-  non-machine actor.
+  non-machine actor, and (Kanbot) when a person clicks Review & merge on a card with no job
+  queued or running: in the submit transaction, before the `max_runs` check.
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
