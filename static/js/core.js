@@ -156,7 +156,7 @@ export function elapsedShort(iso) {
   return `${Math.floor(m / 1440)}d${Math.floor((m % 1440) / 60)}h`;
 }
 
-export const AGENT_ICON = { working: "⚙", question: "❓", approval: "✋", idle: "💤", unknown: "?" };
+export const AGENT_ICON = { working: "⚙", question: "❓", approval: "✋", idle: "💤", unknown: "?", gone: "⚠" };
 export const CI_ICON = { pending: "⏳", success: "✓", failure: "✗" };
 export const STALE_MS = 5 * 60 * 1000;
 

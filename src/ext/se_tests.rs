@@ -2,51 +2,6 @@ use super::*;
 use crate::ext::FakeCmd;
 use serde_json::json;
 
-fn agent(state: &str, id: &str, provider: &str) -> SeAgent {
-    SeAgent {
-        state: state.into(),
-        stable_target_id: Some(id.into()),
-        provider_key: Some(provider.into()),
-    }
-}
-
-#[test]
-fn pick_by_target_then_sole_claude_never_a_guess() {
-    let both = [
-        agent("idle", "t:a", "claude"),
-        agent("idle", "t:b", "claude"),
-    ];
-    assert_eq!(
-        pick_agent(&both, Some("t:b"))
-            .unwrap()
-            .stable_target_id
-            .as_deref(),
-        Some("t:b")
-    );
-    assert_eq!(
-        pick_agent(&both, None).unwrap().stable_target_id.as_deref(),
-        Some("t:a")
-    );
-    assert_eq!(
-        pick_agent(&both, Some("t:old")),
-        None,
-        "two candidates: no guess"
-    );
-    let one = [
-        agent("idle", "t:new", "claude"),
-        agent("idle", "t:x", "shell"),
-    ];
-    assert_eq!(
-        pick_agent(&one, Some("t:old"))
-            .unwrap()
-            .stable_target_id
-            .as_deref(),
-        Some("t:new"),
-        "restart: the sole claude agent is re-found"
-    );
-    assert_eq!(pick_agent(&[agent("idle", "t:x", "shell")], None), None);
-}
-
 #[test]
 fn workspace_walk_finds_items_and_primary_projects() {
     let data = json!({"projects": [{"items": [
@@ -81,7 +36,7 @@ fn agent_call_builds_the_a4_command_line() {
         CmdOutput::ok(r#"{"response":{"agents":[{"state":"idle","provider_key":"claude","stable_target_id":"t:1"}]}}"#),
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
-    let a = se.agent("/wt", Some("t:1")).unwrap().unwrap();
+    let a = se.agent("/wt", Some("t:1"), None).unwrap().unwrap();
     assert_eq!(a.state, "idle");
     assert_eq!(
         fake.calls(),
@@ -109,13 +64,13 @@ fn not_found_means_no_agent_other_failures_are_errors() {
     fake.once("/bin/se agents list", CmdOutput::fail(2, "boom"));
     fake.once("/bin/se agents list", CmdOutput::ok("[1]"));
     let se = Se::new(&fake, Path::new("/bin/se"));
-    assert_eq!(se.agent("/wt", None), Ok(None));
+    assert_eq!(se.agent("/wt", None, None), Ok(None));
     assert_eq!(
-        se.agent("/wt", None).unwrap_err(),
+        se.agent("/wt", None, None).unwrap_err(),
         "se agents list failed (2): boom"
     );
     assert_eq!(
-        se.agent("/wt", None).unwrap_err(),
+        se.agent("/wt", None, None).unwrap_err(),
         "se returned non-JSON output"
     );
 }

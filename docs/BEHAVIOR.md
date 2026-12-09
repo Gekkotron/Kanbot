@@ -110,10 +110,12 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
 2. Find worker: `se agents list --worktree <entry.worktree> --output json` -> `response.agents[]`.
    Exit nonzero with `error.code=="not_found"` => no agent. Other failure => card skipped this
    pass (exception logged). Pick: if entry.`target` set, the agent whose `stable_target_id ==
-   target`; else if exactly one agent with `provider_key=="claude"` use it (restart recovery);
-   with no target, first claude agent. If a different `stable_target_id` is found than stored:
-   update the worker row's `target=<new>` (in one transaction, only if worktree and old target
-   are unchanged) and use it.
+   target`; else the one `claude` agent whose `label` starts with the same card id as the
+   worker's label (a worktree may also hold an idle Claude Code tab); else if exactly one
+   agent with `provider_key=="claude"` use it (restart recovery); with no target, first claude
+   agent. If a `stable_target_id` is found that differs from the stored one (or none is
+   stored, as after a `layout run` that gave none): update the worker row's `target=<new>`
+   (in one transaction, only if worktree and old target are unchanged) and use it.
 3. Last text: `se agent read --worktree <wt> --to id:<stable_target_id> --last 1 --output json`
    -> `response.targets[0].messages[-1].text`.
 4. Worker state (`worker_state`): no agent -> `gone`; raw `state` map {working->working,
@@ -164,7 +166,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   q_at`; sorted by (ts,id); texts joined with `"\n\n"`. Sent once per episode (`delivered`
   latch) as `"Answer from the human (via the board) to your question: " + text`.
 - Leaving question state resets q_key/q_at/delivered.
-- States used by the board: working|question|approval|idle|gone|unknown.
+- States used by the board: working|question|approval|idle|gone|unknown. The sync sets
+  `detail` for `question` (the question) and for `idle` when the worker's last message starts
+  with `API Error` (that line): the worker stopped on an error instead of finishing.
 - Nothing but the card's owner answers a question; there is no automatic answering.
 
 ### A.1.5 State
@@ -1195,7 +1199,7 @@ immediately).
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
 | Sidebar | project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
-| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chips with stale 5 min, CI icons, worker/working animation, queued/running chips, attachments count), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived= |
+| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived= |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |

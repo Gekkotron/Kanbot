@@ -78,6 +78,13 @@ pub struct Actions {
     pub memo: SyncMemo,
 }
 
+/// The error line of a worker whose turn ended on an API error (`API Error: ...`): its tab
+/// is idle, but it stopped instead of finishing, and nothing restarts it.
+pub fn api_error(text: &str) -> Option<&str> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    line.starts_with("API Error").then_some(line)
+}
+
 fn cap_detail(text: &str) -> String {
     if text.chars().count() <= AGENT_DETAIL_MAX {
         return text.to_string();
@@ -130,9 +137,15 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
     };
     let status = StatusPut {
         state: snap.state.to_string(),
-        detail: (snap.state == "question")
-            .then(|| snap.question.as_deref().map(cap_detail))
-            .flatten(),
+        detail: match snap.state {
+            "question" => snap.question.as_deref().map(cap_detail),
+            "idle" => snap
+                .last_text
+                .as_deref()
+                .and_then(api_error)
+                .map(cap_detail),
+            _ => None,
+        },
         worktree: super::basename(&snap.worktree),
         pr_url: snap.pr_url.clone(),
         pr_number: snap.pr_number,

@@ -140,20 +140,25 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
         return Ok(true);
     }
 
-    let agent = se.agent(wt, w.target.as_deref())?;
+    let label = Some(w.label.as_str()).filter(|l| !l.is_empty());
+    let agent = se.agent(wt, w.target.as_deref(), label)?;
     let new_id = agent.as_ref().and_then(|a| a.stable_target_id.clone());
     let mut target = w.target.clone();
-    if let (Some(old), Some(new)) = (&w.target, &new_id)
-        && old != new
+    // Store the worker's id once found (a launch answer may not give it) or when it changed
+    // after a restart, so later passes and the relay pick the same agent.
+    if let Some(new) = &new_id
+        && w.target.as_deref() != Some(new.as_str())
     {
+        let old = w.target.as_deref();
         let moved = ctx
             .store
-            .write(|tx| worker_ops::set_target(tx, w.id, wt, Some(old), new))
+            .write(|tx| worker_ops::set_target(tx, w.id, wt, old, new))
             .map_err(es)?;
         if moved {
             tracing::info!(
-                "sync: {}: worker re-found after a restart ({old} -> {new})",
-                w.task_id
+                "sync: {}: worker found ({} -> {new})",
+                w.task_id,
+                old.unwrap_or("no id")
             );
         }
         target = Some(new.clone());
@@ -267,6 +272,7 @@ fn execute(
                 task_id: &w.task_id,
                 worktree: wt,
                 stored_target,
+                label: Some(w.label.as_str()).filter(|l| !l.is_empty()),
                 target_id: tid,
                 question,
                 text,
