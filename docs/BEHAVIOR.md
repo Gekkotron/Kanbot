@@ -25,6 +25,7 @@ Kanbot-specific behavior in one place:
 | Forced start | `POST /api/tasks/{id}/start` starts one Approved card next, regardless of the caps (A.1.8) |
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
+| Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 
 ---
@@ -566,7 +567,7 @@ The `review` and `fix` modes (Kanbot) take the same `start()` with the differenc
 A.2.10, then stop after one step.
 
 Constants: `POLL_SEC=30`, `CI_DEADLINE_SEC=1800`, `RERUN_GRACE_SEC=120`, `RUN_DEADLINE_SEC=7200`,
-`MAX_FIX_ROUNDS=2`, `STALE_POLLS=6`, `PUSH_OUTPUT_CHARS=1500`, `CLAUDE_TIMEOUT_SEC=1800`,
+`MAX_FIX_ROUNDS=2`, `MAX_MERGE_ROUNDS=3` (Kanbot), `STALE_POLLS=6`, `PUSH_OUTPUT_CHARS=1500`, `CLAUDE_TIMEOUT_SEC=1800`,
 `DEPS_TIMEOUT_SEC=900`. Exit codes: 0 normal/handled, 75 retry-later (not counted as a run), 1
 crash/usage. Run dir: `$KANBAN_RUNS_DIR` or `<data dir>/runs` + `/<task_id>/review-<UTC
 yyyymmddThhmmssZ>/` (holds `runner.log`, `review-N.json/.log`, `fix-N.json/.log`, `wt/`).
@@ -637,16 +638,24 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
 6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
    file:line — summary lines>`. Nits never block. Else `_merge`.
 
-_fix_round(brief): `rounds >= 2` -> Block `review: still not clean after 2 fix rounds:\n<remaining>`;
-rounds++; deps install (A.2.5); old=HEAD; run claude fix; usage-limit check; if HEAD unchanged ->
-Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
+_fix_round(budget, brief): the conflict brief (step 2) takes a round from the merge budget
+(`MAX_MERGE_ROUNDS`); CI (step 4), review findings (step 6) and an on-demand `fix` brief take
+one from the code budget (`MAX_FIX_ROUNDS`). Budget used up -> Block, code:
+`review: still not clean after 2 code-fix rounds (CI and review findings):\n<remaining>`;
+merge:
+`review: still not clean after 3 merge rounds (conflicts with the base branch):\n<remaining>`.
+rounds++ (merge rounds++ too for a merge round); deps install (A.2.5); old=HEAD; run claude
+fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
 round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
 HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
 race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
 refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
-Block `review: push failed: <tail>`. Note the rounds count includes conflict, CI and review fixes
-together (max 2 total).
+Block `review: push failed: <tail>`. Rounds are numbered across both budgets (`🔧 fix round 3`,
+`fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
+counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
+after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
+later review finding was never fixed. Kanbot gives merge-only rounds their own budget of 3.
 
 _merge(reviewed, method): fresh PR; if head != reviewed -> `_head_moved` (first time refresh the
 checkout and loop; second -> Block `review: PR head kept moving while merging, not merging`).
