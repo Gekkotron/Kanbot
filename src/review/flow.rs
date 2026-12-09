@@ -1,4 +1,4 @@
-//! The review runner: green CI, a headless review, at most two fix rounds, then merge or
+//! The review runner: green CI, a headless review, bounded fix rounds, then merge or
 //! block (docs/BEHAVIOR.md, A.2.3). All branching lives here and in its siblings
 //! (`ci`, `fix`, `merge`); the wrappers in `ext/` only run commands. The merge gate fails
 //! closed: anything unexpected ends as a card comment or Blocked, never a merge.
@@ -15,6 +15,7 @@ use super::board::Board;
 use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
+use super::fix::Budget;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::{Claude, ClaudeError, ClaudeOut};
 use crate::ext::gh::Gh;
@@ -24,7 +25,6 @@ pub const POLL_SEC: f64 = 30.0;
 pub const CI_DEADLINE_SEC: f64 = 1800.0;
 pub const RERUN_GRACE_SEC: f64 = 120.0;
 pub const RUN_DEADLINE_SEC: f64 = 7200.0;
-pub const MAX_FIX_ROUNDS: u32 = 2;
 pub const STALE_POLLS: u32 = 6;
 /// Exit code of a run that should be tried again later: it is not counted as a run.
 pub const EXIT_RETRY_LATER: i32 = 75;
@@ -98,6 +98,8 @@ pub struct Run<'a> {
     pub(super) method: String,
     pub(super) started: f64,
     pub(super) rounds: u32,
+    /// Of those, the rounds that only merged the base branch.
+    pub(super) merge_rounds: u32,
     pub(super) reviews: u32,
     pub(super) head_moves: u32,
     pub(super) push_rejections: u32,
@@ -135,6 +137,7 @@ impl<'a> Run<'a> {
             method: "merge".into(),
             started,
             rounds: 0,
+            merge_rounds: 0,
             reviews: 0,
             head_moves: 0,
             push_rejections: 0,
@@ -299,6 +302,7 @@ impl<'a> Run<'a> {
             if pr.mergeable == "CONFLICTING" {
                 let base = &pr.base_ref_name;
                 self.fix_round(
+                    Budget::Merge,
                     &format!(
                         "This PR conflicts with {base}. Resolve the merge conflicts: merge \
 origin/{base} into this checkout (git fetch origin {base}; a merge commit, never a rebase) \
@@ -312,6 +316,7 @@ and resolve them."
             if state == "failure" {
                 let failures = self.ci_failure_text(&checks);
                 self.fix_round(
+                    Budget::Code,
                     &format!("CI is failing on this PR. Fix the failures below.\n\n{failures}"),
                     &failures,
                 )?;
@@ -340,6 +345,7 @@ and resolve them."
             if !must_fix.is_empty() {
                 let listed = core::findings_text(&must_fix);
                 self.fix_round(
+                    Budget::Code,
                     &format!("Fix these blocking review findings on this PR:\n{listed}"),
                     &listed,
                 )?;
