@@ -498,8 +498,14 @@ failure the runner comments `review: could not start: <e>` and exits 1); all gh 
 start():
 1. `method = $KANBAN_MERGE_METHOD` (valid: merge|squash; "rebase" never).
 2. Fetch the card; if not testing/archived -> comment `review: card is <status>[ (archived)], not
-   Testing`, exit 0. PR url = `card.agent.pr_url` else first `links[type=pr]`; none -> `review:
-   card has no PR`, exit 0.
+   Testing`, exit 0. PR candidates = `card.agent.pr_url`, then every `links[type=pr]` (no
+   repeats); none -> `review: card has no PR`, exit 0. Kanbot only: the project repo is `owner/repo`
+   of `git -C <project.path> remote get-url origin` (https, `ssh://` or scp-style, an SSH host
+   alias `github.com-*` counts as GitHub). When it is known, candidates whose PR repo differs
+   (case-insensitive) are not reviewed: one comment lists them, a line each, `review: PR in
+   another repo, review it there: <url>`; the PR url is the first remaining candidate; none left
+   -> those lines plus `review: no PR of <owner/repo> on this card, nothing to merge`, exit 0
+   (the card stays in Testing). Origin unknown -> the first candidate, as agent-kanban does.
 3. URL must match `https://github.com/<owner>/<repo>/pull/<n>` and owner (case-insens.) ==
    gh_user, else comment `review: refused, <repo> is not owned by <user>`, exit 0.
 4. mode auto and project.auto_merge off -> comment `review: auto-merge was turned off, not
