@@ -93,6 +93,26 @@ fn the_checkout_failure_reason_keeps_its_detail() {
 }
 
 #[test]
+fn a_runner_outage_block_is_retried_too() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    block(
+        &fx,
+        &id,
+        REVIEW_ACTOR,
+        "review: CI never got a GitHub runner (runner outage) after 2 re-runs: memory",
+    );
+    fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
+    assert_eq!(
+        retry_comments(&fx, &id),
+        [
+            "review: retrying after a transient failure (CI never got a GitHub runner (runner outage) after 2 re-runs: memory), attempt 1 of 5"
+        ]
+    );
+    assert_eq!(status(&fx, &id), "testing");
+}
+
+#[test]
 fn the_second_attempt_waits_ten_minutes() {
     let fx = Fx::new();
     let id = blocked_card(&fx);

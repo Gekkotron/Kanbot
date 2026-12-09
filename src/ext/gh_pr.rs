@@ -168,11 +168,11 @@ impl Gh<'_> {
         })
     }
 
-    /// `gh pr checks <url> --json name,state,bucket`. The exit code is nonzero while checks
+    /// `gh pr checks <url> --json name,state,bucket,link`. The exit code is nonzero while checks
     /// are pending or failing, so stdout is read whatever it is; "no checks reported" is an
     /// empty list.
     pub fn checks(&self, url: &str) -> Result<Vec<Value>, String> {
-        let out = self.run(&["pr", "checks", url, "--json", "name,state,bucket"])?;
+        let out = self.run(&["pr", "checks", url, "--json", "name,state,bucket,link"])?;
         if let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&out.stdout) {
             return Ok(list);
         }
@@ -227,6 +227,21 @@ impl Gh<'_> {
             let _ = self.run(&["run", "rerun", &id.to_string(), "--failed", "-R", &repo]);
         }
         Ok(())
+    }
+
+    /// `gh api repos/<o/r>/actions/jobs/<id>`: one Actions job, with its `runner_name`
+    /// and `steps`.
+    pub fn job(&self, url: &str, id: i64) -> Result<Value, String> {
+        let path = format!("repos/{}/actions/jobs/{id}", repo_of(url));
+        let text = self.must(&["api", &path])?;
+        serde_json::from_str(&text).map_err(|e| format!("gh gave bad JSON: {e}"))
+    }
+
+    /// `gh run rerun <id> --failed -R <o/r>` for one run.
+    pub fn rerun_run(&self, url: &str, id: i64) -> Result<(), String> {
+        let id = id.to_string();
+        self.must(&["run", "rerun", &id, "--failed", "-R", &repo_of(url)])
+            .map(|_| ())
     }
 
     /// The end of `gh run view <id> --log-failed -R <o/r>` of each bad run, one per line block.

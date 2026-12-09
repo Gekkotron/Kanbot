@@ -617,9 +617,18 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    never a rebase) and resolve them.`
 3. `_wait_ci`: loop {2 h check; fresh PR; local sha = `git rev-parse HEAD`; if PR `headRefOid` !=
    sha: `git fetch` + `git checkout --detach origin/<head>`, state pending; else `gh pr checks
-   <url> --json name,state,bucket` (read stdout even on nonzero exit; "no checks reported" => [];
-   other failure raises), `core.ci_state`; once any checks seen, a later empty list counts as
-   pending}. On `failure`: first time per sha -> `gh run list -R <o/r> --branch <head> --json
+   <url> --json name,state,bucket,link` (read stdout even on nonzero exit; "no checks reported" =>
+   []; other failure raises), `core.ci_state`; once any checks seen, a later empty list counts as
+   pending}. On `failure`, within 120 s of a rerun -> keep polling. Kanbot: when every failing
+   check (bucket fail/cancel) links an Actions job (`.../actions/runs/<run>/job/<job>`) and `gh api
+   repos/<o/r>/actions/jobs/<job>` shows no `runner_name` and no `steps`, the jobs never ran (a
+   GitHub runner outage, not a code failure): no fix round. Up to `MAX_RUNNER_RERUNS=2` times per
+   run: `gh run rerun <run> --failed -R <o/r>` for each of their runs, comment `review: <names
+   joined ", "> never got a GitHub runner (no steps ran), re-running it|them (N of 2)`, restart
+   the 30-min CI deadline and keep polling. The third time -> Block `review: CI never got a GitHub
+   runner (runner outage) after 2 re-runs: <names>` (a transient block, A.2.8). A check with no
+   Actions job link, a job lookup error, or a job with a runner or steps is a real failure: first
+   time per sha -> `gh run list -R <o/r> --branch <head> --json
    databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
    `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
    RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
@@ -732,7 +741,8 @@ if no checks ever seen).
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
   `agent:review` with the comment `review: claude timed out` or a comment starting with
-  `review: could not check out the PR branch`. The reason is that comment without `review: `.
+  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`.
+  The reason is that comment without `review: `.
 - Retries of the episode: moves `blocked -> testing` by `agent:review` whose comment starts with
   `review: retrying after a transient failure`, after the latest move into `testing` by any
   other actor (a person or worker sending the card to Testing starts a new episode).
@@ -888,8 +898,8 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --prompt "<brief text>" --output json` (starts the agent in an existing worktree).
 - gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
   number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
-  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket`; `gh run
-  list/rerun/view --log-failed`; `gh api repos/<o/r>`; `gh pr merge <url> --merge|--squash
+  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket,link`; `gh run
+  list/rerun/view --log-failed`; `gh api repos/<o/r>`; `gh api repos/<o/r>/actions/jobs/<id>`; `gh pr merge <url> --merge|--squash
   --match-head-commit <sha>`; `gh pr diff <n>` (inside claude).
 - git: `symbolic-ref --short refs/remotes/origin/HEAD`, `fetch origin
   +refs/heads/H:refs/remotes/origin/H`, `worktree add --detach`, `rev-parse HEAD`, `rev-parse

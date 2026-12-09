@@ -108,13 +108,49 @@ fn checks_are_read_even_on_a_failing_exit_code() {
     assert_eq!(g.checks(URL).unwrap().len(), 1);
     assert_eq!(
         fake.calls()[0],
-        format!("gh pr checks {URL} --json name,state,bucket")
+        format!("gh pr checks {URL} --json name,state,bucket,link")
     );
     assert!(g.checks(URL).unwrap().is_empty());
     assert_eq!(
         g.checks(URL).unwrap_err(),
         "gh pr checks failed (rc=1): HTTP 502"
     );
+}
+
+#[test]
+fn a_job_is_read_from_the_actions_api_of_the_pr_repo() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "gh api repos/o/r/actions/jobs/55",
+        CmdOutput::ok(r#"{"id":55,"runner_name":null,"steps":[]}"#),
+    );
+    fake.on(
+        "gh api repos/o/r/actions/jobs/56",
+        CmdOutput::fail(1, "HTTP 404"),
+    );
+    let g = gh(&fake);
+    assert_eq!(g.job(URL, 55).unwrap()["id"], 55);
+    assert_eq!(
+        g.job(URL, 56).unwrap_err(),
+        "gh api repos/o/r/actions/jobs/56 failed: HTTP 404"
+    );
+}
+
+#[test]
+fn one_run_is_rerun_by_id() {
+    let fake = FakeCmd::new();
+    fake.on("gh run rerun", CmdOutput::ok(""));
+    gh(&fake).rerun_run(URL, 48340145591).unwrap();
+    assert_eq!(
+        fake.calls(),
+        ["gh run rerun 48340145591 --failed -R o/r".to_string()]
+    );
+    let fake = FakeCmd::new();
+    fake.on(
+        "gh run rerun",
+        CmdOutput::fail(1, "run is still in progress"),
+    );
+    assert!(gh(&fake).rerun_run(URL, 1).is_err());
 }
 
 #[test]

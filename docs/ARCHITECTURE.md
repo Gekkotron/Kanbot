@@ -105,7 +105,7 @@ src/
     actor.rs              people versus software (`is_machine_actor`)
     agent.rs              worker agent status constants
     links.rs              card links `[{"type", "value"}]`
-    ci.rs                 `ci_state` from both inputs
+    ci.rs                 `ci_state` from both inputs, jobs that never got a runner
     glob.rs               sensitive-file globs of the auto-merge gate
     policy.rs             guard rails for AI agents, whatever the transport
     question.rs           QUESTION FOR HUMAN and the relayed answer
@@ -215,7 +215,7 @@ src/
     cli.rs                `kanbot review <card> <button|auto>`
     core.rs               pure: prompts, verdict, comment texts
     flow.rs               green CI, review, fix rounds, merge or block
-    ci.rs                 waiting for CI
+    ci.rs                 waiting for CI, re-running jobs that never got a runner
     fix.rs                fix rounds
     merge.rs              merge step and auto-merge gate
     deps.rs               dependency install in the PR checkout
