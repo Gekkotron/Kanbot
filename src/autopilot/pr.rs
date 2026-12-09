@@ -27,6 +27,23 @@ pub struct PrSources<'a> {
     pub agent_pr: Option<&'a str>,
 }
 
+/// Every valid PR URL among the worker row, the card's `pr` links and the agent status, in
+/// that order, without repeats.
+pub fn all_pr_urls(src: &PrSources) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let links = src
+        .links
+        .iter()
+        .filter(|l| l.type_ == "pr")
+        .map(|l| l.value.as_str());
+    for u in src.worker_pr.into_iter().chain(links).chain(src.agent_pr) {
+        if is_pr_url(u) && !out.iter().any(|o| o == u) {
+            out.push(u.to_string());
+        }
+    }
+    out
+}
+
 /// The first valid PR URL among the worker row, the card's `pr` links and the agent status.
 pub fn known_pr_url(src: &PrSources) -> Option<String> {
     src.worker_pr

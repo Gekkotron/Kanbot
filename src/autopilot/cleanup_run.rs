@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::cleanup::{self, FINAL, Outcome};
-use super::pr::{PrSources, known_pr_url};
+use super::pr::{PrSources, all_pr_urls, known_pr_url};
 use super::sync::post_comment;
 use super::{Ctx, basename, es};
 use crate::ext::gh::Gh;
@@ -42,28 +42,31 @@ fn short(oid: &str) -> &str {
     oid.get(..8).unwrap_or(oid)
 }
 
-/// `Ok` when the worktree's HEAD is the PR's head commit, so everything in it is on GitHub.
+/// `Ok` when the worktree's HEAD is the head commit of one of the card's PRs, so everything
+/// in it is on GitHub. A card can carry several PR links (an older one first).
 fn head_is_pr_head(ctx: &Ctx, gh: &Gh, w: &Worker, card: &Task, wt: &str) -> Result<(), String> {
     let src = PrSources {
         worker_pr: w.pr.as_deref(),
         links: &card.links,
         agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
     };
-    let url = known_pr_url(&src).ok_or("no PR url to compare with")?;
-    let head = git::head_commit(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(wt))?;
-    let pr_head = gh
-        .pr_head_oid(&url)?
-        .filter(|o| !o.is_empty())
-        .ok_or("the PR has no head commit")?;
-    if head == pr_head {
-        Ok(())
-    } else {
-        Err(format!(
-            "HEAD {} is not the PR head {}",
-            short(&head),
-            short(&pr_head)
-        ))
+    let urls = all_pr_urls(&src);
+    if urls.is_empty() {
+        return Err("no PR url to compare with".into());
     }
+    let head = git::head_commit(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(wt))?;
+    let mut why = String::new();
+    for url in &urls {
+        match gh.pr_head_oid(url) {
+            Ok(Some(oid)) if oid == head => return Ok(()),
+            Ok(Some(oid)) if !oid.is_empty() => {
+                why = format!("HEAD {} is not the PR head {}", short(&head), short(&oid));
+            }
+            Ok(_) => why = "the PR has no head commit".into(),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
 }
 
 fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
@@ -198,3 +201,7 @@ pub fn cleanup_released(
 #[cfg(test)]
 #[path = "cleanup_run_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cleanup_force_tests.rs"]
+mod force_tests;

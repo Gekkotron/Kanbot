@@ -259,7 +259,7 @@ Per entry:
 - The one `--force` exception: a delete refused with an error containing `no upstream` (case
   insensitive; the branch was pushed without `-u`) is retried as `se worktree delete <item.id>
   --force --json`, but only when the work is verified to be on GitHub: `git -C <worktree>
-  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` (same PR url as for merged). Any
+  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` for one of the card's PR urls (worker row, `pr` links, agent status; a card may carry an older PR first). Any
   git/gh error or a mismatch means no force: close, reason `delete refused (...); not forced:
   <why>` (e.g. `HEAD <8 chars> is not the PR head <8 chars>`). A forced delete that is refused
   too closes with `...; forced delete refused (...)`. A forced delete that succeeds is `deleted`.

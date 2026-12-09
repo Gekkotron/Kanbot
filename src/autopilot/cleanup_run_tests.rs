@@ -4,19 +4,19 @@ use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdOutput;
 use crate::store::worker_ops;
 
-const NOW: &str = "2026-12-08T10:00:00+00:00";
-const LATER: &str = "2026-12-08T12:00:00+00:00";
+pub(super) const NOW: &str = "2026-12-08T10:00:00+00:00";
+pub(super) const LATER: &str = "2026-12-08T12:00:00+00:00";
 
-struct Case {
-    f: Fixture,
-    card: String,
-    worker: i64,
-    wt: String,
+pub(super) struct Case {
+    pub(super) f: Fixture,
+    pub(super) card: String,
+    pub(super) worker: i64,
+    pub(super) wt: String,
 }
 
 /// A released worker on a card in `status`, its worktree a real directory, and a fake
 /// `se workspace list` with the primary checkout and that worktree.
-fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
+pub(super) fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
     let f = Fixture::new();
     let repo = f.project("demo", "normal");
     let card = f.card_in("demo", "a card", status, "normal");
@@ -41,7 +41,7 @@ fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
     }
 }
 
-fn run(c: &Case, now: &str) -> Vec<(String, String, String)> {
+pub(super) fn run(c: &Case, now: &str) -> Vec<(String, String, String)> {
     cleanup_released(&c.f.ctx, &c.f.ctx.gh(), now).unwrap()
 }
 
@@ -271,128 +271,5 @@ fn se_unreachable_is_a_failed_result_with_its_message() {
             .unwrap()
             .1
             .contains("se not runnable")
-    );
-}
-
-const NO_UPSTREAM: &str =
-    "worktree has a branch (fix/x) with no upstream (push state unverifiable)";
-const PR_URL: &str = "https://github.com/o/r/pull/4";
-
-/// A merged, clean worktree whose delete is refused for a missing upstream.
-fn no_upstream_case(status: &str) -> Case {
-    let c = case(status, "MERGED", (0, 0));
-    c.f.ctx
-        .store
-        .write(|tx| crate::store::task_ops::add_link(tx, &c.card, "pr", PR_URL))
-        .unwrap();
-    c.f.fake.on(
-        "/fake/bin/se worktree delete w1 --force",
-        CmdOutput::ok("{}"),
-    );
-    c.f.fake.on(
-        "/fake/bin/se worktree delete w1",
-        CmdOutput::fail(2, NO_UPSTREAM),
-    );
-    c.f.fake
-        .on("/fake/bin/se worktree close w1", CmdOutput::ok("{}"));
-    c
-}
-
-fn forced(c: &Case) -> bool {
-    c.f.fake.calls().iter().any(|l| l.contains("--force"))
-}
-
-#[test]
-fn no_upstream_with_head_at_the_pr_head_is_forced_and_deleted() {
-    let c = no_upstream_case("done");
-    c.f.fake.on("git -C", CmdOutput::ok("abcdef1234567890\n"));
-    c.f.fake.on(
-        "gh pr view",
-        CmdOutput::ok(r#"{"headRefOid":"abcdef1234567890"}"#),
-    );
-    assert_eq!(run(&c, NOW)[0].2, "deleted");
-    assert!(forced(&c));
-    assert_eq!(
-        c.f.comments(&c.card).last().unwrap().1,
-        "worktree wt-1 deleted"
-    );
-}
-
-#[test]
-fn no_upstream_with_a_different_head_is_not_forced() {
-    let c = no_upstream_case("done");
-    c.f.fake.on("git -C", CmdOutput::ok("1111111122222222\n"));
-    c.f.fake.on(
-        "gh pr view",
-        CmdOutput::ok(r#"{"headRefOid":"9999999988888888"}"#),
-    );
-    assert_eq!(run(&c, NOW)[0].2, "closed");
-    assert!(!forced(&c));
-    let text = c.f.comments(&c.card).last().unwrap().1.clone();
-    assert!(
-        text.contains("not forced: HEAD 11111111 is not the PR head 99999999"),
-        "{text}"
-    );
-}
-
-#[test]
-fn no_upstream_with_a_gh_or_git_error_is_not_forced() {
-    let c = no_upstream_case("done");
-    c.f.fake.on("git -C", CmdOutput::ok("abcdef12\n"));
-    c.f.fake
-        .on("gh pr view", CmdOutput::fail(1, "network down"));
-    assert_eq!(run(&c, NOW)[0].2, "closed");
-    assert!(!forced(&c));
-
-    let d = no_upstream_case("done");
-    d.f.fake.on("git -C", CmdOutput::fail(128, "not a repo"));
-    assert_eq!(run(&d, NOW)[0].2, "closed");
-    assert!(!forced(&d));
-}
-
-#[test]
-fn another_refusal_is_never_forced() {
-    let c = case("done", "MERGED", (0, 0));
-    c.f.fake.on(
-        "/fake/bin/se worktree delete w1",
-        CmdOutput::fail(2, "worktree has uncommitted changes"),
-    );
-    c.f.fake
-        .on("/fake/bin/se worktree close w1", CmdOutput::ok("{}"));
-    assert_eq!(run(&c, NOW)[0].2, "closed");
-    assert!(!forced(&c));
-    assert!(
-        !c.f.fake
-            .calls()
-            .iter()
-            .any(|l| l.contains("rev-parse") || l.contains("headRefOid"))
-    );
-}
-
-#[test]
-fn the_hourly_recheck_deletes_a_closed_worktree_that_now_qualifies() {
-    let c = no_upstream_case("blocked");
-    c.f.fake.on("git -C", CmdOutput::ok("abcdef12\n"));
-    c.f.fake
-        .on("gh pr view", CmdOutput::ok(r#"{"headRefOid":"abcdef12"}"#));
-    // first seen while the card was blocked: closed
-    c.f.ctx
-        .store
-        .write(|tx| {
-            crate::store::task_ops::move_to(tx, &c.card, "blocked", "user", None, None, None)
-        })
-        .unwrap();
-    assert_eq!(run(&c, NOW)[0].2, "closed");
-    assert!(!forced(&c));
-    // the card is done now
-    c.f.ctx
-        .store
-        .write(|tx| crate::store::task_ops::move_to(tx, &c.card, "done", "user", None, None, None))
-        .unwrap();
-    assert_eq!(run(&c, LATER)[0].2, "deleted");
-    assert!(forced(&c));
-    assert_eq!(
-        c.f.worker_row(c.worker).worktree_cleanup.as_deref(),
-        Some("deleted")
     );
 }
