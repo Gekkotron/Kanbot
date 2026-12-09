@@ -82,6 +82,9 @@ pub struct Actions {
     pub comments: Vec<String>,
     /// Text to send to the worker: the human's answer or comments, or a resume.
     pub send: Option<Send>,
+    /// The status to push once `send` went out: the worker is working on it again, so the
+    /// card leaves `question` now rather than on the next pass.
+    pub sent: Option<StatusPut>,
     pub notify: Option<String>,
     pub memo: SyncMemo,
 }
@@ -134,6 +137,7 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
             delete: memo.pushed.as_deref().is_some_and(|p| !p.is_empty()),
             comments: Vec::new(),
             send: None,
+            sent: None,
             notify: None,
             memo: empty,
         };
@@ -144,6 +148,7 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         delete: false,
         comments: Vec::new(),
         send: None,
+        sent: None,
         notify: None,
         memo: empty,
     };
@@ -163,15 +168,15 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         pr_number: snap.pr_number,
         ci: snap.ci.clone(),
     };
-    let digest = status_digest(&status);
     let age = m
         .pushed_at
         .as_deref()
         .and_then(|at| seconds_between(at, now));
-    if m.pushed.as_deref() != Some(&digest) || age.is_none_or(|a| a >= HEARTBEAT_SECS) {
-        acts.put = Some(status);
-        m.pushed = Some(digest);
-        m.pushed_at = Some(now.to_string());
+    if m.pushed.as_deref() != Some(&status_digest(&status))
+        || age.is_none_or(|a| a >= HEARTBEAT_SECS)
+    {
+        record_push(&mut m, &status, now);
+        acts.put = Some(status.clone());
     }
     let question = snap
         .question
@@ -179,6 +184,11 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         .filter(|q| snap.state == "question" && !q.is_empty());
     if question.is_some() || snap.state == "idle" {
         acts.send = plan_waiting(snap, question, &mut m, &mut acts.comments, now);
+        acts.sent = acts.send.as_ref().map(|_| StatusPut {
+            state: "working".into(),
+            detail: None,
+            ..status
+        });
     } else if snap.state != "gone" {
         // A gone worker keeps its episode: super.engineering may bring the same
         // conversation back (once its tab is opened), still waiting for the answer.
@@ -196,6 +206,13 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
     m.last_state = Some(snap.state.to_string());
     acts.memo = m;
     acts
+}
+
+/// Note in the memo that `put` was pushed at `now`, so an unchanged status is not pushed
+/// again before the heartbeat.
+pub fn record_push(m: &mut SyncMemo, put: &StatusPut, now: &str) {
+    m.pushed = Some(status_digest(put));
+    m.pushed_at = Some(now.to_string());
 }
 
 /// A worker that waits: on a question, or idle (finished, or stopped on an error). One

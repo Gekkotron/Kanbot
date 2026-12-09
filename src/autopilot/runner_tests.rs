@@ -97,6 +97,68 @@ fn a_wake_runs_the_dispatcher_without_a_sync() {
 }
 
 #[test]
+fn a_sync_wake_runs_the_sync_now_then_the_dispatcher() {
+    let r = rig(Duration::from_secs(3600));
+    set(&r, &[("autopilot_enabled", 1)]);
+    r.runner.tick();
+    r.runner.wake_sync();
+    r.runner.tick();
+    assert_eq!((n(&r.syncs), n(&r.dispatches)), (2, 2));
+    r.runner.tick();
+    assert_eq!(n(&r.syncs), 2, "the wake is consumed");
+}
+
+#[test]
+fn a_sync_wake_during_a_sync_runs_one_more_after_it() {
+    let (dir, store) = temp_store();
+    let syncs: Counter = Arc::default();
+    let slot: Arc<Mutex<Option<Arc<Runner>>>> = Arc::default();
+    let (seen, me) = (syncs.clone(), slot.clone());
+    // the first sync gets a wake while it runs, as a comment written mid-pass would
+    let sync_pass: Pass = Arc::new(move || {
+        if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+            me.lock().unwrap().as_ref().unwrap().wake_sync();
+        }
+        PassResult::classify("synced 0 card(s)".into())
+    });
+    let (dispatch_pass, _) = counting("nothing to start");
+    let runner = Runner::with_timing(
+        store.clone(),
+        Hub::new(),
+        cfg(),
+        sync_pass,
+        dispatch_pass,
+        Duration::from_secs(3600),
+        Duration::from_millis(10),
+    );
+    *slot.lock().unwrap() = Some(runner.clone());
+    let r = Rig {
+        _dir: dir,
+        store,
+        runner,
+        syncs,
+        dispatches: Arc::default(),
+    };
+    set(&r, &[("autopilot_enabled", 1)]);
+    r.runner.tick();
+    r.runner.tick();
+    assert_eq!(n(&r.syncs), 2, "not lost behind the 60 s wait");
+    r.runner.tick();
+    assert_eq!(n(&r.syncs), 2);
+}
+
+#[test]
+fn a_sync_wake_while_off_is_forgotten() {
+    let r = rig(Duration::from_secs(3600));
+    r.runner.wake_sync();
+    r.runner.tick();
+    set(&r, &[("autopilot_enabled", 1)]);
+    r.runner.tick();
+    r.runner.tick();
+    assert_eq!(n(&r.syncs), 1);
+}
+
+#[test]
 fn a_wake_while_off_is_forgotten() {
     let r = rig(Duration::from_secs(3600));
     r.runner.wake();

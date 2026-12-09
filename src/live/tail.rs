@@ -69,6 +69,18 @@ pub fn approved_in(rows: &[HistoryRow]) -> bool {
     })
 }
 
+/// Whether a person (the actor `user`, as the question relay counts it) commented on a card
+/// whose worker waits on a question or sits idle: the sync relays such comments, so it
+/// should run now. `state_of` gives a card's agent state (`None`: no worker status).
+pub fn answered_waiting(
+    rows: &[HistoryRow],
+    mut state_of: impl FnMut(&str) -> Option<String>,
+) -> bool {
+    rows.iter()
+        .filter(|r| r.action == "comment" && r.actor == "user")
+        .any(|r| matches!(state_of(&r.task_id).as_deref(), Some("question" | "idle")))
+}
+
 /// The tail's state.
 pub struct Tail {
     conn: Connection,
@@ -119,6 +131,16 @@ impl Tail {
             .ok()
     }
 
+    fn agent_state(&self, task_id: &str) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT state FROM task_agent_status WHERE task_id=?1",
+                [task_id],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
     /// Read and dispatch new rows; returns how many. Without `force` nothing is read when
     /// no other connection committed since the last poll.
     pub fn poll(&mut self, force: bool) -> Result<usize> {
@@ -142,6 +164,9 @@ impl Tail {
         }
         if approved_in(&batch) {
             self.hooks.wake_dispatcher();
+        }
+        if answered_waiting(&batch, |id| self.agent_state(id)) {
+            self.hooks.wake_sync();
         }
         if self.hub.client_count() > 0 {
             let mut cache: HashMap<String, Option<String>> = HashMap::new();

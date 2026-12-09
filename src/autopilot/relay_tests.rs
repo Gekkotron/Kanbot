@@ -48,7 +48,12 @@ fn a_question_is_relayed_to_the_card_and_the_answer_goes_back_once() {
         s.f.comments(&s.card).last().unwrap().1,
         "↪ sent to the worker"
     );
-    assert!(memo(&s).unwrap().delivered);
+    let m = memo(&s).unwrap();
+    assert!(m.delivered);
+    // the worker now works on the answer: the badge leaves `question` in the same pass
+    let st = status(&s).unwrap();
+    assert_eq!((st.state.as_str(), st.detail.as_deref()), ("working", None));
+    assert_eq!(m.last_state.as_deref(), Some("working"));
 
     run_sync(&s.f.ctx);
     assert_eq!(
@@ -107,6 +112,11 @@ fn an_answer_is_not_delivered_when_the_worker_moved_on() {
     assert_eq!(
         s.f.comments(&s.card).last().unwrap().1,
         "not delivered: the worker is no longer waiting"
+    );
+    assert_eq!(
+        status(&s).unwrap().state,
+        "question",
+        "nothing sent: the status read this pass stays until the next one"
     );
 }
 
