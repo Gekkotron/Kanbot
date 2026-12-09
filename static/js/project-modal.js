@@ -38,20 +38,26 @@ export function selectSourceTab(name) {
   if (name === "local") loadPlanCandidates();
 }
 
+// The one-line description of a project's task source.
+export function sourceLabel(src) {
+  let label;
+  if (src.type === "plan_md") {
+    const files = src.config.files || (src.config.file ? [src.config.file] : []);
+    label = files.length > 0
+      ? `Plan files (${files.length}): ${files.join(", ")}`
+      : `Plan: ${JSON.stringify(src.config)}`;
+  } else {
+    label = `${src.type}: ${JSON.stringify(src.config)}`;
+  }
+  if (src.last_sync_at) label += ` · sync: ${src.last_sync_at.slice(5,16).replace("T"," ")}`;
+  return label;
+}
+
 export async function showCurrentSource(projectId) {
   // Fetch the project's current source (if any). 404 = none.
   try {
     const src = await api("GET", `/api/projects/${projectId}/source`);
-    let label;
-    if (src.type === "plan_md") {
-      const files = src.config.files || (src.config.file ? [src.config.file] : []);
-      label = files.length > 0
-        ? `Plan files (${files.length}): ${files.join(", ")}`
-        : `Plan: ${JSON.stringify(src.config)}`;
-    } else {
-      label = `${src.type}: ${JSON.stringify(src.config)}`;
-    }
-    if (src.last_sync_at) label += ` · sync: ${src.last_sync_at.slice(5,16).replace("T"," ")}`;
+    const label = sourceLabel(src);
     $("#source-current").hidden = false;
     $("#source-current-text").textContent = label;
   } catch (e) {
@@ -115,6 +121,44 @@ export function closeNewProj() {
   catchUpBoard();
 }
 
+// Max workers field: empty means the default, else a whole number from 1 to 20.
+export function parseMaxWorkers(raw) {
+  const t = raw.trim();
+  const value = t === "" ? null : Number(t);
+  if (value !== null && (!Number.isInteger(value) || value < 1 || value > 20)) {
+    return { error: "Max workers: a whole number from 1 to 20, or empty" };
+  }
+  return { value };
+}
+
+// Check the dialog before any request, in this order. Returns { maxWorkers }
+// when the form can be saved, else { error, focus } (focus: a selector or null).
+export function validateProjForm({ name, id, path, maxWorkersRaw, tab, selectedCount, editing }) {
+  if (!name) return { error: "Name is required", focus: null };
+  const mw = parseMaxWorkers(maxWorkersRaw);
+  if (mw.error) return { error: mw.error, focus: "#p-max-workers" };
+  // Types new/local require a path. Otherwise the wizard does nothing and the
+  // user ends up with an empty board.
+  if ((tab === "new" || tab === "local") && !path) {
+    return { error: "First specify the project directory (field \"Project directory\")", focus: "#p-path" };
+  }
+  if (tab === "local" && selectedCount === 0) return { error: "Tick at least one plan file", focus: null };
+  // The id is immutable once created, so only a new project's is checked.
+  if (!editing) {
+    if (!id) return { error: "ID is required", focus: null };
+    if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) return { error: "ID: latin lowercase, 2-32 characters", focus: null };
+  }
+  return { maxWorkers: mw.value };
+}
+
+// Settings a new project gets in a second request, or null when they are the defaults.
+export function createExtraPatch(maxWorkers, priority) {
+  if (maxWorkers === null && priority === "normal") return null;
+  const extra = { priority };
+  if (maxWorkers !== null) extra.max_workers = maxWorkers;
+  return extra;
+}
+
 export async function saveProj() {
   const name = $("#p-name").value.trim();
   const id = $("#p-id").value.trim();
@@ -126,31 +170,24 @@ export async function saveProj() {
   // The icon is auto-generated from the first letter of the name; the
   // backend does the same when icon is empty (see Store.create_project).
   const icon = "";
-  if (!name) { toast("Name is required", "err"); return; }
-  const mwRaw = $("#p-max-workers").value.trim();
-  const maxWorkers = mwRaw === "" ? null : Number(mwRaw);
-  if (maxWorkers !== null && (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 20)) {
-    toast("Max workers: a whole number from 1 to 20, or empty", "err");
-    $("#p-max-workers").focus();
-    return;
-  }
-  const priority = $("#p-priority").value;
-
-  // Pre-validation: types new/local require a path. Otherwise the wizard does
-  // nothing and the user ends up with an empty board.
-  if ((activeSourceTab === "new" || activeSourceTab === "local") && !path) {
-    toast("First specify the project directory (field \"Project directory\")", "err");
-    $("#p-path").focus();
-    $("#p-path").classList.add("field--error");
-    setTimeout(() => $("#p-path").classList.remove("field--error"), 2000);
-    return;
-  }
-  if (activeSourceTab === "local") {
-    if (selectedFiles().length === 0) {
-      toast("Tick at least one plan file", "err");
-      return;
+  const check = validateProjForm({
+    name, id, path,
+    maxWorkersRaw: $("#p-max-workers").value,
+    tab: activeSourceTab,
+    selectedCount: activeSourceTab === "local" ? selectedFiles().length : 0,
+    editing: Boolean(editingProjId),
+  });
+  if (check.error) {
+    toast(check.error, "err");
+    if (check.focus) $(check.focus).focus();
+    if (check.focus === "#p-path") {
+      $("#p-path").classList.add("field--error");
+      setTimeout(() => $("#p-path").classList.remove("field--error"), 2000);
     }
+    return;
   }
+  const maxWorkers = check.maxWorkers;
+  const priority = $("#p-priority").value;
 
   // Save base project (create or edit)
   let savedId = editingProjId;
@@ -165,11 +202,6 @@ export async function saveProj() {
       return;
     }
   } else {
-    if (!id) { toast("ID is required", "err"); return; }
-    if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) {
-      toast("ID: latin lowercase, 2-32 characters", "err");
-      return;
-    }
     try {
       await api("POST", "/api/projects", { id, name, color, icon, path, description, goal });
       savedId = id;
@@ -177,9 +209,8 @@ export async function saveProj() {
       toast(`Error: ${e.message}`, "err");
       return;
     }
-    if (maxWorkers !== null || priority !== "normal") {
-      const extra = { priority };
-      if (maxWorkers !== null) extra.max_workers = maxWorkers;
+    const extra = createExtraPatch(maxWorkers, priority);
+    if (extra) {
       try {
         await api("PATCH", `/api/projects/${id}`, extra);
       } catch (e) {
@@ -211,6 +242,15 @@ export async function saveProj() {
   renderSidebar();
 }
 
+export function planNewText(planMdPath) {
+  return `created ${planMdPath.split("/").pop()}`;
+}
+
+export function localImportText(fileCount, imported) {
+  const c = imported || {};
+  return `imported from ${fileCount} file(s): ${c.created || 0} created, ${c.skipped || 0} skipped`;
+}
+
 // Apply the source-wizard outcome for `projectId`. Returns a short
 // description for the toast, or null if nothing was done.
 export async function applySourceWizard(projectId, path) {
@@ -222,14 +262,13 @@ export async function applySourceWizard(projectId, path) {
   try {
     if (tab === "new") {
       const r = await api("POST", `/api/projects/${projectId}/source/plan-new`);
-      return `created ${r.plan_md.split("/").pop()}`;
+      return planNewText(r.plan_md);
     }
     if (tab === "local") {
       const files = selectedFiles();
       if (files.length === 0) return null;
       const r = await api("POST", `/api/projects/${projectId}/source/plan-local`, { files });
-      const c = r.imported || {};
-      return `imported from ${files.length} file(s): ${c.created || 0} created, ${c.skipped || 0} skipped`;
+      return localImportText(files.length, r.imported);
     }
   } catch (e) {
     toast(`Task source: ${e.message}`, "err");
@@ -273,12 +312,18 @@ export function autoFillProjId() {
   if (editingProjId) return;
   const idInput = $("#p-id");
   if (idInput.value) return;
-  const slug = $("#p-name").value
+  const slug = projIdSlug($("#p-name").value);
+  if (slug) idInput.value = slug;
+}
+
+// The id suggested for a project name, or "" when it would not start with a letter.
+export function projIdSlug(name) {
+  const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 32);
-  if (slug && /^[a-z]/.test(slug)) idInput.value = slug;
+  return slug && /^[a-z]/.test(slug) ? slug : "";
 }
 
 export function initProjectModal() {
