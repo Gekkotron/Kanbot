@@ -36,10 +36,12 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 5. **Easy install.** Prebuilt binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64)
    on GitHub Releases, a one-line install script, and `cargo install kanbot`.
    `kanbot service install` sets up launchd (macOS) or a systemd user unit (Linux).
-6. **Small footprint**, measured before each release:
-   - board idle RSS under 20 MB and idle CPU near 0
-   - `kanbot mcp` RSS under 8 MB
-   - review runner under 10 MB, not counting the `claude` process it starts
+6. **Small footprint**, measured by `scripts/memcheck.sh` in CI (Linux and macOS):
+   - board idle RSS under 20 MB and idle CPU near 0: under 1% of one core on average over
+     the idle window (`BOARD_MAX_KB`, `BOARD_MAX_CPU_PCT`, `IDLE_SECS`)
+   - `kanbot mcp` RSS under 8 MB (`MCP_MAX_KB`)
+   - review runner under 10 MB while it waits on `claude`, not counting the `claude`
+     process it starts (`REVIEW_MAX_KB`; a stub `claude` and `gh` stand in)
 
 ### Constraints
 
