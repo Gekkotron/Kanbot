@@ -11,7 +11,7 @@ use super::ci::NO_RUNNER_BLOCK;
 use super::flow::NETWORK_BLOCK;
 use super::queue::ReviewService;
 use super::start::MISSING_REMOTE_REF;
-use super::{AUTO_KEY, Mode, REVIEW_KEY, auto::pr_url_for};
+use super::{Mode, REVIEW_KEY, auto::pr_url_for};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::provider::Provider;
 use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
@@ -222,8 +222,8 @@ Testing and click Review & merge to try again"
     }
 
     /// Submit the review of a card just moved back to Testing, with `reviewer` when one was
-    /// chosen for the run that failed; for Auto-merge also record the firing, so the
-    /// automatic trigger does not start a second review for this stay.
+    /// chosen for the run that failed; for Auto-merge an `auto` review whose firing is
+    /// recorded first, so the automatic trigger does not start a second review for this stay.
     fn start_retried_review(&self, id: &str, reviewer: Option<Provider>) -> Result<()> {
         let Some(task): Option<Task> = self
             .store
@@ -235,18 +235,17 @@ Testing and click Review & merge to try again"
             .store
             .read(|c| projects::get(c, &task.project_id))?
             .is_some_and(|p| p.auto_merge);
-        let mode = if auto { Mode::Auto } else { Mode::Button };
-        self.submit_with_reviewer(
-            &task.id,
-            &task.project_id,
-            &task.title,
-            mode,
-            false,
-            reviewer,
-        )?;
         if auto {
-            self.store
-                .write(|tx| command_ops::record_firing(tx, AUTO_KEY, id, &task.moved_at))?;
+            self.submit_auto(&task, reviewer)?;
+        } else {
+            self.submit_with_reviewer(
+                &task.id,
+                &task.project_id,
+                &task.title,
+                Mode::Button,
+                false,
+                reviewer,
+            )?;
         }
         Ok(())
     }
