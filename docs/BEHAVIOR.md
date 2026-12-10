@@ -698,7 +698,10 @@ one from the code budget (`MAX_FIX_ROUNDS`). Budget used up -> Block, code:
 merge:
 `review: still not clean after 3 merge rounds (conflicts with the base branch):\n<remaining>`.
 rounds++ (merge rounds++ too for a merge round); deps install (A.2.5); old=HEAD; run claude
-fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
+fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit:
+<result, last 300 chars>` (the agent's result says why, e.g. nothing to fix; bare line when the
+result is empty; kanbot addition, the Python runner gave the bare line only); claude rc!=0 or
+is_error -> Block `review: fix
 round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
 HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
@@ -784,10 +787,14 @@ again within a minute).
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails
   the whole verdict); bool is not a line number.
 - Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
-  already installed when it has a lockfile, so install nothing else. CI after the push is the real
-  verification. Commit your changes (git commit; the author identity is already set) with a message
-  ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
+  already installed when it has a lockfile, so install nothing else. Run checks in the foreground
+  and wait for them to finish: no background tasks or monitors, and do not end your turn while
+  anything you started is still running. CI after the push is the real verification. Commit your
+  changes (git commit; the author identity is already set) with a message ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
   rebase, do not post to GitHub." --output-format json --permission-mode dontAsk --allowedTools Bash Read Edit Write Grep Glob --disallowedTools <same 3 denied>`.
+  The foreground sentence is a kanbot addition: `claude -p` stops background tasks some minutes
+  after the last turn, so a fix agent that ended its turn "waiting for the tests" lost them and
+  committed nothing. The prompt forbids them rather than the runner keeping `claude -p` alive.
 - Usage limit (`is_usage_limit`): if rc != 0 or is_error, and `result + stderr(last 2000)` matches
   (case-insens.) `usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b`
   -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.

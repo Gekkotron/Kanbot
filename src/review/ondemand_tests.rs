@@ -114,7 +114,10 @@ fn a_fix_with_no_commit_is_a_comment_not_a_block() {
     let h = Harness::new();
     h.world().fix_commits = false;
     assert_eq!(h.run_with_brief(Mode::Fix, Some("Do it")), 0);
-    assert_eq!(h.comments(), ["review: fix round 1 produced no commit"]);
+    assert_eq!(
+        h.comments(),
+        ["review: fix round 1 produced no commit: fixed"]
+    );
     assert!(h.moves().is_empty());
     assert_eq!(h.called("push origin"), 0);
 }

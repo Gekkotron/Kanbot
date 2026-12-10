@@ -87,7 +87,7 @@ fn a_fix_round_that_commits_nothing_or_fails_blocks() {
     h.world().reviews = [important()].into();
     h.world().fix_commits = false;
     assert_eq!(h.run(Mode::Button), 0);
-    blocked(&h, "review: fix round 1 produced no commit");
+    blocked(&h, "review: fix round 1 produced no commit: fixed");
 
     let h = Harness::new();
     h.world().reviews = [important()].into();
@@ -95,6 +95,32 @@ fn a_fix_round_that_commits_nothing_or_fails_blocks() {
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, "review: fix round 1 failed: it broke");
     assert_eq!(h.called("push origin"), 0);
+}
+
+#[test]
+fn a_fix_round_with_no_commit_says_why_with_the_end_of_the_result() {
+    let h = Harness::new();
+    h.world().reviews = [important()].into();
+    h.world().fix_commits = false;
+    let why = format!(
+        "{}Nothing to fix: rerun with gh run rerun 42 --failed",
+        "x".repeat(400)
+    );
+    h.world().fix_out = [CmdOutput::ok(json!({ "result": why }).to_string())].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    let reason = &h.moves()[0].1;
+    assert!(reason.starts_with("review: fix round 1 produced no commit: …x"));
+    assert!(reason.ends_with("rerun with gh run rerun 42 --failed"));
+    let tail = reason.split_once("commit: …").unwrap().1;
+    assert_eq!(tail.chars().count(), 300);
+
+    // An empty result keeps the bare line.
+    let h = Harness::new();
+    h.world().reviews = [important()].into();
+    h.world().fix_commits = false;
+    h.world().fix_out = [CmdOutput::ok(r#"{"result":"  "}"#)].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    blocked(&h, "review: fix round 1 produced no commit");
 }
 
 #[test]

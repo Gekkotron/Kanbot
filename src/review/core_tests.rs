@@ -32,6 +32,15 @@ fn prompts_carry_the_url_number_and_coauthor() {
 }
 
 #[test]
+fn the_fix_prompt_keeps_checks_in_the_foreground() {
+    let f = fix_prompt("[important] a.rs:3 — bad", "Co <c@x.test>");
+    assert!(f.contains(
+        "Run checks in the foreground and wait for them to finish: no background tasks or \
+monitors, and do not end your turn while anything you started is still running."
+    ));
+}
+
+#[test]
 fn a_clean_verdict_has_no_findings() {
     let v = parse_verdict(&json!({"structured_output": {"findings": []}}));
     assert_eq!(v, Verdict::Findings(vec![]));
