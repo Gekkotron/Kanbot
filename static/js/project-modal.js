@@ -71,7 +71,7 @@ export function setMaxWorkersField(value) {
   el.placeholder = "default";
   fetchSettings().then((s) => {
     el.placeholder = `default (${s.max_workers_per_project})`;
-  }).catch(() => {});
+  }).catch((e) => toast(`Settings: ${httpErrorMessage(e)}`, "err"));
 }
 
 // Auto-refill fields: the switch and its minimum (default 5).
@@ -313,7 +313,7 @@ export async function pickFolder() {
     btn.textContent = "Opening…";
   }
   try {
-    const r = await api("POST", "/api/system/pick-folder");
+    const r = await api("POST", "/api/system/pick-folder", undefined, { timeoutMs: 0 });
     if (r.cancelled) return;
     if (r.path) {
       $("#p-path").value = r.path;

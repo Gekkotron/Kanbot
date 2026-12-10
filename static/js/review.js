@@ -1,6 +1,6 @@
 /* Review split button (Review & merge ▾), auto-merge switch and the queued chip. */
 
-import { $, state, api, toast, escapeHTML, httpErrorMessage, emit } from "./core.js";
+import { $, state, api, toast, refreshErrors, escapeHTML, httpErrorMessage, emit } from "./core.js";
 import { reviewActions, reviewBody, prefillBrief } from "./review-menu.js";
 import { holdQueuedHint } from "./hold.js";
 import { reviewUsageText } from "./review-tokens.js";
@@ -52,10 +52,13 @@ export async function refreshOpenReview(id) {
     const qs = `project=${encodeURIComponent(state.projectId)}` +
       (state.showArchived ? "&include_archived=true" : "");
     const board = await api("GET", `/api/board?${qs}`);
+    refreshErrors.ok("Review");
     if (!state.modalTask || state.modalTask.id !== id) return;
     state.board = board;
     renderReview(state.modalTask);
-  } catch {}
+  } catch (e) {
+    refreshErrors.fail("Review", e);
+  }
 }
 
 export function paintReview(t, card) {

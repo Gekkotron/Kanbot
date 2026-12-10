@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   escapeHTML, safeUrl, ageLabel, elapsedMin, elapsedLong, elapsedShort,
   httpErrorMessage, localTime, agentStale, ownerLabel, on, emit, canStartNow,
+  api, API_TIMEOUT_MS, errorReporter,
 } from "./core.js";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
@@ -93,4 +94,52 @@ test("canStartNow is for an Approved card without a running worker", () => {
   assert.equal(canStartNow({ status: "approved", archived_at: "2026-01-01T00:00:00+00:00" }), false);
   assert.equal(canStartNow({ status: "backlog" }), false);
   assert.equal(canStartNow(null), false);
+});
+
+// A fetch that answers only when told to, and rejects when its signal aborts.
+function hangingFetch(calls) {
+  return (path, opts) => {
+    calls.push(opts);
+    return new Promise((_, reject) => {
+      if (opts.signal) opts.signal.addEventListener("abort", () => reject(new Error("aborted")));
+    });
+  };
+}
+
+test("api gives up on a request that does not answer in time", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", hangingFetch(calls));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const p = api("GET", "/api/agents");
+  t.mock.timers.tick(API_TIMEOUT_MS);
+  await assert.rejects(p, /GET \/api\/agents timed out after 30 s/);
+  assert.ok(calls[0].signal);
+});
+
+test("api can wait without a time limit", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (path, opts) => {
+    calls.push(opts);
+    return { ok: true, status: 200, json: async () => ({ path: "/x" }) };
+  });
+  assert.deepEqual(await api("POST", "/api/system/pick-folder", undefined, { timeoutMs: 0 }), { path: "/x" });
+  assert.equal(calls[0].signal, undefined);
+});
+
+test("api still reports HTTP errors with their body", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => ({ ok: false, status: 404, text: async () => "nope" }));
+  await assert.rejects(api("GET", "/api/board"), /^Error: HTTP 404: nope$/);
+});
+
+test("a background refresh failure is shown once per failure streak", () => {
+  const shown = [];
+  const errs = errorReporter((m) => shown.push(m));
+  errs.fail("Agents", new Error("HTTP 500: {\"detail\":\"db locked\"}"));
+  errs.fail("Agents", new Error("Failed to fetch"));
+  errs.fail("Automation", new Error("Failed to fetch"));
+  assert.deepEqual(shown, ["Agents: db locked", "Automation: Failed to fetch"]);
+  errs.ok("Agents");
+  errs.fail("Agents", new Error("Failed to fetch"));
+  assert.deepEqual(shown.at(-1), "Agents: Failed to fetch");
+  assert.equal(shown.length, 3);
 });

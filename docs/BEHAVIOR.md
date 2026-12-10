@@ -1709,9 +1709,13 @@ Body shapes: Task = the task JSON in B.1.6.
   (review jobs), `{type:"project",id}`, `{type:"autopilot"}`.
 - Sources: the history tail publishes one `task` message per distinct task per batch; the REST
   handlers publish agent/project/link/attach/detach/comment_edit/autopilot; the review queue publishes jobs.
-- Client behavior: reconnect backoff 1s·2^n capped 30 s; on hello refetch board/agents/open card;
-  debounce 300 ms / max-wait 1000 ms; while disconnected poll board+projects+agents every 10 s;
-  while connected a safety reload every 60 s, plus on visibilitychange/online.
+- Client behavior: reconnect backoff step 1s·2^n capped 30 s, jittered to a random delay in the
+  step's upper half; a `new WebSocket` that throws is retried the same way as a close; on hello
+  refetch board/agents/open card; debounce 300 ms / max-wait 1000 ms; while disconnected poll
+  board+projects+agents every 10 s, skipped while the tab is hidden (it catches up when shown);
+  while connected a safety reload every 60 s, plus on visibilitychange/online. REST calls from the
+  page time out after 30 s (not the native folder picker); a failing background refresh shows its
+  error toast once per failure streak.
 - History tail: the single source for `task` messages, so changes written by the MCP processes (a
   separate process writing the DB) reach browsers. It starts at max(task_history.id) at boot (no
   replay of downtime) and wakes every KANBAN_EVENTS_INTERVAL=1 s or on a kick, reading new rows
