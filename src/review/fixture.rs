@@ -1,6 +1,6 @@
 //! A throwaway board with a review service whose every external command goes to a fake.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tokio::sync::mpsc::Receiver;
@@ -8,6 +8,7 @@ use tokio::sync::mpsc::Receiver;
 use super::queue::{ReviewService, Submitted};
 use super::{Mode, REVIEW_KEY, ReviewConfig};
 use crate::ext::FakeCmd;
+use crate::ext::cmd::CmdOutput;
 use crate::ext::load::FakeLoad;
 use crate::live::ws::Hub;
 use crate::load::LoadGate;
@@ -171,5 +172,51 @@ impl Fx {
                 agent_status::set(tx, id, &s, "worker").map(|_| ())
             })
             .unwrap();
+    }
+}
+
+/// `gh pr view --json headRefOid,mergeable` answering head `sha`, mergeable or not.
+pub fn head_json(sha: &str, mergeable: &str) -> CmdOutput {
+    CmdOutput::ok(format!(
+        r#"{{"headRefOid":"{sha}","mergeable":"{mergeable}"}}"#
+    ))
+}
+
+/// What GitHub answers the CI sweep (`gh pr checks`, `gh pr view`); a test changes it
+/// between sweeps.
+#[derive(Clone)]
+pub struct Github {
+    checks: Arc<Mutex<CmdOutput>>,
+    head: Arc<Mutex<CmdOutput>>,
+}
+
+impl Github {
+    pub fn checks(&self, out: CmdOutput) {
+        *self.checks.lock().unwrap() = out;
+    }
+
+    pub fn head(&self, out: CmdOutput) {
+        *self.head.lock().unwrap() = out;
+    }
+}
+
+impl Fx {
+    /// A Testing card of an Auto-merge project whose PR reads `checks` on GitHub at head
+    /// `sha`, which merges cleanly.
+    pub fn swept_card(&self, checks: &str, sha: &str) -> (String, Github) {
+        let id = self.pr_card("testing");
+        self.auto_merge(true);
+        let gh = Github {
+            checks: Arc::new(Mutex::new(CmdOutput::ok(checks))),
+            head: Arc::new(Mutex::new(head_json(sha, "MERGEABLE"))),
+        };
+        self.fake.on("gh auth token -u bot", CmdOutput::ok("tok\n"));
+        let c = gh.checks.clone();
+        self.fake
+            .on_fn("gh pr checks", move |_| c.lock().unwrap().clone());
+        let h = gh.head.clone();
+        self.fake
+            .on_fn("gh pr view", move |_| h.lock().unwrap().clone());
+        (id, gh)
     }
 }

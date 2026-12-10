@@ -1,10 +1,9 @@
-use std::sync::{Arc, Mutex};
-
 use chrono::{Duration, Utc};
 
 use super::*;
+use crate::domain::actor::REVIEW_ACTOR;
 use crate::ext::cmd::CmdOutput;
-use crate::review::fixture::{Fx, PR};
+use crate::review::fixture::{Fx, Github, head_json};
 use crate::store::history;
 
 const RED: &str = r#"[{"name":"build","state":"SUCCESS","bucket":"pass"},
@@ -14,42 +13,13 @@ const PASS: &str = r#"[{"name":"ci","state":"SUCCESS","bucket":"pass"}]"#;
 const PENDING: &str = r#"[{"name":"ci","state":"PENDING","bucket":"pending"}]"#;
 
 fn head(sha: &str) -> CmdOutput {
-    CmdOutput::ok(format!(r#"{{"headRefOid":"{sha}"}}"#))
-}
-
-/// What GitHub answers; a test changes it between sweeps.
-#[derive(Clone)]
-struct Github {
-    checks: Arc<Mutex<CmdOutput>>,
-    head: Arc<Mutex<CmdOutput>>,
-}
-
-impl Github {
-    fn checks(&self, out: CmdOutput) {
-        *self.checks.lock().unwrap() = out;
-    }
-
-    fn head(&self, out: CmdOutput) {
-        *self.head.lock().unwrap() = out;
-    }
+    head_json(sha, "MERGEABLE")
 }
 
 /// A Testing card of an Auto-merge project whose PR reads `checks` on GitHub at `sha`.
 fn red_card(checks: &str, sha: &str) -> (Fx, String, Github) {
     let fx = Fx::new();
-    let id = fx.pr_card("testing");
-    fx.auto_merge(true);
-    let gh = Github {
-        checks: Arc::new(Mutex::new(CmdOutput::ok(checks))),
-        head: Arc::new(Mutex::new(head(sha))),
-    };
-    fx.fake.on("gh auth token -u bot", CmdOutput::ok("tok\n"));
-    let c = gh.checks.clone();
-    fx.fake
-        .on_fn("gh pr checks", move |_| c.lock().unwrap().clone());
-    let h = gh.head.clone();
-    fx.fake
-        .on_fn("gh pr view", move |_| h.lock().unwrap().clone());
+    let (id, gh) = fx.swept_card(checks, sha);
     (fx, id, gh)
 }
 
@@ -178,9 +148,5 @@ fn only_auto_merge_projects_unpaused_and_idle_cards_are_watched() {
     fx.svc.sweep_github_ci_at(None, Utc::now());
     fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
     assert!(review_comments(&fx, &id).is_empty());
-    assert!(
-        !fx.fake
-            .calls()
-            .contains(&format!("gh pr view {PR} --json headRefOid"))
-    );
+    assert!(!fx.fake.calls().iter().any(|c| c.starts_with("gh pr view")));
 }

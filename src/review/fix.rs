@@ -119,6 +119,7 @@ impl Run<'_> {
         self.deps();
         let (ok, msg) = self.t.git.push(self.wt(), &self.head);
         if ok {
+            self.pushed_at = Some(self.t.clock.now());
             let mut lines = vec![format!("🔧 fix round {n}:")];
             lines.extend(subjects);
             self.say(&lines.join("\n"));

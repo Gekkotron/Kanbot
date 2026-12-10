@@ -19,17 +19,16 @@ function step(kind, text, title) {
 function mergeTitle(ci, autoMerge) {
   const press = "open the card and press Review & merge";
   if (!autoMerge) return `${ci === "success" ? "CI is green and " : ""}Auto-merge is off: ${press}`;
-  if (ci === "success") {
-    return `CI is green, but no automatic review will start (it already ran for this card, or automation is paused): ${press}`;
-  }
-  return `Auto-merge only reviews a pull request whose CI is green, and this one reports no CI: ${press}`;
+  const green = ci === "success" ? "CI is green, but " : "";
+  return `${green}no automatic review will start (it already ran for this card, or automation is paused): ${press}`;
 }
 
 // `{kind, text, title}` for card `t` (a board card) of a project whose Auto-merge is
 // `autoMerge`, or null when nobody needs to act: the board, a worker or a review is on it,
 // or the column has its own line (a question, a stopped agent, a blocked reason). The board
-// reviews a green card by itself only while the card says so (`auto_review`): not when its
-// automatic review already ran, nor while automation is paused, nor without CI.
+// reviews a green card, or one whose PR reports no CI (after 10 minutes), by itself only
+// while the card says so (`auto_review`): not when its automatic review already ran, nor
+// while automation is paused.
 export function nextStep(t, autoMerge) {
   if (!t || t.archived_at) return null;
   if (t.status === "uat") {
@@ -47,7 +46,7 @@ export function nextStep(t, autoMerge) {
       "The pull request's CI fails: Review & merge would stop on it");
   }
   if (ci === "pending") return null;
-  if (ci === "success" && t.auto_review) return null;
+  if ((ci === "success" || ci === "none") && t.auto_review) return null;
   return step("merge", "press Review & merge", mergeTitle(ci, autoMerge));
 }
 

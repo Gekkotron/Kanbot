@@ -223,6 +223,8 @@ src/
     serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
+    waiting.rs            a Testing card whose PR is not green: conflict or no CI is reviewed,
+                          long pending says so
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
     described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
     requeue.rs            restart: re-attach, a review lost at a restart queued again
@@ -487,11 +489,15 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   leave its card in Testing. The 60 s sweep reads the project PR of every Testing and UAT card
   with no review job and moves the merged ones to Done; the sync's worktree cleanup follows.
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
-- **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
-  CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.
-  The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
-  for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
-  `builtin:review-ci-red-comment`, anchor = head sha).
+- **CI watch** (`review/waiting.rs`, `review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review
+  waits for green CI and the CI fix round only runs inside a review, so a PR that is not green
+  would sit in Testing silently. For each swept card no review started for, the 60 s sweep
+  reads the PR head: a conflicting PR (GitHub runs no checks on it) is auto-reviewed at once,
+  and the run merges the base; a head with no checks for 10 minutes (a repo without CI) is
+  auto-reviewed too, and the runner then merges `none` in auto mode. A head red for 10
+  minutes or pending for 30 gets one comment saying so. Each wait is a `rule_firings` row
+  (`builtin:review-ci-none|pending|red`, anchor = head sha); a push or another state starts it
+  over.
 - **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
   or imported as a record of a PR name it only in their description, and every sweep reads the
   agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR

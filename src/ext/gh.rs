@@ -18,6 +18,14 @@ pub struct PrView {
     pub checks: Vec<Value>,
 }
 
+/// A pull request's head commit and whether it merges cleanly, for the review sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHead {
+    pub oid: String,
+    /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (GitHub computes it lazily).
+    pub mergeable: String,
+}
+
 /// `gh` run through a [`Cmd`]. The token of `gh auth token --user <user>` is read on the
 /// first call and kept for the life of this value (one sync pass).
 pub struct Gh<'a> {
@@ -142,6 +150,18 @@ impl<'a> Gh<'a> {
             .map(String::from))
     }
 
+    /// `gh pr view <url> --json headRefOid,mergeable`: the commit the PR's branch points
+    /// at, and its mergeability; `None` without a head.
+    pub fn pr_head(&self, url: &str) -> Result<Option<PrHead>, String> {
+        let v = self.json(&["pr", "view", url, "--json", "headRefOid,mergeable"], None)?;
+        let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let oid = text("headRefOid");
+        Ok((!oid.is_empty()).then(|| PrHead {
+            oid,
+            mergeable: text("mergeable"),
+        }))
+    }
+
     /// `gh pr list --head <branch> --json url --limit 1`, run in the worktree.
     pub fn pr_for_branch(&self, worktree: &Path, branch: &str) -> Result<Option<String>, String> {
         let v = self.json(
@@ -220,6 +240,24 @@ mod tests {
         let gh = gh(&fake, None);
         assert_eq!(gh.pr_head_oid("u").unwrap().as_deref(), Some("abc123"));
         assert_eq!(fake.calls(), ["gh pr view u --json headRefOid"]);
+    }
+
+    #[test]
+    fn pr_head_reads_the_head_commit_and_mergeability() {
+        let fake = FakeCmd::new();
+        fake.once(
+            "gh pr view",
+            CmdOutput::ok(r#"{"headRefOid":"abc123","mergeable":"CONFLICTING"}"#),
+        );
+        fake.on("gh pr view", CmdOutput::ok(r#"{"headRefOid":""}"#));
+        let gh = gh(&fake, None);
+        let head = PrHead {
+            oid: "abc123".into(),
+            mergeable: "CONFLICTING".into(),
+        };
+        assert_eq!(gh.pr_head("u").unwrap(), Some(head));
+        assert_eq!(gh.pr_head("u").unwrap(), None);
+        assert_eq!(fake.calls()[0], "gh pr view u --json headRefOid,mergeable");
     }
 
     #[test]
