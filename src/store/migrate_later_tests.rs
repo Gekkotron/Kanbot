@@ -19,6 +19,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
              ALTER TABLE workers DROP COLUMN model;
              ALTER TABLE projects DROP COLUMN auto_refill;
              ALTER TABLE projects DROP COLUMN refill_min;
+             ALTER TABLE command_runs DROP COLUMN last_reviewer;
              INSERT INTO tasks (id, title, created_at, moved_at)
                VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
              INSERT INTO worker_sync (task_id, q_key) VALUES ('T-001', 'k');",
@@ -29,6 +30,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
     assert!(cols(&store, "worker_sync").contains("resumed"));
     assert!(cols(&store, "worker_sync").contains("pr_denied"));
     assert!(cols(&store, "workers").contains("model"));
+    assert!(cols(&store, "command_runs").contains("last_reviewer"));
     let p = store.read(|c| crate::store::projects::get_required(c, "default"));
     assert_eq!(
         p.map(|p| (p.auto_refill, p.refill_min)).unwrap(),

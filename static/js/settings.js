@@ -3,7 +3,7 @@
 import { catchUpBoard } from "./board.js";
 import { usageLine } from "./usage.js";
 import { initUpdate, refreshUpdate } from "./update.js";
-import { reviewPatch, modelOptions, fixerChoices } from "./review-settings.js";
+import { reviewPatch, modelOptions, fixerChoices, modelAfterSwitch } from "./review-settings.js";
 import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage } from "./core.js";
 
 export const SETTINGS_FIELDS = {
@@ -39,6 +39,14 @@ function paintModels(kind) {
     modelOptions(loadedReview && loadedReview.providers, id).map(m => opt(m, m)).join("");
   $(kind === "fixer" ? "#s-fixer-model" : "#s-reviewer-model").placeholder =
     (p && p.default_model) || "CLI default";
+}
+
+// A person picked another reviewer or fixer: drop a model the new provider does not suggest.
+function switchProvider(kind) {
+  const id = $(kind === "fixer" ? "#s-fixer" : "#s-reviewer").value;
+  const input = $(kind === "fixer" ? "#s-fixer-model" : "#s-reviewer-model");
+  input.value = modelAfterSwitch(loadedReview && loadedReview.providers, id, input.value);
+  paintModels(kind);
 }
 
 function paintKey(name) {
@@ -276,8 +284,8 @@ export function initSettings() {
   $("#btn-settings").addEventListener("click", openSettings);
   $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
   $("#btn-save-settings").addEventListener("click", saveSettings);
-  $("#s-reviewer").addEventListener("change", () => paintModels("reviewer"));
-  $("#s-fixer").addEventListener("change", () => paintModels("fixer"));
+  $("#s-reviewer").addEventListener("change", () => switchProvider("reviewer"));
+  $("#s-fixer").addEventListener("change", () => switchProvider("fixer"));
   $("#btn-groq-clear").addEventListener("click", () => clearKey("groq"));
   $("#btn-nvidia-clear").addEventListener("click", () => clearKey("nvidia"));
   $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);

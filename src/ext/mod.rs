@@ -26,6 +26,7 @@ pub mod picker;
 pub mod plain;
 pub mod se;
 pub mod se_agent;
+pub mod se_errors;
 pub mod se_workspace;
 pub mod usage;
 

@@ -130,6 +130,18 @@ Order:
    **Kanbot change:** a card whose `_process` fails is skipped for this pass as before, and is
    also counted: the `failed` part (only when M > 0) names the first one with its error on one
    line, cut to 200 characters (`…`), and makes the pass an error for `last_error` (A.1.2).
+   **Kanbot change:** when a card's `_process` fails because super.engineering stopped
+   answering after the preflight (an `se` error saying `could not configure socket`, `could not
+   verify app instance`, `connection refused`/`reset`, `broken pipe` or `timed out`, or `se`
+   not runnable) and a second preflight probe then fails too (no JSON object, or one of those
+   errors), the pass makes no more `se`
+   calls: that card and every later open card are
+   skipped for this pass (closed cards that only need their status cleared still sync: they
+   need no `se`), one WARN is logged, `release_finished` still runs, `cleanup_released` does
+   not, and the result is `"skip: super.engineering not reachable mid-pass (<error>); skipped
+   T-1, T-2; synced N card(s)"` + the `failed`, `re-opened` and `released` parts (an error for
+   `last_error`). Other `se` errors (one card's agent unknown, …), and transport errors after
+   which the probe still succeeds (one hung agent timing out), only skip that card.
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
@@ -779,7 +791,10 @@ parts come from variables, not constants:
   `resets_review_budget`; agent-kanban reset only for non-machine actors. Also reset (Kanbot)
   when a person clicks Review & merge on a card with no job queued or running: in the submit
   transaction, before the `max_runs` check.
-- Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
+- When a job ends, `command_runs.last_rc` keeps its exit code and (Kanbot) `last_reviewer` the
+  `reviewer` of its ctx (NULL when the run followed the settings), for the A.2.8 retry.
+- Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`
+  (Kanbot adds `last_reviewer`);
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
   fired_at, PK(rule_key,task_id,anchor))` (review-auto with anchor=moved_at; Kanbot: the CI
@@ -866,8 +881,21 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
    `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
    RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
-   returns. Pending past 30 min -> comment `review: CI still pending after 30 min, click Review &
-   merge to retry`, exit 75.
+   returns. Kanbot (T-557): a job still queued with no runner is the same outage. While CI is
+   `pending` (so every other check is done or pending too), the run notes when it first saw
+   each pending check pending. Once every pending check has been pending for
+   `QUEUED_NO_RUNNER_SEC=600` s, links an Actions job, and `gh api repos/<o/r>/actions/jobs/<job>`
+   shows `status` `queued` with no `runner_name` and no `steps`: within `MAX_RUNNER_RERUNS`,
+   `gh run cancel <run> -R <o/r>` for each of their runs (GitHub cancels no single job), comment
+   `review: <names joined ", "> waited over 10 min in the queue with no GitHub runner, cancelling
+   and re-running it|them (N of 2)`, restart the 30-min CI deadline and the 600 s of those
+   checks. The cancelled jobs then fail with no steps and take the path above, with no second
+   count or comment: `gh run rerun <run> --failed`. Budget spent -> the same Block `review: CI
+   never got a GitHub runner (runner outage) after 2 re-runs: <names>`. A pending check with no
+   Actions job link, or beside a job that has a runner (read once, then waited on), keeps the
+   30-min wait. A job GitHub cancelled itself with no steps (bucket fail or cancel) is a
+   no-runner job as above. Pending past 30 min -> comment `review: CI still pending after 30
+   min, click Review & merge to retry`, exit 75.
    - CI green = `core.ci_state`: [] -> `none`; any bucket in {fail, cancel} -> `failure`; all
      buckets subset of {pass, skipping} -> `success`; else `pending` (fail closed).
    - Kanbot (T-520): when any bucket is `pending`, `gh pr view <url> --json statusCheckRollup`
@@ -1096,7 +1124,9 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   retrying after a transient failure (<reason>), attempt N of 5` and its `command_runs` row is
   reset, so the max_runs budget does not stop the retries. Then a review is submitted: mode
   `auto` when the project has Auto-merge on (and the `rule_firings` dedupe is recorded for the
-  new `moved_at`), else `button`.
+  new `moved_at`), else `button`. (Kanbot) It runs with the reviewer chosen for the run that
+  failed (`command_runs.last_reviewer`, read in that transaction before the reset), else the
+  settings' reviewer.
 - After 5 retries the card stays blocked, and the comment `review: still failing after
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
@@ -1197,6 +1227,9 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   keys: {groq: bool, nvidia: bool}, providers: [{id, name, kind: "agent"|"api", default_model,
   models: [str]}]}`; `providers` lists the five in the order claude, codex, gemini, groq, nvidia
   (`name`: Claude, Codex, Gemini, Groq, NVIDIA; `models` are suggestions, any name is accepted).
+  In the Settings dialog, picking another Reviewer or Fixer clears its model field unless the
+  model is one of the new provider's suggestions, so the old provider's model is not saved
+  for the new one.
   A key is never returned: `keys.<p>` is true when the board stores one or the server's own
   `GROQ_API_KEY` / `NVIDIA_API_KEY` is set.
 - `PATCH /api/settings/review`: any of `reviewer`, `reviewer_model`, `fixer`, `fixer_model`,
@@ -1232,18 +1265,28 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   <old>..<new>\`) in <diff file>`), with `Answer with only a JSON object matching
   this schema: <VERDICT_SCHEMA>`; the reply's first JSON object is the verdict (none -> error,
   `result` = first 300 chars or `no output`). Raw output stays in the run dir
-  (`review-<n>.json|.log`, `fix-<n>.json|.log`).
+  (`review-<n>.json|.log`, `fix-<n>.json|.log`). The fallback reviewer of a round (below) uses
+  `review-<n>-fallback` in place of `review-<n>` in every file name (`.diff`, `.out`, `.json`,
+  `.log`, `.req`, `.headers`), so the first reviewer's files stay.
   - Codex review: `codex exec --skip-git-repo-check --sandbox read-only --output-schema
-    <run dir>/verdict-schema.json -o <run dir>/review-<n>.out [-m <model>] <prompt>`. The file
+    <run dir>/verdict-schema.json -o <run dir>/review-<n>.out [-m <model>] -- <prompt>`. The file
     holds the strict form of the verdict schema (OpenAI strict structured outputs):
     `additionalProperties: false` on both objects, `required: [severity, file, line, summary]`
     on a finding, `severity` typed `string`.
   - Codex fix: `codex exec --skip-git-repo-check --sandbox workspace-write -c
-    sandbox_workspace_write.network_access=true -o <run dir>/fix-<n>.out [-m <model>] <prompt>`.
+    sandbox_workspace_write.network_access=true -o <run dir>/fix-<n>.out [-m <model>] --
+    <prompt>`. The `--` keeps a prompt that starts with `-` (a markdown bullet) from being read
+    as a flag.
   - Gemini review: `gemini -p <prompt> --output-format json --approval-mode default
     --include-directories <run dir> [-m <model>]`; fix: `gemini -p <prompt> --output-format json
     --approval-mode yolo [-m <model>]`. stdout is `{response, error}`; an `error` is a failure.
   - cwd = the checkout. A non-zero exit with no reply: `result` = last 300 chars of stderr.
+  - A failed run (non-zero exit, or Gemini's `error`) is a limit when its own error says so
+    (the usage-limit text, `RESOURCE_EXHAUSTED`, `quota exceeded` or a bare `429`, any case),
+    read only in Gemini's `error` and in stderr's error lines: lines starting with `ERROR`,
+    `Error`, `FATAL` or `Fatal` (after an optional `[timestamp]`) or `[API Error`, and its last
+    non-empty line. The rest of stderr and the reply are the agent's transcript, which may quote
+    the diff or test logs.
 - Fixer Codex or Gemini: the fix prompt is A.2.4's with `Do not commit: leave your changes in
   the working tree; the runner commits them.` in place of the commit instruction. After the call
   the runner first lists the unmerged paths (`git diff --name-only --diff-filter=U`); when `git
@@ -1262,7 +1305,10 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   merge of origin/<base> into this checkout is in progress, its conflicts are in the working
   tree. Resolve every conflict: edit the conflicted files and remove all conflict markers. Do not
   run git: the runner concludes the merge.`
-  Message: `fix: review findings, round <n> (<Name>)` + blank line + `Co-Authored-By: <value>`;
+  Message: a subject by round kind, `merge: resolve conflicts with <base>, round <n> (<Name>)`
+  (merge round), `fix: CI failures, round <n> (<Name>)` (CI), `fix: review findings, round <n>
+  (<Name>)` (review findings) or `fix: requested fix, round <n> (<Name>)` (Fix now, A.2.10),
+  + blank line + `Co-Authored-By: <value>`;
   Codex `Codex <noreply@openai.com>`, Gemini `Gemini <noreply@google.com>`. A Claude fixer keeps
   committing itself with `KANBAN_COAUTHOR`. Everything after the call (deps, push, rounds,
   budgets) is A.2.3.
@@ -1533,7 +1579,8 @@ to_status, comment); index (task_id, ts).
 created_at). Rows of another type left by an existing database are ignored.
 `rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
 by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1).
-`command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id)).
+`command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id));
+(Kanbot) `last_reviewer` TEXT NULL (A.2.2).
 `command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
 (`ps -o lstart=`), queued_at, started_at, PK(rule_key,task_id)). Both are used by the review job
 (A.2.2).
@@ -1567,8 +1614,9 @@ num_turns NULL; indexes (task_id), (ts).
   OperationalError), bump to 13.
 - v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`; later
   `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14), and the same
-  way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0) and
-  `projects.refill_min` (INT NN 5). Columns with defaults only: an older server ignores them.
+  way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0),
+  `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
+  defaulted columns only: an older server ignores them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
   v14 adds tables only, so an older server can still be started on the same file as a rollback.
 

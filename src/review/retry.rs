@@ -206,22 +206,25 @@ Testing and click Review & merge to try again"
                 None,
                 Some("blocked"),
             ) {
-                Err(StoreError::Conflict(_)) => return Ok(false),
+                Err(StoreError::Conflict(_)) => return Ok(None),
                 other => other?,
             }
+            // The run that failed was started with this reviewer: the retry keeps it.
+            let reviewer = command_ops::last_reviewer(tx, REVIEW_KEY, id)?;
             command_ops::reset_runs(tx, REVIEW_KEY, id)?;
-            Ok(true)
+            Ok(Some(reviewer.as_deref().and_then(Provider::parse)))
         })?;
-        if !moved {
+        let Some(reviewer) = moved else {
             return Ok(false);
-        }
-        self.start_retried_review(id)?;
+        };
+        self.start_retried_review(id, reviewer)?;
         Ok(true)
     }
 
-    /// Submit the review of a card just moved back to Testing; for Auto-merge also record
-    /// the firing, so the automatic trigger does not start a second review for this stay.
-    fn start_retried_review(&self, id: &str) -> Result<()> {
+    /// Submit the review of a card just moved back to Testing, with `reviewer` when one was
+    /// chosen for the run that failed; for Auto-merge also record the firing, so the
+    /// automatic trigger does not start a second review for this stay.
+    fn start_retried_review(&self, id: &str, reviewer: Option<Provider>) -> Result<()> {
         let Some(task): Option<Task> = self
             .store
             .read(|c| tasks::get(c, &self.att_dir, id, Some(0)))?
@@ -233,7 +236,14 @@ Testing and click Review & merge to try again"
             .read(|c| projects::get(c, &task.project_id))?
             .is_some_and(|p| p.auto_merge);
         let mode = if auto { Mode::Auto } else { Mode::Button };
-        self.submit_review(&task, mode)?;
+        self.submit_with_reviewer(
+            &task.id,
+            &task.project_id,
+            &task.title,
+            mode,
+            false,
+            reviewer,
+        )?;
         if auto {
             self.store
                 .write(|tx| command_ops::record_firing(tx, AUTO_KEY, id, &task.moved_at))?;
