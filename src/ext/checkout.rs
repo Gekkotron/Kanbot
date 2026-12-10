@@ -39,6 +39,15 @@ pub fn github_repo(remote: &str) -> Option<String> {
     }
 }
 
+/// A diff without what moves when only the base changes: `index` lines and hunk positions.
+fn comparable(diff: &str) -> String {
+    diff.lines()
+        .filter(|l| !l.starts_with("index "))
+        .map(|l| if l.starts_with("@@") { "@@" } else { l })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn combined(out: &CmdOutput) -> String {
     format!("{}{}", out.stdout, out.stderr)
 }
@@ -164,6 +173,15 @@ impl<'a> ReviewGit<'a> {
         Ok(())
     }
 
+    /// The PR's own changes, `git diff origin/<base>...HEAD` after fetching the base, without
+    /// line numbers or blob ids: merging a base that left them alone gives the same text.
+    pub fn pr_diff(&self, wt: &Path, base: &str) -> Result<String, String> {
+        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        let range = format!("origin/{base}...HEAD");
+        let out = self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])?;
+        Ok(comparable(&out))
+    }
+
     /// Remove the worktree and prune; best effort.
     pub fn remove(&self, repo: &Path, wt: &Path) {
         let wt_arg = wt.to_string_lossy().into_owned();
@@ -240,6 +258,25 @@ mod tests {
         let g = git(&fake);
         assert_eq!(g.origin_repo(Path::new("/repo")).as_deref(), Some("o/r"));
         assert_eq!(g.origin_repo(Path::new("/other")), None);
+    }
+
+    #[test]
+    fn pr_diff_fetches_the_base_and_drops_what_a_base_merge_moves() {
+        let fake = FakeCmd::new();
+        fake.once(
+            "git -C /wt diff",
+            CmdOutput::ok("diff --git a/x b/x\nindex 1..2 100644\n@@ -3,2 +9,3 @@ fn f()\n+new\n"),
+        );
+        fake.on("git -C /wt fetch", CmdOutput::ok(""));
+        let diff = git(&fake).pr_diff(Path::new("/wt"), "main").unwrap();
+        assert_eq!(diff, "diff --git a/x b/x\n@@\n+new");
+        assert_eq!(
+            fake.calls(),
+            [
+                "git -C /wt fetch origin +refs/heads/main:refs/remotes/origin/main",
+                "git -C /wt diff --no-color --no-ext-diff origin/main...HEAD",
+            ]
+        );
     }
 
     #[test]

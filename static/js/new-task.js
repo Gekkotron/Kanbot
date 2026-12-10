@@ -3,11 +3,13 @@
 import { catchUpBoard, loadBoard } from "./board.js";
 import { $, $$, state, api, toast } from "./core.js";
 import { uploadImage, clearPendingImages } from "./images.js";
+import { cancelDictation } from "./mic.js";
 import { loadProjects } from "./sidebar.js";
 
 // ----------------------------------------------------------- New task
 
 export function openNewModal() {
+  cancelDictation();
   $("#n-title").value = "";
   $("#n-description").value = "";
   $("#n-acceptance").value = "";
@@ -21,6 +23,7 @@ export function openNewModal() {
 }
 
 export function closeNewModal() {
+  cancelDictation();
   $("#new-modal").hidden = true;
   clearPendingImages();
   catchUpBoard();

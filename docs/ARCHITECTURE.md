@@ -76,61 +76,193 @@ are out of scope and will not be added:
 - A rewrite of the browser code in Rust/WASM. It stays plain JavaScript (ES modules, no build
   step, no Node for users).
 - Postgres, multi-user accounts, authentication, or any new product feature beyond the
-  dispatcher and the cleanups described here.
+  dispatcher and the cleanups described here. One exception: dictation in the card forms.
+  It runs only in the browser (Web Speech API, `static/js/dictation.js` and `mic.js`),
+  with no server route and no new dependency. A local speech model run through `src/ext/`
+  is not included.
 
 ## Layout
 
 One crate with a library and a binary (`src/main.rs` only parses the CLI). The modules mirror
-the areas, one file per concern:
+the areas, one file per concern (one line per file):
 
 ```
 src/
-  main.rs                 clap: serve | mcp | review | connect | doctor | vacuum | service
+  main.rs                 the binary: runs the parsed command (serve, mcp, review, ...)
+  cli.rs                  clap: serve | mcp | review | connect | doctor | vacuum | service
+  lib.rs                  the library root: declares the modules below
   config.rs               env + defaults + data dir
-  domain/                 pure, no I/O: status.rs (normalize, aliases), priority.rs,
-                          ids.rs, actor.rs, links.rs, ci.rs (ci_state, both inputs),
-                          glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN),
-                          stopped.rs (API error stops, transient kinds),
-                          retry.rs (retry count and delays)
-  store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
-                          tasks.rs, projects.rs, history.rs, attachments.rs,
-                          comment_edit.rs (a comment's first minute),
-                          blockers.rs, settings.rs, agent_status.rs, workers.rs, jobs.rs
-  api/                    axum routers: board.rs, tasks.rs, projects.rs, sources.rs,
-                          attachments.rs, settings.rs, autopilot.rs, review.rs,
-                          stats.rs, system.rs, worker_log.rs, errors.rs (detail bodies), actor.rs
-  live/                   ws.rs (hub, origin check), tail.rs (history tail -> messages)
-  mcp/                    tools.rs (16 tools), args.rs (strict args + hints), stdio.rs,
-                          http.rs, connect.rs (.mcp.json + CLAUDE.md block)
-  autopilot/              sync.rs (+ plan.rs, pure), relay.rs, release.rs, cleanup.rs (pure
-                          decide) + cleanup_run.rs, dispatch.rs, discover.rs (projects,
-                          problems), reconcile.rs (cancelled, dead workers), resume.rs (gone
-                          workers get a new agent), start.rs (claim,
-                          brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
-                          caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks),
-                          backoff.rs, forced.rs (forced start requests), awake.rs (sleep
-                          assertion while workers run)
-  review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
-                          start.rs (detached spawn), serve.rs (queue loop, CI sweep),
-                          hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
-                          cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
-                          fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs,
-                          retry.rs (transient blocks retried), recheck.rs (Recheck
-                          button: blocked cards with a merged PR to Done, retries now),
-                          manual.rs + ondemand.rs (Review only, Fix now, Force)
-  plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
+  serve.rs                `kanbot serve`: open the database, start the tail, serve the board
+  hooks.rs                the seam where review, autopilot and GitHub polling react to writes
+  logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
+    mod.rs                install the logger for `serve` or `review <card>`
+    line.rs               line format: time, level or card, per-line prefix, token masking
+    subscriber.rs         the `tracing` subscriber: one line per event
+    rotate.rs             copy to `.1` and empty a log over 5 MiB
   stats.rs                pure computation; store/stats_rows.rs reads the facts
-  worklog/                a worker's log from its Claude Code session files: parse.rs
-                          (one transcript line, pure), mod.rs (folder, merge, limit)
-  ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
-                          awake.rs (caffeinate, systemd-inhibit),
-                          claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
   maintenance_stale.rs    doctor: stale autopilot and review state
-  service.rs              launchd plist / systemd unit
+  domain/                 pure, no I/O
+    mod.rs                one `parse_*` per value, shared by REST and MCP
+    status.rs             the nine columns, owners, normalize, aliases
+    priority.rs           card priority and size, project priority, dispatcher ranks
+    ids.rs                card ids `T-001` ... `T-1000`
+    actor.rs              people versus software (`is_machine_actor`)
+    agent.rs              worker agent status constants
+    links.rs              card links `[{"type", "value"}]`
+    ci.rs                 `ci_state` from both inputs, jobs that never got a runner
+    glob.rs               sensitive-file globs of the auto-merge gate
+    policy.rs             guard rails for AI agents, whatever the transport
+    question.rs           QUESTION FOR HUMAN and the relayed answer
+    stopped.rs            API error stops, transient kinds
+    retry.rs              retry count and delays
+    settings.rs           board-wide settings: ints stored as text
+    time.rs               `now_iso()` and the timestamp format
+    worker.rs             worker rows: one per worker start
+    zone.rs               IANA time zones read from the system tz database
+    pyrepr.rs             Python `repr()` of strings and JSON values
+  store/                  rusqlite, one file shared by the board and every `kanbot mcp`
+    mod.rs                pool, `BEGIN IMMEDIATE` tx helper
+    schema.sql            base schema, idempotent, run on every open
+    migrate.rs            schema creation and the v2..v14 chain
+    meta.rs               `meta`: schema version and the card id counter
+    tasks.rs              cards: public JSON and reads
+    task_ops.rs           card writes, on the caller's connection
+    claim.rs              claiming a card: Approved to Analyst
+    comment_edit.rs       editing a comment in its first minute
+    history.rs            `task_history`: one row per change
+    projects.rs           projects
+    sources.rs            a project's plan source, read-only
+    attachments.rs        card images
+    blockers.rs           `task_blockers`, informational only
+    settings.rs           `settings`, with range checks
+    snapshot.rs           board snapshots
+    agent_status.rs       `task_agent_status`: live worker state, ephemeral
+    workers.rs            `workers`: reads, a card's current worker
+    worker_ops.rs         autopilot writes to `workers` (launch, release, gone)
+    worker_sync.rs        `worker_sync`: the sync pass's memo per card
+    slots.rs              running workers as the board shows them
+    jobs.rs               review job queue (`command_jobs`), reads
+    command_ops.rs        review job queue and dedupe tables, writes
+    import.rs             one-time import of the JSON worker files
+    stats_rows.rs         raw facts for the statistics page
+  api/                    axum routers
+    mod.rs                `AppState`, router assembly
+    errors.rs             one error type -> status + `{"detail": ...}`
+    actor.rs              `X-Kanban-Actor` and the HTTP-MCP guard
+    board.rs              board, snapshots, tail kick
+    tasks.rs              card routes: read, create, patch, move, comment, ...
+    task_extras.rs        links, blockers, agent status
+    projects.rs           list, create, patch, archive
+    connect.rs            `POST /api/projects/{id}/connect`
+    sources.rs            plan sources and the candidate scan
+    attachments.rs        card image attachments
+    settings.rs           settings and the automation pause flag
+    autopilot.rs          sync and dispatcher status, manual run
+    agents.rs             `GET /api/agents`: worker slots and board jobs
+    review.rs             `POST /api/tasks/{id}/review`
+    stats.rs              `GET /api/stats`
+    system.rs             `/api/system/*`: claude login helpers, native pickers
+    worker_log.rs         `GET /api/tasks/{id}/worker/log`
+    pages.rs              `index.html` for every page path, embedded static files
+    openapi.rs            `GET /openapi.json` (utoipa)
+  live/                   live updates
+    mod.rs                module root: `Hub`, `Tail`
+    ws.rs                 `/ws` hub, origin check
+    tail.rs               history tail -> `task` messages
+  mcp/                    the 16 `kanban_*` tools
+    mod.rs                `Core`: shared by stdio and `/mcp`
+    tools.json            tool definitions
+    args.rs               strict args + hints
+    tools.rs              read tools and the dispatcher
+    tools_write.rs        write tools
+    handler.rs            the rmcp server handler
+    stdio.rs              `kanbot mcp`
+    http.rs               `/mcp`, streamable HTTP
+    kick.rs               `POST /api/_kick` after a write, plain socket
+    connect.rs            `.mcp.json` + CLAUDE.md block for one directory
+    connect_all.rs        `kanbot connect` command line
+    claude_md.rs          the CLAUDE.md (and AGENTS.md) block text
+  autopilot/              the 60 s sync, cleanup and the dispatcher
+    mod.rs                shared context (`Ctx`, `SeCache`), path helpers
+    runner.rs             loops, hooks
+    pass_log.rs           a pass's log line, only when its outcome changed
+    config.rs             settings from the environment
+    sync.rs               the sync pass
+    plan.rs               pure core of the sync: worker state, plan per card
+    pr.rs                 the one pr_url resolver
+    relay.rs              answers, comments or a resume to a waiting worker
+    release.rs            auto-release of finished workers
+    reopen.rs             a released worker back when its card returns to work
+    reconcile.rs          cancelled cards, dead workers
+    resume.rs             gone workers get a new agent
+    cleanup.rs            pure `decide` for a released worktree
+    cleanup_run.rs        runs the cleanup
+    dispatch.rs           the dispatcher
+    discover.rs           projects, problems
+    caps.rs               caps, pick order, hold rule
+    forced.rs             forced start requests
+    start.rs              claim, brief, create
+    launch.rs             the two-step worker start
+    brief.rs              `templates/worker-brief.md`, filled
+    backoff.rs            back-off after a failed start
+    awake.rs              sleep assertion while workers run
+  review/                 Review & merge
+    mod.rs                `Mode`, pending brief path
+    queue.rs              jobs: one per card, FIFO, cap, restart re-attach
+    start.rs              first phase: which card, which PR
+    serve.rs              queue loop, CI sweep
+    hooks.rs              the review's half of the board's hooks
+    auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
+    red_ci.rs             a Testing card whose PR CI stays red says so, once per head
+    requeue.rs            a review lost at a restart
+    retry.rs              transient blocks retried
+    recheck.rs            Recheck button: blocked cards with a merged PR to Done
+    manual.rs             Review button modes besides Review & merge
+    ondemand.rs           Review only, Fix now, Force
+    cli.rs                `kanbot review <card> <button|auto>`
+    core.rs               pure: prompts, verdict, comment texts
+    flow.rs               green CI, review, fix rounds, merge or block
+    ci.rs                 waiting for CI, re-running jobs that never got a runner
+    fix.rs                fix rounds
+    merge.rs              merge step and auto-merge gate
+    deps.rs               dependency install in the PR checkout
+    board.rs              REST client, as `agent:review`
+    config.rs             settings from the environment
+  plan/                   plan files
+    mod.rs                module root
+    parse.rs              the loose Markdown parser
+    import.rs             one-shot import into a project
+    scan.rs               plan-file candidates
+    setup.rs              PLAN.md, CLAUDE.md
+  worklog/                a worker's log from its Claude Code session files
+    mod.rs                folder, merge, limit
+    parse.rs              one transcript line, pure
+  ext/                    every external program; nothing else spawns processes
+    mod.rs                module root
+    cmd.rs                `Cmd` trait + real impl
+    fake.rs               scripted `Cmd` for tests
+    se.rs                 `se`: typed calls
+    se_agent.rs           which of a worktree's agents is the worker
+    se_workspace.rs       readers of `se workspace list --json`
+    gh.rs                 `gh` for the autopilot
+    gh_pr.rs              `gh` for the review runner
+    git.rs                `git` for the autopilot
+    checkout.rs           `git` for the review runner: detached PR checkout
+    claude.rs             `claude` for the review runner
+    claude_auth.rs        binary lookup, auth
+    picker.rs             osascript, zenity
+    awake.rs              caffeinate, systemd-inhibit
+  service/                `kanbot service install|uninstall|status`
+    mod.rs                install, uninstall, status
+    render.rs             launchd plist / systemd unit text
 static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js, img/ (logo, icons)
 templates/                worker-brief.md, claude-md-block.md, plan.md
 ```
+
+Tests sit next to the code they test (`*_tests.rs`, `tests_*.rs`, `tests.rs`, `testutil.rs`,
+fixtures) and are not listed. Two test-only trees: `src/contract_tests/` (contract fixtures)
+and `src/autopilot/lifecycle/` (one card through the whole loop).
 
 Main dependencies (versions and minor choices are up to the implementation):
 - tokio, axum (with `ws`)
@@ -331,6 +463,11 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   review block is retried at once instead of after its delay, and the rest stay blocked. The
   board shows each blocked card's reason (its latest move into Blocked).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
+- **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
+  CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.
+  The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
+  for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
+  `builtin:review-ci-red-comment`, anchor = head sha).
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 
@@ -367,7 +504,7 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
 ## Browser
 
 Plain JavaScript, embedded in the binary, no build step.
-- **ES modules** under `static/js/` (about 12; the split is in BEHAVIOR.md, B.5.2). Shared
+- **ES modules** under `static/js/` (about 20; the split is in BEHAVIOR.md, B.5.2). Shared
   `state` and a tiny event bus live in `core.js` to avoid import cycles.
 - **CSS** is split into area files under `static/css/`, loaded by `index.html` with `<link>`
   tags in a fixed order so the cascade is stable.

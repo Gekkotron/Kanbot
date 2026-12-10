@@ -10,6 +10,10 @@ use serde_json::Value;
 use super::Mode;
 use super::flow::{Flow, Run, Stop, text};
 
+/// What `git fetch` says when the branch is gone from the remote: waiting won't bring it back,
+/// so the block is not retried (A.2.8).
+pub(super) const MISSING_REMOTE_REF: &str = "couldn't find remote ref";
+
 fn pr_url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -135,6 +139,13 @@ impl Run<'_> {
         self.head = pr.head_ref_name;
         match self.t.git.checkout(&self.repo_path, &self.head) {
             Ok(wt) => self.wt = Some(wt),
+            Err(e) if e.contains(MISSING_REMOTE_REF) => {
+                return Err(Stop::Block(format!(
+                    "review: the PR branch {} is missing on the remote: check the PR (closed \
+with its branch deleted, or the wrong PR linked), re-link it, then move the card to Testing",
+                    self.head
+                )));
+            }
             Err(e) => {
                 let short: String = e.chars().take(300).collect();
                 return Err(Stop::Block(format!(

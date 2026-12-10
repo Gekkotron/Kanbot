@@ -20,11 +20,15 @@ export const LIVE_DEBOUNCE_MS = 300;
 export const LIVE_MAX_WAIT_MS = 1000;
 export const LIVE_SAFETY_MS = 60000;
 
+export function liveDotText(on) {
+  return on ? "Live updates" : "Offline \u2014 polling every 10 s";
+}
+
 export function setLiveDot(on) {
   liveConnected = on;
   const dot = $("#live-dot");
   if (!dot) return;
-  const text = on ? "Live updates" : "Offline \u2014 polling every 10 s";
+  const text = liveDotText(on);
   dot.dataset.live = on ? "on" : "off";
   dot.title = text;
   dot.setAttribute("aria-label", text);
@@ -32,11 +36,15 @@ export function setLiveDot(on) {
 
 // Debounced reload of board and sidebar (badges, Needs me chip, tab title).
 // A steady stream of messages cannot postpone it past LIVE_MAX_WAIT_MS.
+export function debounceWait(now, first, debounceMs, maxWaitMs) {
+  return Math.max(0, Math.min(debounceMs, first + maxWaitMs - now));
+}
+
 export function scheduleBoardReload() {
   const now = Date.now();
   if (!liveBoardTimer) liveBoardFirst = now;
   clearTimeout(liveBoardTimer);
-  const wait = Math.max(0, Math.min(LIVE_DEBOUNCE_MS, liveBoardFirst + LIVE_MAX_WAIT_MS - now));
+  const wait = debounceWait(now, liveBoardFirst, LIVE_DEBOUNCE_MS, LIVE_MAX_WAIT_MS);
   liveBoardTimer = setTimeout(() => {
     liveBoardTimer = null;
     loadBoard();
@@ -50,6 +58,11 @@ let liveAgentsTimer = null;
 export function scheduleAgentsReload() {
   clearTimeout(liveAgentsTimer);
   liveAgentsTimer = setTimeout(() => { liveAgentsTimer = null; loadAgents(); }, LIVE_DEBOUNCE_MS);
+}
+
+// Reconnect backoff: 1 s, doubling, at most 30 s.
+export function reconnectDelay(retry) {
+  return Math.min(30000, 1000 * 2 ** retry);
 }
 
 export function connectLive() {
@@ -79,34 +92,54 @@ export function connectLive() {
   ws.onclose = () => {
     if (liveSocket !== ws) return;
     setLiveDot(false);
-    const delay = Math.min(30000, 1000 * 2 ** liveRetry++);
+    const delay = reconnectDelay(liveRetry++);
     setTimeout(connectLive, delay);
   };
   ws.onerror = () => { try { ws.close(); } catch {} };
 }
 
-export function onLiveMessage(msg) {
+// What a live message asks for, in order. `ctx` is { projectId, modalTaskId,
+// settingsOpen }; settingsOpen is a function, read only for autopilot messages.
+export function liveActions(msg, ctx) {
   switch (msg.type) {
     case "task":
     case "agent":
-    case "jobs":
-      scheduleAgentsReload();
-      if (msg.type !== "jobs") scheduleStatsReload();
-      scheduleBoardReload();  // also refreshes badges for other projects
-      if (msg.id && state.modalTask && state.modalTask.id === msg.id) {
-        reloadOpenTask(msg.id);
-        if (msg.type === "jobs") refreshOpenReview(msg.id);
+    case "jobs": {
+      const actions = ["agents"];
+      if (msg.type !== "jobs") actions.push("stats");
+      actions.push("board");  // also refreshes badges for other projects
+      if (msg.id && ctx.modalTaskId === msg.id) {
+        actions.push("task");
+        if (msg.type === "jobs") actions.push("review");
       }
-      break;
+      return actions;
+    }
     case "project":
-      if (msg.id === state.projectId) scheduleBoardReload();
-      else loadProjects();
-      break;
+      return [msg.id === ctx.projectId ? "board" : "projects"];
     case "autopilot":
-      scheduleAgentsReload();
-      if (!$("#settings-modal").hidden) refreshAutopilot();
-      break;
+      return ctx.settingsOpen() ? ["agents", "autopilot"] : ["agents"];
+    default:
+      return [];
   }
+}
+
+const LIVE_RUN = {
+  agents: () => scheduleAgentsReload(),
+  stats: () => scheduleStatsReload(),
+  board: () => scheduleBoardReload(),
+  task: (msg) => reloadOpenTask(msg.id),
+  review: (msg) => refreshOpenReview(msg.id),
+  projects: () => loadProjects(),
+  autopilot: () => refreshAutopilot(),
+};
+
+export function onLiveMessage(msg) {
+  const actions = liveActions(msg, {
+    projectId: state.projectId,
+    modalTaskId: state.modalTask ? state.modalTask.id : null,
+    settingsOpen: () => !$("#settings-modal").hidden,
+  });
+  for (const a of actions) LIVE_RUN[a](msg);
 }
 
 // Start the socket, the polling fallback (only while the socket is down), the

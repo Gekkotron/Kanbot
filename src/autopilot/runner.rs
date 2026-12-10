@@ -14,6 +14,7 @@ use tokio::sync::Notify;
 use super::config::SYNC_EVERY;
 use super::discover::{blank_problem, project_problem};
 use super::forced::Forced;
+use super::pass_log::log_pass;
 use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, real_path, sync};
 use crate::domain::settings::Settings;
 use crate::domain::time::now_iso;
@@ -236,21 +237,15 @@ impl Runner {
             } else {
                 &mut st.sync
             };
+            let name = if dispatch { "dispatch" } else { "sync" };
+            log_pass(
+                name,
+                (kind.last_result.as_deref(), kind.last_error.as_deref()),
+                r,
+            );
             kind.last_at = Some(now_iso());
             kind.last_result = Some(r.result.clone());
             kind.last_error = r.error.clone();
-        }
-        if let Some(e) = &r.error {
-            tracing::warn!(
-                "autopilot {}: {e}",
-                if dispatch { "dispatch" } else { "sync" }
-            );
-        } else {
-            tracing::info!(
-                "autopilot {}: {}",
-                if dispatch { "dispatch" } else { "sync" },
-                r.result
-            );
         }
         self.hub.publish(json!({"type": "autopilot"}));
     }

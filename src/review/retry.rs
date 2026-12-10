@@ -1,12 +1,15 @@
 //! Retrying a review that a transient failure blocked (docs/BEHAVIOR.md, A.2.8): when the
-//! review runner blocked a card because claude timed out or the PR branch could not be
-//! checked out, the card goes back to Testing with a new review after a growing delay, at
-//! most [`MAX_RETRIES`] times per episode. An episode ends when a person or a worker moves
-//! the card to Testing.
+//! review runner blocked a card because claude timed out, the PR branch could not be
+//! checked out (except a branch gone from the remote) or CI never got a GitHub runner, the
+//! card goes back to Testing with a new review after a growing delay, at most
+//! [`MAX_RETRIES`] times per episode. An episode ends when a person or a worker moves the
+//! card to Testing.
 
 use chrono::{DateTime, Utc};
 
+use super::ci::NO_RUNNER_BLOCK;
 use super::queue::ReviewService;
+use super::start::MISSING_REMOTE_REF;
 use super::{AUTO_KEY, Mode, REVIEW_KEY, auto::pr_url_for};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
@@ -55,7 +58,9 @@ fn starts_with(r: &HistoryRow, prefix: &str) -> bool {
 pub(super) fn transient_block(rows: &[HistoryRow]) -> Option<(&HistoryRow, String)> {
     let block = rows.iter().rev().find(|r| is_move(r, "blocked"))?;
     let comment = block.comment.as_deref().unwrap_or("");
-    let transient = comment == TIMEOUT_BLOCK || comment.starts_with(CHECKOUT_BLOCK_PREFIX);
+    let transient = comment == TIMEOUT_BLOCK
+        || (comment.starts_with(CHECKOUT_BLOCK_PREFIX) && !comment.contains(MISSING_REMOTE_REF))
+        || comment.starts_with(NO_RUNNER_BLOCK);
     if block.actor != REVIEW_ACTOR || !transient {
         return None;
     }
@@ -128,7 +133,13 @@ impl ReviewService {
         let mut moved = Vec::new();
         for card in blocked {
             match self.retry_one(&card.id, now) {
-                Ok(true) => moved.push(card.id),
+                Ok(true) => {
+                    tracing::info!(
+                        "review retry: {}: back to Testing, review submitted",
+                        card.id
+                    );
+                    moved.push(card.id)
+                }
                 Ok(false) => {}
                 Err(e) => tracing::warn!("review retry of {} failed: {e}", card.id),
             }

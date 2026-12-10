@@ -13,6 +13,7 @@ pub mod discover;
 pub mod dispatch;
 pub mod forced;
 pub mod launch;
+pub mod pass_log;
 pub mod plan;
 pub mod pr;
 pub mod reconcile;
