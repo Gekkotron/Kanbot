@@ -4,7 +4,7 @@
 
 /* Ghost buttons on the white modal sheet (default ghost colours are for the dark chrome). */
 .modal__panel .btn--ghost { color: var(--text); border-color: var(--card-line); }
-.modal__panel .btn--ghost:hover { background: var(--card-bg-2); border-color: rgba(15, 31, 61, 0.24); }
+.modal__panel .btn--ghost:hover { background: var(--card-bg-2); border-color: var(--card-line-strong); }
 .modal__panel .btn:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 
 /* Status colours: one hue per column, used for the status pill and the timeline. */
@@ -58,7 +58,7 @@
   padding: 0 8px;
   cursor: pointer;
 }
-.td__id:hover { color: var(--text); border-color: rgba(15, 31, 61, 0.24); }
+.td__id:hover { color: var(--text); border-color: var(--card-line-strong); }
 .td__id:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 
 .td__status {
@@ -70,7 +70,7 @@
   border-radius: 999px;
   font-size: 12.5px;
   font-weight: 600;
-  color: color-mix(in srgb, var(--st) 72%, #0F1F3D);
+  color: color-mix(in srgb, var(--st) 72%, var(--ink));
   background: color-mix(in srgb, var(--st) 12%, transparent);
 }
 .td__status::before {
