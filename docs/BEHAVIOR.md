@@ -886,7 +886,14 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
    `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
    RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
-   returns. Kanbot (T-557): a job still queued with no runner is the same outage. While CI is
+   returns. Kanbot (T-565): GitHub runs no `pull_request` checks on a conflicting PR, so a PR
+   that starts conflicting while the run waits (the base moved) would wait 30 min for checks
+   that never come. Each poll's fresh PR (no extra call) is read for that: with the PR head equal
+   to the local sha, when the state is `pending` (no checks after checks were seen, or pending
+   checks) or `none` and `mergeable` is `CONFLICTING`, the wait ends at once and the loop takes
+   step 2's merge round on the merge budget (taken even if the next read of `mergeable` is
+   stale, as for a conflict at merge time), then waits for the new head's CI. `UNKNOWN` (GitHub
+   still computing) keeps waiting. Kanbot (T-557): a job still queued with no runner is the same outage. While CI is
    `pending` (so every other check is done or pending too), the run notes when it first saw
    each pending check pending. Once every pending check has been pending for
    `QUEUED_NO_RUNNER_SEC=600` s, links an Actions job, and `gh api repos/<o/r>/actions/jobs/<job>`

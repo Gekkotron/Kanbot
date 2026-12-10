@@ -277,6 +277,11 @@ impl<'a> Run<'a> {
                 continue;
             }
             let (state, checks) = self.wait_ci()?;
+            if state == "conflict" {
+                // The merge round at the top of the loop, even if `mergeable` reads stale.
+                self.merge_conflict = true;
+                continue;
+            }
             if state == "failure" {
                 let failures = self.ci_failure_text(&checks);
                 self.fix_round(
