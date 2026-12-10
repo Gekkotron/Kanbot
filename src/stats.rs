@@ -366,6 +366,9 @@ pub fn compute(
 }
 
 #[cfg(test)]
+#[path = "stats_pr_tests.rs"]
+mod pr_tests;
+#[cfg(test)]
 #[path = "stats_tests.rs"]
 mod tests;
 #[cfg(test)]
