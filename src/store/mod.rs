@@ -37,10 +37,12 @@ pub mod worker_sync;
 pub mod workers;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use scheduled_thread_pool::ScheduledThreadPool;
 
 use crate::domain::Invalid;
 
@@ -132,6 +134,7 @@ impl Store {
         let pool = r2d2::Pool::builder()
             .max_size(POOL_MAX)
             .min_idle(Some(1))
+            .thread_pool(helper_threads())
             .build(manager)?;
         let store = Store {
             pool,
@@ -164,6 +167,21 @@ impl Store {
 }
 
 /// Settings every pooled connection gets.
+/// The threads that open pooled connections, shared by every store of the process. r2d2
+/// starts three per pool otherwise, and a process that opens many stores (the test suite,
+/// hundreds of throwaway databases) runs out of threads on a small CI runner.
+fn helper_threads() -> Arc<ScheduledThreadPool> {
+    static POOL: OnceLock<Arc<ScheduledThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let pool = ScheduledThreadPool::builder()
+            .num_threads(3)
+            .thread_name_pattern("r2d2-worker-{}")
+            .build();
+        Arc::new(pool)
+    })
+    .clone()
+}
+
 fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -178,6 +196,19 @@ pub(crate) mod testutil;
 mod tests {
     use super::testutil::temp_store;
     use super::*;
+
+    #[test]
+    fn every_store_shares_the_same_helper_threads() {
+        assert!(Arc::ptr_eq(&helper_threads(), &helper_threads()));
+        let stores: Vec<_> = (0..4).map(|_| temp_store()).collect();
+        for (_dir, s) in &stores {
+            assert_eq!(
+                s.read(|c| Ok(c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?))
+                    .unwrap(),
+                1
+            );
+        }
+    }
 
     #[test]
     fn connections_use_wal_foreign_keys_and_busy_timeout() {
