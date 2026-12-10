@@ -9,6 +9,7 @@ pub mod ids;
 pub mod links;
 pub mod policy;
 pub mod priority;
+pub mod provider;
 pub mod pyrepr;
 pub mod question;
 pub mod retry;
