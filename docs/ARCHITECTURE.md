@@ -217,6 +217,7 @@ src/
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
+    described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
     requeue.rs            a review lost at a restart
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
@@ -471,6 +472,11 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
   for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
   `builtin:review-ci-red-comment`, anchor = head sha).
+- **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
+  or imported as a record of a PR name it only in their description, and every sweep reads the
+  agent status and the `pr` links, so they would stay in Testing for good. Before the CI sweep,
+  on every project, the 60 s sweep links the one PR of the project repo such a description
+  names; the CI sweep and the review then handle the card as usual.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 

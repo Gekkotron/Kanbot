@@ -537,6 +537,16 @@ parts come from variables, not constants:
   `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
   or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
   commented on.
+- Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the GitHub
+  sweep and while automation is not paused, looks at every unarchived Testing and UAT card of
+  every (unarchived) project, Auto-merge or not, that has no PR (no agent status `pr_url`, no
+  `pr` link). If its description names exactly one GitHub PR URL
+  (`https://github.com/<o>/<r>/pull/<n>`, cut after the number; the project repo's only when
+  the origin of the project path is known, any repo otherwise), the sweep adds it as a `pr`
+  link and comments (actor `agent:review`) `🔗 PR #<n> linked from the description`, then
+  pushes the `task` message with action `link`. None or several such URLs: nothing. The card
+  then has a PR for the GitHub sweep, the auto review (which moves an already merged PR's card
+  to Done) and Review & merge.
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also

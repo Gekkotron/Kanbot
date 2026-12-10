@@ -14,6 +14,7 @@ pub mod cli;
 pub mod config;
 pub mod core;
 pub mod deps;
+pub mod described;
 pub mod fix;
 pub mod flow;
 pub mod hooks;

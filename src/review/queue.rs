@@ -54,7 +54,7 @@ pub struct Finished {
 pub struct ReviewService {
     pub(super) store: Store,
     pub(super) cmd: Arc<dyn Cmd>,
-    hub: Hub,
+    pub(super) hub: Hub,
     pub cfg: ReviewConfig,
     pub(super) att_dir: PathBuf,
     /// Serialises the decisions of one process: submit, start, finish, drain.
