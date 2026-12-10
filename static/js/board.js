@@ -4,6 +4,7 @@ import { $, $$, STATUS_TITLE, AGE_COLUMNS, saveCollapsed, state, api, toast, esc
 import { renderTaskCount, matchesFilters } from "./filters.js";
 import { cardWorkState, agentChipsHTML, agentDetailLine } from "./agent-status.js";
 import { queuedChipHTML } from "./review.js";
+import { nextStepHTML } from "./next-step.js";
 import { blockedReasonLine, blockedReasonTitle, recheckBlocked } from "./blocked.js";
 import { navigateTo } from "./router.js";
 import { updateNeedsMe, loadProjects } from "./sidebar.js";
@@ -161,6 +162,13 @@ export function cardClasses(t, work) {
   return classes;
 }
 
+// Whether Auto-merge is on for project `id`: then a green Testing card needs no button press.
+function projectAutoMerge(id) {
+  const p = (state.projects || []).find(x => x.id === id)
+    || (state.board && state.board.project && state.board.project.id === id ? state.board.project : null);
+  return !!(p && p.auto_merge);
+}
+
 export function cardEl(t) {
   const div = document.createElement("article");
   div.className = "card";
@@ -190,6 +198,7 @@ export function cardEl(t) {
     <div class="card__title">${escapeHTML(t.title)}</div>
     ${agentDetailLine(t) ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(agentDetailLine(t))}</div>` : ""}
     ${blockedReasonLine(t) ? `<div class="card__question card__blocked" title="${escapeHTML(blockedReasonTitle(t))}">⛔ ${escapeHTML(blockedReasonLine(t))}</div>` : ""}
+    ${nextStepHTML(t, projectAutoMerge(t.project_id))}
     ${t.external_blocker ? `<div class="card__meta"><span class="card__blocker" title="${escapeHTML(t.external_blocker)}">${escapeHTML(t.external_blocker)}</span></div>` : ""}
   `;
   const pr = div.querySelector(".chip--pr");

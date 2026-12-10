@@ -1,0 +1,48 @@
+// The next step a card waits on a person for: the line under its title that says what to do
+// (docs/BEHAVIOR.md, B.5.1). Pure functions, so `node --test` can import this module.
+import { escapeHTML } from "./core.js";
+import { cardWorkState } from "./agent-status.js";
+
+// The worker's PR, else a PR linked by hand (`pr_url` on a board card, `links` on a full one).
+function prUrl(t) {
+  if (t.agent && t.agent.pr_url) return t.agent.pr_url;
+  if (t.pr_url) return t.pr_url;
+  const l = (t.links || []).find(x => x.type === "pr");
+  return l ? l.value : null;
+}
+
+function step(kind, text, title) {
+  return { kind, text: `Next: ${text}`, title };
+}
+
+// `{kind, text, title}` for card `t` (a board card) of a project whose Auto-merge is
+// `autoMerge`, or null when nobody needs to act: the board, a worker or a review is on it,
+// or the column has its own line (a question, a stopped agent, a blocked reason).
+export function nextStep(t, autoMerge) {
+  if (!t || t.archived_at) return null;
+  if (t.status === "uat") {
+    return step("accept", "accept it and move it to Done", "The card waits for your acceptance");
+  }
+  if (t.status !== "testing") return null;
+  if (cardWorkState(t) === "working") return null;
+  if ((t.queued || []).some(q => q.rule === "review")) return null;
+  if (!prUrl(t)) {
+    return step("test", "test it, then move it to Done", "No pull request on this card: check the work yourself");
+  }
+  const ci = (t.agent && t.agent.ci) || "none";
+  if (ci === "failure") {
+    return step("fix", "fix the failing CI (Fix now)",
+      "The pull request's CI fails: Review & merge would stop on it");
+  }
+  if (ci === "pending" || autoMerge) return null;
+  return step("merge", "press Review & merge", ci === "success"
+    ? "CI is green and Auto-merge is off: open the card and press Review & merge"
+    : "Auto-merge is off: open the card and press Review & merge");
+}
+
+// The card's next-step line, or "" when there is none.
+export function nextStepHTML(t, autoMerge) {
+  const s = nextStep(t, autoMerge);
+  if (!s) return "";
+  return `<div class="card__next card__next--${s.kind}" title="${escapeHTML(s.title)}">👉 ${escapeHTML(s.text)}</div>`;
+}

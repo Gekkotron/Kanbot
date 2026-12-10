@@ -76,6 +76,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         reason: "Kanbot's blocked cards carry why they are blocked (their latest move into Blocked)",
     },
     Allow {
+        fixture: "rest/board-alpha.json",
+        path: "$.body.tasks.testing[*].pr_url",
+        reason: "Kanbot's cards with a PR link carry its URL, for the card's next-step line",
+    },
+    Allow {
         fixture: "rest/projects.json",
         path: "$.body.projects[*].problem",
         reason: PROBLEM,

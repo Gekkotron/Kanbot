@@ -89,6 +89,9 @@ pub async fn get_board(
                             "worker": slots.get(&t.id).map(worker_public),
                             "attachments": t.attachments.len(),
                         });
+                        if let Some(pr) = t.links.iter().find(|l| l.type_ == "pr") {
+                            card["pr_url"] = json!(pr.value);
+                        }
                         if t.status == "blocked" {
                             card["blocked_reason"] = blocks.get(&t.id).map_or(
                                 Value::Null,
