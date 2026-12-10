@@ -193,6 +193,7 @@ src/
     sync.rs               the sync pass
     plan.rs               pure core of the sync: worker state, plan per card
     pr.rs                 the one pr_url resolver
+    pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -335,7 +336,7 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`. This is the
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
   per-card sync memo.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
