@@ -12,6 +12,7 @@ mod autopilot;
 mod board;
 mod connect;
 mod errors;
+mod guard;
 mod openapi;
 mod pages;
 mod projects;
@@ -64,6 +65,10 @@ pub struct ApiConfig {
     pub human_only: Option<String>,
     /// `KANBAN_CORS_ORIGINS`, split.
     pub cors_origins: Vec<String>,
+    /// Host names besides the loopback ones that requests may carry in `Host`: the listen
+    /// host (`KANBAN_HOST` or `--host`) and the host of `KANBAN_URL`. A wildcard (`0.0.0.0`,
+    /// `::`) lets any `Host` in.
+    pub hosts: Vec<String>,
     pub attachments_dir: PathBuf,
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
@@ -81,6 +86,15 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
+    /// Also let in the host the board listens on (`addr` is `host:port` or `[v6]:port`).
+    pub fn with_listen_addr(mut self, addr: &str) -> Self {
+        let host = guard::host_name(addr);
+        if !host.is_empty() && !self.hosts.contains(&host) {
+            self.hosts.push(host);
+        }
+        self
+    }
+
     /// Read the environment, with paths from `config`.
     pub fn from_env(config: &Config) -> Self {
         ApiConfig {
@@ -89,6 +103,10 @@ impl ApiConfig {
             cors_origins: env_var("KANBAN_CORS_ORIGINS")
                 .map(|raw| split_list(&raw))
                 .unwrap_or_default(),
+            hosts: env_var("KANBAN_HOST")
+                .into_iter()
+                .chain(env_var("KANBAN_URL").and_then(|u| guard::url_host(&u)))
+                .collect(),
             attachments_dir: config.attachments_dir.clone(),
             data_dir: config.data_dir.clone(),
             db_path: config.db_path.clone(),
@@ -110,6 +128,7 @@ impl ApiConfig {
             default_actor: "user".into(),
             human_only: None,
             cors_origins: Vec::new(),
+            hosts: Vec::new(),
             attachments_dir: dir.join("attachments"),
             data_dir: dir.to_path_buf(),
             db_path: dir.join("tasks.db"),
@@ -303,7 +322,11 @@ pub fn router(state: AppState) -> Router {
                 .allow_headers(Any),
         );
     }
-    app.with_state(state)
+    app.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        guard::guard,
+    ))
+    .with_state(state)
 }
 
 #[cfg(test)]
@@ -316,6 +339,8 @@ mod tests_board_auto;
 mod tests_comment_edit;
 #[cfg(test)]
 mod tests_connect;
+#[cfg(test)]
+mod tests_guard;
 #[cfg(test)]
 mod tests_load;
 #[cfg(test)]

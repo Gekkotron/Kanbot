@@ -72,7 +72,10 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         Ok(report) => tracing::info!("worker import: {report:?}"),
         Err(e) => return Err(format!("worker import failed: {e}")),
     }
-    let state = AppState::new(store.clone(), ApiConfig::from_env(&config));
+    let state = AppState::new(
+        store.clone(),
+        ApiConfig::from_env(&config).with_listen_addr(&addr),
+    );
     let mut autopilot_cfg = AutopilotConfig::from_env(&config.data_dir);
     if env_var("KANBAN_URL").is_none() {
         autopilot_cfg.board_url = board_url_for(&addr);
