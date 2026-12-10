@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::{Claude, resolve_bin};
 use crate::ext::gh::Gh;
+use crate::ext::gh_net::NET_RETRY_PAUSES;
 use crate::ext::{Cmd, SystemCmd};
 
 /// `<runs dir>/<card>/review-<UTC yyyymmddThhmmssZ>`.
@@ -52,7 +53,8 @@ pub fn run_with(
     if cfg.gh_user.is_none() {
         return start_failed(NO_GH_USER);
     }
-    let gh = Gh::new(cmd, cfg.path_appended(), cfg.gh_user.clone());
+    let gh = Gh::new(cmd, cfg.path_appended(), cfg.gh_user.clone())
+        .with_net_pauses(NET_RETRY_PAUSES.to_vec());
     let token = match gh.review_token() {
         Ok(t) => t,
         Err(e) => return start_failed(&e),

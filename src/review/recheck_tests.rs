@@ -160,7 +160,8 @@ fn spent_review_runs_and_spent_retries_say_what_to_do() {
         &fx,
         "automation",
         "'review' already ran 3 times for this task (max_runs=3); not launching again. \
-Move the card out of Blocked to allow new runs.",
+To allow new runs, a person or an interactive session must move the card out of Blocked, \
+or a person must click Review & merge.",
     );
     let spent = blocked_pr_card(&fx, REVIEW_ACTOR, TIMEOUT);
     for n in 1..=5 {

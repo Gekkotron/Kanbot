@@ -50,10 +50,18 @@ fn repo_of(url: &str) -> Option<String> {
         .map(|c| format!("{}/{}", &c[1], &c[2]))
 }
 
+/// The number of a GitHub PR URL.
+pub(super) fn pr_number(url: &str) -> Option<String> {
+    pr_url_re().captures(url).map(|c| c[3].to_string())
+}
+
 /// The PR to review and the PRs of other repos than `project_repo` (the project's origin).
 /// A card can carry PRs of several repos; only one of the project's own can be checked out
 /// and merged here. With no known project repo, the first PR, as before.
-fn split_prs(urls: &[String], project_repo: Option<&str>) -> (Option<String>, Vec<String>) {
+pub(super) fn split_prs(
+    urls: &[String],
+    project_repo: Option<&str>,
+) -> (Option<String>, Vec<String>) {
     let Some(project_repo) = project_repo else {
         return (urls.first().cloned(), Vec::new());
     };
@@ -147,7 +155,7 @@ with its branch deleted, or the wrong PR linked), re-link it, then move the card
                 )));
             }
             Err(e) => {
-                let short: String = e.chars().take(300).collect();
+                let short = crate::ext::plain::head(&e, 300);
                 return Err(Stop::Block(format!(
                     "review: could not check out the PR branch: {short}"
                 )));

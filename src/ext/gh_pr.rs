@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use super::cmd::{CmdOutput, CmdSpec};
 use super::gh::Gh;
+use super::gh_net::is_network_error;
 
 const REVIEW_GH_TIMEOUT: Duration = Duration::from_secs(120);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -108,7 +109,27 @@ impl Gh<'_> {
             .filter(|t| !t.is_empty())
     }
 
+    /// One review call; a failure that says the network or GitHub failed for a moment is
+    /// tried again after each of the `net_pauses`.
     fn run(&self, args: &[&str]) -> Result<CmdOutput, String> {
+        let mut out = self.run_once(args)?;
+        for pause in &self.net_pauses {
+            if out.success() || !is_network_error(&out.stderr) {
+                break;
+            }
+            tracing::warn!(
+                "gh {}: network error, trying again in {}s: {}",
+                args[..2.min(args.len())].join(" "),
+                pause.as_secs(),
+                first_chars(&out.stderr, 200)
+            );
+            std::thread::sleep(*pause);
+            out = self.run_once(args)?;
+        }
+        Ok(out)
+    }
+
+    fn run_once(&self, args: &[&str]) -> Result<CmdOutput, String> {
         let mut spec: CmdSpec = self.base().args(args).timeout(REVIEW_GH_TIMEOUT);
         if let Some(t) = self.token_env() {
             spec = spec.env("GH_TOKEN", t);
@@ -255,7 +276,7 @@ impl Gh<'_> {
             } else {
                 &out.stdout
             };
-            parts.push(last_chars(text, LOG_TAIL));
+            parts.push(last_chars(&super::plain::plain(text), LOG_TAIL));
         }
         Ok(parts.join("\n"))
     }
@@ -287,7 +308,9 @@ impl Gh<'_> {
             )));
         }
         let flag = format!("--{method}");
-        let out = self.run(&["pr", "merge", url, &flag, "--match-head-commit", sha])?;
+        // Never sent twice: a merge that went through but whose answer was lost would come
+        // back refused. The caller blocks on a network error and a later retry sees it merged.
+        let out = self.run_once(&["pr", "merge", url, &flag, "--match-head-commit", sha])?;
         let text = format!("{}{}", out.stdout, out.stderr).trim().to_string();
         Ok(if out.success() {
             MergeOutcome::Merged

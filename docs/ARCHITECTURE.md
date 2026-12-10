@@ -36,10 +36,12 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 5. **Easy install.** Prebuilt binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64)
    on GitHub Releases, a one-line install script, and `cargo install kanbot`.
    `kanbot service install` sets up launchd (macOS) or a systemd user unit (Linux).
-6. **Small footprint**, measured before each release:
-   - board idle RSS under 20 MB and idle CPU near 0
-   - `kanbot mcp` RSS under 8 MB
-   - review runner under 10 MB, not counting the `claude` process it starts
+6. **Small footprint**, measured by `scripts/memcheck.sh` in CI (Linux and macOS):
+   - board idle RSS under 20 MB and idle CPU near 0: under 1% of one core on average over
+     the idle window (`BOARD_MAX_KB`, `BOARD_MAX_CPU_PCT`, `IDLE_SECS`)
+   - `kanbot mcp` RSS under 8 MB (`MCP_MAX_KB`)
+   - review runner under 10 MB while it waits on `claude`, not counting the `claude`
+     process it starts (`REVIEW_MAX_KB`; a stub `claude` and `gh` stand in)
 
 ### Constraints
 
@@ -163,6 +165,7 @@ src/
     review.rs             `POST /api/tasks/{id}/review`
     stats.rs              `GET /api/stats`
     system.rs             `/api/system/*`: claude login helpers, native pickers
+    worker_log.rs         `GET /api/tasks/{id}/worker/log`
     pages.rs              `index.html` for every page path, embedded static files
     openapi.rs            `GET /openapi.json` (utoipa)
   live/                   live updates
@@ -210,18 +213,20 @@ src/
     mod.rs                `Mode`, pending brief path
     queue.rs              jobs: one per card, FIFO, cap, restart re-attach
     start.rs              first phase: which card, which PR
-    serve.rs              queue loop, CI sweep
+    serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
     requeue.rs            a review lost at a restart
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
+    merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
     manual.rs             Review button modes besides Review & merge
     ondemand.rs           Review only, Fix now, Force
     cli.rs                `kanbot review <card> <button|auto>`
     core.rs               pure: prompts, verdict, comment texts
     flow.rs               green CI, review, fix rounds, merge or block
+    clock.rs              time for the runner, faked in tests
     ci.rs                 waiting for CI, re-running jobs that never got a runner
     fix.rs                fix rounds
     merge.rs              merge step and auto-merge gate
@@ -234,6 +239,9 @@ src/
     import.rs             one-shot import into a project
     scan.rs               plan-file candidates
     setup.rs              PLAN.md, CLAUDE.md
+  worklog/                a worker's log from its Claude Code session files
+    mod.rs                folder, merge, limit
+    parse.rs              one transcript line, pure
   ext/                    every external program; nothing else spawns processes
     mod.rs                module root
     cmd.rs                `Cmd` trait + real impl
@@ -243,6 +251,7 @@ src/
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
     gh_pr.rs              `gh` for the review runner
+    gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
@@ -284,7 +293,8 @@ Main dependencies (versions and minor choices are up to the implementation):
   project priority), used by REST and MCP alike. No duplicated error texts.
 - **Errors:** one error enum mapped to an HTTP status plus `{"detail": msg}` in one place.
 - **Time:** one `now_iso()`.
-- **Machine actors:** one `is_machine_actor`, also used by stats.
+- **Machine actors:** one `is_machine_actor`, also used by stats; `resets_review_budget` next
+  to it says whose move out of Blocked resets the review's run budget.
 - **External commands** go through `ext/` and nothing else spawns processes.
 - **OpenAPI** is generated from the code (`utoipa`) and served at `/openapi.json`.
 
@@ -450,7 +460,8 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   whose process died while the server was down is queued again once (a `fix` job is dropped).
   `review` and `fix` are on-demand runs a person asks for (BEHAVIOR.md, A.2.10): one review or
   one fix round, never a merge or a card move; Force replaces the card's job.
-- **Transient review blocks** (`claude timed out`, a failed checkout) are retried by the 60 s
+- **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error
+  that outlasted the runner's `gh` retries) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
@@ -458,6 +469,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
   review block is retried at once instead of after its delay, and the rest stay blocked. The
   board shows each blocked card's reason (its latest move into Blocked).
+- **Merged on GitHub** (`review/merged.rs`; BEHAVIOR.md, A.2.1): a review only finishes a card
+  whose PR it merges or finds merged, so a PR a person merges after `needs your merge` would
+  leave its card in Testing. The 60 s sweep reads the project PR of every Testing and UAT card
+  with no review job and moves the merged ones to Done; the sync's worktree cleanup follows.
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
 - **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
   CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.

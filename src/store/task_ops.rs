@@ -9,7 +9,7 @@ use super::history;
 use super::projects;
 use super::tasks::{not_found, require_exists};
 use super::{Result, StoreError, meta};
-use crate::domain::actor::is_machine_actor;
+use crate::domain::actor::resets_review_budget;
 use crate::domain::links::{normalize_links, parse_link};
 use crate::domain::priority::{parse_priority, parse_size};
 use crate::domain::status::parse_status;
@@ -220,7 +220,7 @@ pub fn move_to(
         (Some(&from), Some(to)),
         comment,
     )?;
-    if from == "blocked" && !is_machine_actor(Some(actor)) {
+    if from == "blocked" && resets_review_budget(Some(actor)) {
         // A person unblocking a card is the "try again" signal: a fresh review budget.
         conn.execute("DELETE FROM command_runs WHERE task_id=?1", [id])?;
     }

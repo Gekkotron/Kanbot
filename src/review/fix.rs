@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::flow::{Flow, Run, Stop};
+use crate::ext::plain::{head, tail};
 
 /// Code-fix rounds of one run: CI failures and blocking review findings.
 pub const MAX_FIX_ROUNDS: u32 = 2;
@@ -54,18 +55,6 @@ const NO_COMMIT_REASON_CHARS: usize = 300;
 fn push_race() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?m)^\s*! \[rejected\]").expect("static regex"))
-}
-
-/// The end of `s`, marked with an ellipsis when cut: a pre-push hook prints its failing test
-/// last.
-pub(super) fn tail(s: &str, limit: usize) -> String {
-    let s = s.trim();
-    let count = s.chars().count();
-    if count <= limit {
-        return s.to_string();
-    }
-    let kept: String = s.chars().skip(count - limit).collect();
-    format!("…{kept}")
 }
 
 /// The block line for a fix round that committed nothing, with the end of the agent's result
@@ -121,7 +110,7 @@ impl Run<'_> {
             return Err(Stop::Block(no_commit_reason(n, out.result())));
         }
         if out.failed() {
-            let why: String = out.result().chars().take(300).collect();
+            let why = head(out.result(), 300);
             return Err(Stop::Block(format!("review: fix round {n} failed: {why}")));
         }
         let subjects = self.t.git.subjects(self.wt(), &old)?;

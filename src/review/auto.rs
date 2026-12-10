@@ -174,7 +174,7 @@ impl ReviewService {
         })
     }
 
-    fn gh(&self) -> Gh<'_> {
+    pub(super) fn gh(&self) -> Gh<'_> {
         Gh::new(
             &*self.cmd,
             self.cfg.path_appended(),

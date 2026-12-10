@@ -1,6 +1,6 @@
 //! The two loops `kanbot serve` runs for the review: following the jobs (ended ones,
 //! re-attached ones, the queue) every 2 s, and every 60 s the retry of reviews blocked by a
-//! transient failure, then the GitHub CI sweep.
+//! transient failure, then the merged-PR sweep, then the GitHub CI sweep.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +28,7 @@ pub async fn run(svc: Arc<ReviewService>) {
             tokio::time::sleep(SWEEP_EVERY).await;
             blocking(&sweeper, |s| {
                 s.retry_transient_blocks();
+                s.sweep_merged_prs();
                 s.sweep_github_ci(None);
             })
             .await;

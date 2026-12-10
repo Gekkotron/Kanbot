@@ -28,6 +28,8 @@ Kanbot-specific behavior in one place:
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
 | Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
+| Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
+| Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
 ---
@@ -82,8 +84,9 @@ Kanbot-specific behavior in one place:
 - While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
   dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
   enabled and due, a pass runs unless that kind is already running.
-- Review sweep (`sweep_github_ci`): every 60 s regardless of `autopilot_enabled` (Auto-merge is
-  a per-project opt-in; the sweep itself honors `automation_paused`).
+- Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
+  (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
+  (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`. Each record publishes live
@@ -499,7 +502,9 @@ parts come from variables, not constants:
   is this request, unchanged. Kanbot: when the actor (`resolve_actor`) is not a machine actor,
   the click is a person's "try again" and gets a fresh run budget (A.2.2), so it starts or queues
   a review and never moves the card to Blocked; an agent calling the route stays capped
-  (agent-kanban counted every click). Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
+  (agent-kanban counted every click). Kanbot: who resets the budget by moving a card out of
+  Blocked is decided in A.2.2: a person or an interactive agent session (actor exactly
+  `claude`), never a worker (`claude:T-…`), an `agent:*` actor or automation. Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
   if queued: result text `"Review queued: waiting for a free reviewer slot (N ahead of it)"` or
   `"(next in line)"`.
 - `review_refusal(task)`: archived -> "card is archived"; status != testing -> "card must be in
@@ -534,6 +539,21 @@ parts come from variables, not constants:
   `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
   or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
   commented on.
+- Kanbot: merged on GitHub (`review/merged.rs`, `sweep_merged_prs`). A review moves a card to
+  Done only when it merges the PR or finds it merged, so a PR a person merges on GitHub (the end
+  of `🛡 ... needs your merge`) would leave its card in Testing. Each 60 s sweep, unless
+  `automation_paused` is set or `KANBAN_GH_USER` is unset: every unarchived card of any project
+  in `testing` or `uat` with a PR and no review job (`builtin:review`) queued or running (that
+  review finds a merged PR itself, A.2.3 step 5). Its PR is the one the review would take (A.2.3
+  step 2): candidates are the agent status's `pr_url`, then every `pr` link; when the project's
+  origin is a known GitHub repo (`git -C <path> remote get-url origin`, read once per project
+  per sweep) the first candidate of that repo, else the first candidate; none, or not a GitHub
+  PR URL -> skipped. So a card with PRs in two repos counts as merged only when the project
+  repo's PR is. `gh pr view <url> --json state` == `MERGED` (an error or another state changes
+  nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
+  comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
+  columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
+  then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
@@ -546,7 +566,9 @@ parts come from variables, not constants:
 - Key `(rule_key, task_id)`. Submit: already running -> "already running"; already queued ->
   "already queued"; `max_runs` check via `command_runs.runs >= max_runs` -> move the card to
   `blocked` with actor `automation` and comment `"'review' already ran N times for this task
-  (max_runs=3); not launching again. Move the card out of Blocked to allow new runs."`. Else
+  (max_runs=3); not launching again. To allow new runs, a person or an interactive session must
+  move the card out of Blocked, or a person must click Review & merge."` (Kanbot; agent-kanban
+  ended with `Move the card out of Blocked to allow new runs.`). Else
   queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent;
   else start.
 - Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
@@ -565,8 +587,13 @@ parts come from variables, not constants:
   Testing, is deleted. Queued rows are resubmitted in order (card deleted/archived => row
   dropped; rows older than ORPHAN_TTL of 7 days are dropped).
 - `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
-  non-machine actor, and (Kanbot) when a person clicks Review & merge on a card with no job
-  queued or running: in the submit transaction, before the `max_runs` check.
+  non-machine actor or (Kanbot) by an interactive agent session, actor exactly `claude` (the MCP
+  default when `KANBAN_ACTOR` is unset): such a session acts on a person's request, as when an
+  owner asks Claude to fix and unblock a card. Workers (`claude:T-…`, `codex*`), `agent:*` and
+  the other machine actors never reset it, so nothing automatic can loop the review. Kanbot
+  `resets_review_budget`; agent-kanban reset only for non-machine actors. Also reset (Kanbot)
+  when a person clicks Review & merge on a card with no job queued or running: in the submit
+  transaction, before the `max_runs` check.
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
@@ -680,7 +707,12 @@ HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --fi
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
 race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
 refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
-Block `review: push failed: <tail>`. Rounds are numbered across both budgets (`🔧 fix round 3`,
+Block `review: push failed: <tail>`. **Kanbot change:** the push and the dependency installs run
+with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
+`git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
+sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
+hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
@@ -698,8 +730,10 @@ finish with NO merge (card stays Testing). Auto and project.auto_merge now off -
 Testing, not merging`. Merge: `gh pr merge <url> --<merge|squash> --match-head-commit <reviewed
 sha>`; failure text matching `head branch was modified|head commit` (case-insens.) => head_moved
 path; failure text containing `merge commit cannot be cleanly created` (case-insens.) => conflict
-detour (below); else Block `review: merge refused: <text[:400]>` (branch protection, required
-reviews, ...).
+detour (below); (Kanbot) a network error (below) => Block `review: network error: gh pr merge
+failed: <text[:300]>`, the merge is never sent twice (it may have gone through: the A.2.8 retry
+reads the PR again and finds it merged); else Block `review: merge refused: <text[:400]>` (branch
+protection, required reviews, ...).
 
 Conflict detour (**Kanbot change from the Python runner**, which blocked with `review: merge
 refused: ...` when another PR merged between the review and the merge): taken when the fresh PR
@@ -720,7 +754,16 @@ counts `✅ merged #%` comments.)
 Block(reason): `POST move {"to_status":"blocked","comment":reason,"expected_from":"testing"}`; if
 refused, plain comment. Other terminal handlers: ClaudeUnavailable -> Block `review: <e>`;
 ClaudeTimeout -> Block `review: claude timed out`; unexpected exception -> comment `review: runner
-crashed: <e>`, exit 1.
+crashed: <e>`, exit 1. (Kanbot) An unexpected error that is a network error (below) -> Block
+`review: network error: <e>` instead, which the A.2.8 retry brings back to Testing.
+
+(Kanbot) Network errors of the review's `gh` calls: stderr matching (case-insens.) `tls handshake
+timeout`, `i/o timeout`, `operation timed out`, `connection timed out`, `connection reset`,
+`connection refused`, `could not resolve host`, `no such host`, `network is unreachable`,
+`unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout` or
+`5\d\d internal server error`. Every `gh` call of the runner except `gh pr merge` is run again
+after 2 s and then 5 s when it fails with one; the board's GitHub sweeps do not retry (they run
+again within a minute).
 
 ### A.2.4 Claude invocations (headless, cwd = checkout)
 - Binary resolution: `$CLAUDE_BIN`, else `~/.local/bin/claude` if executable, else `which claude`,
@@ -790,7 +833,8 @@ if no checks ever seen).
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
   `agent:review` with the comment `review: claude timed out` or a comment starting with
-  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`.
+  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`
+  or (Kanbot) `review: network error` (A.2.3).
   The reason is that comment without `review: `. (Kanbot) A checkout block whose comment
   contains `couldn't find remote ref` is not transient (the branch is gone from the remote and
   waiting won't bring it back), nor is `review: the PR branch <head> is missing on the remote`
@@ -932,6 +976,32 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   merged/count.
 - Stats depend on worker `started`/`ended` and the exact `✅ merged #N` comment text; both are
   kept.
+
+### A.3.4 `GET /api/tasks/{id}/worker/log?limit=<1..1000, default 200>` (Kanbot)
+Read-only, no subprocess, no stored state.
+- Worker: the card's current `workers` row (its newest). 404 `task {id} not found` for an
+  unknown card, 404 `{id} has no worker` for a card that never had one; a `limit` out of range
+  is a 422.
+- Source: Claude Code writes each session to `<claude dir>/projects/<folder>/<session>.jsonl`,
+  where `<claude dir>` is `CLAUDE_CONFIG_DIR` (home expanded), else `~/.claude`, and `<folder>`
+  is the worktree's absolute path with every char that is not ASCII alphanumeric turned into
+  `-`. Every `*.jsonl` file directly in that folder is read (a resumed worker has one session
+  per agent); files last written before the worker's `started` are skipped. No folder, or a row
+  without a worktree yet, gives an empty log.
+- Entries: only `user` and `assistant` lines with a `timestamp`, not `isMeta` or `isSidechain`.
+  A string content or a `text` block is a `text` entry; a `tool_use` block is a `tool_use` entry
+  whose `tool` is the tool name and whose text is the first of the input's `command`,
+  `file_path`, `notebook_path`, `pattern`, `url`, `query`, `description`, `prompt`, else the
+  input as compact JSON; a `tool_result` block is a `tool_result` entry (its string, or its text
+  blocks one per line). Thinking blocks, images and empty texts are skipped. Texts are cut at
+  4000 chars, tool inputs at 300, tool results at 1000, with `… [N more chars]`.
+- `at` is the line's timestamp in the stored format (B.0). Only entries at or after the worker's
+  `started` count; they are sorted by `at` (stable), and the newest `limit` are kept.
+- Response: `{task_id, worktree, started, sessions:[short id], entries:[{at, session, role:
+  user|assistant, kind: text|tool_use|tool_result, tool, text}], total, truncated}`. `session`
+  is the first 8 chars of the session file name; `sessions` lists those with an entry, in order
+  of their first entry; `total` counts entries before the limit and `truncated` is `total >
+  entries.len()`.
 
 ## A.4 External command cheat sheet (exact)
 - `se agents list --worktree <path> --output json` -> `response.agents[]` fields: `label`,
@@ -1106,6 +1176,7 @@ counter is global across projects.
   defaults; update is an upsert.
 - MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
   `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
+  Kanbot `resets_review_budget` = not a machine actor OR lowercase-trim equals `claude` (A.2.2).
 
 ### B.1.5 Transition rules (there are NO enforced transition rules in the store)
 - Any status may be moved to any status by any actor. The only guards: (a) agent-side human-only
@@ -1118,7 +1189,8 @@ counter is global across projects.
     history row action=comment (from/to NULL). `moved_at` untouched, no move row.
   - else: `UPDATE status, moved_at=now`; if column_order is None → column_order = max(column_order
     of that project+status excluding self, -1)+1; else `_place_in_column`. Insert history
-    action=move with from/to/comment. If from=='blocked' and the actor is not a machine actor →
+    action=move with from/to/comment. If from=='blocked' and the actor resets the review budget
+    (a non-machine actor, or (Kanbot) exactly `claude`, A.2.2) →
     `DELETE FROM command_runs WHERE task_id` (resets the max_runs budget).
   - Returns the task with history_limit=0.
 - `_place_in_column(task, project, status, index)`: select other tasks of the same project+status
@@ -1318,6 +1390,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | PATCH /api/settings | any of those, ints 1..20 strict, autopilot_enabled strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on → run the dispatcher (publishes `autopilot`); another toggle publishes `autopilot` |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
 | GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
+| GET /api/tasks/{id}/worker/log | q: limit (1..1000, default 200) | worker log (A.3.4) | 404 card, 404 no worker; 422 limit; read-only |
 | GET /api/autopilot/status | | `{enabled,paused,sync{...},dispatch{...}}` (A.1.2) | 503 `autopilot runner not started` |
 | POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
 | POST /api/tasks/{id}/start | | `{result:"start queued"}`; comment by the actor; wakes the dispatcher | 503; 404; 409 not Approved/archived, excluded project, project problem, running worker, off/paused (A.1.8, forced start) |
@@ -1517,7 +1590,7 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel; Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
@@ -1553,6 +1626,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    middle-click pan.
 6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
    comment, history render, archive, approve, copy link, worker panel, field fit.
+   `worker-log.js`: the worker log section and its pure helpers (entry line, summary).
 7. `review.js`: review split button, auto-merge toggle, queued chips, `refreshOpenReview`;
    `review-menu.js`: its pure helpers (which actions are enabled, the request body, the fix
    brief pre-fill).

@@ -78,12 +78,6 @@ fn lock_digest(wt: &Path) -> String {
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn tail(s: &str, n: usize) -> String {
-    let s = s.trim();
-    let count = s.chars().count();
-    s.chars().skip(count.saturating_sub(n)).collect()
-}
-
 /// Remembers the digest each folder was last installed at, so an unchanged lockfile is
 /// installed once (a failed install is not retried unchanged either).
 #[derive(Default)]
@@ -142,7 +136,7 @@ impl Installer {
             Ok(out) if !out.success() => Err(format!(
                 "{label} (exit {}): {}",
                 out.code.map_or("signal".to_string(), |c| c.to_string()),
-                tail(&format!("{}{}", out.stdout, out.stderr), OUTPUT_CHARS)
+                crate::ext::plain::tail(&format!("{}{}", out.stdout, out.stderr), OUTPUT_CHARS)
             )),
             Ok(_) => Ok(()),
         }
@@ -320,6 +314,23 @@ mod tests {
         assert_eq!(err, "npm ci (exit 1): boom");
         inst.ensure(&git, dir.path()).unwrap();
         assert_eq!(fake.calls().len(), 2);
+    }
+
+    #[test]
+    fn installs_run_with_colour_off_and_report_plain_text() {
+        let dir = checkout(&[("package.json", "{}"), ("package-lock.json", "x")]);
+        let fake = FakeCmd::new();
+        fake.once(
+            "npm ci",
+            CmdOutput::fail(1, "\u{1b}[31mnpm error\u{1b}[39m code E404\n\n\n"),
+        );
+        let git = ReviewGit::new(&fake, dir.path(), vec![]);
+        let err = Installer::default().ensure(&git, dir.path()).unwrap_err();
+        assert_eq!(err, "npm ci (exit 1): npm error code E404");
+        let env = &fake.specs()[0].env;
+        for (k, v) in crate::ext::plain::NO_COLOR_ENV {
+            assert!(env.iter().any(|(a, b)| a == k && b == v), "{k}={v}");
+        }
     }
 
     #[test]
