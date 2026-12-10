@@ -401,3 +401,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sync_denied_tests.rs"]
 mod denied_tests;
+
+#[cfg(test)]
+#[path = "sync_outage_tests.rs"]
+mod outage_tests;
