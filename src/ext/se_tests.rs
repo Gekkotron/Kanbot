@@ -224,3 +224,19 @@ fn socket_and_connection_errors_are_transient() {
     ));
     assert!(!is_transient("se not runnable (No such file or directory)"));
 }
+
+#[test]
+fn transport_errors_of_se_mean_it_is_unreachable() {
+    assert!(is_unreachable(
+        "se agents list failed (4): could not verify app instance PID 1: could not read response headers"
+    ));
+    assert!(is_unreachable(
+        "se agent read failed (4): could not configure socket: Invalid argument (os error 22)"
+    ));
+    assert!(is_unreachable("se agents list failed (signal): timed out"));
+    assert!(is_unreachable(
+        "se not runnable (No such file or directory)"
+    ));
+    assert!(!is_unreachable("se agents list failed (2): unknown agent"));
+    assert!(!is_unreachable("gh pr view failed: timed out"));
+}

@@ -10,7 +10,7 @@ use crate::domain::question::extract_question;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
 use crate::ext::gh::Gh;
-use crate::ext::se::Se;
+use crate::ext::se::{Se, is_unreachable};
 use crate::store::agent_status::{self, NewAgentStatus};
 use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
@@ -82,16 +82,33 @@ fn notify(ctx: &Ctx, msg: &str) {
     }
 }
 
-/// One tracked card. `Ok(false)`: nothing to do for it (closed with nothing pushed);
-/// `Err`: skipped this pass.
-fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bool, String> {
+/// What one tracked card's sync did.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    /// Nothing to do (closed with nothing pushed, or the card is gone).
+    Untouched,
+    Synced,
+    /// Needs `se`, which stopped answering earlier in this pass: left for the next one.
+    Deferred,
+}
+
+/// One tracked card; `se_up` is false once `se` stopped answering this pass. `Err`: skipped
+/// this pass.
+fn process_card(
+    ctx: &Ctx,
+    se: &Se,
+    gh: &Gh,
+    w: &Worker,
+    now: &str,
+    se_up: bool,
+) -> Result<Outcome, String> {
     let wt = w.worktree.as_deref().unwrap_or_default();
     let Some(card) = ctx
         .store
         .read(|c| tasks::get(c, &ctx.att_dir, &w.task_id, Some(0)))
         .map_err(es)?
     else {
-        return Ok(false);
+        return Ok(Outcome::Untouched);
     };
     let memo = ctx
         .store
@@ -103,7 +120,10 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
         });
     let closed = matches!(card.status.as_str(), "done" | "cancelled") || card.archived_at.is_some();
     if closed && memo.pushed.as_deref().is_none_or(str::is_empty) {
-        return Ok(false);
+        return Ok(Outcome::Untouched);
+    }
+    if !closed && !se_up {
+        return Ok(Outcome::Deferred);
     }
     let mut snap = Snapshot {
         card_id: w.task_id.clone(),
@@ -122,7 +142,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
     if closed {
         let acts = plan_card(&snap, &memo, now);
         finish_closed(ctx, &acts, &w.task_id)?;
-        return Ok(true);
+        return Ok(Outcome::Synced);
     }
 
     let label = Some(w.label.as_str()).filter(|l| !l.is_empty());
@@ -187,7 +207,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
         &acts,
         now,
     )?;
-    Ok(true)
+    Ok(Outcome::Synced)
 }
 
 /// Set or clear the worker's `gone_since` when it changed.
@@ -297,17 +317,40 @@ pub fn run_sync(ctx: &Ctx) -> String {
     let gh = ctx.gh();
     let mut synced = 0;
     let mut failed: Vec<(&str, String)> = Vec::new();
+    // The first error saying `se` stopped answering: the open cards after it wait for the
+    // next pass instead of each waiting for its own `se` call to fail.
+    let mut down: Option<String> = None;
+    let mut skipped: Vec<&str> = Vec::new();
     for w in &tracked {
-        match process_card(ctx, &se, &gh, w, &now) {
-            Ok(true) => synced += 1,
-            Ok(false) => {}
+        match process_card(ctx, &se, &gh, w, &now, down.is_none()) {
+            Ok(Outcome::Synced) => synced += 1,
+            Ok(Outcome::Untouched) => {}
+            Ok(Outcome::Deferred) => skipped.push(&w.task_id),
+            Err(e) if down.is_none() && is_unreachable(&e) => {
+                skipped.push(&w.task_id);
+                down = Some(e);
+            }
             Err(e) => {
                 tracing::warn!("sync: {}: {e}", w.task_id);
                 failed.push((&w.task_id, e));
             }
         }
     }
-    let mut msg = format!("synced {synced} card(s)");
+    let mut msg = match &down {
+        Some(e) => {
+            tracing::warn!(
+                "sync: super.engineering stopped answering, skipping {} card(s) ({}): {e}",
+                skipped.len(),
+                skipped.join(", ")
+            );
+            format!(
+                "skip: super.engineering not reachable mid-pass ({}); skipped {}; synced {synced} card(s)",
+                clip(e, FIRST_ERROR_CHARS),
+                skipped.join(", ")
+            )
+        }
+        None => format!("synced {synced} card(s)"),
+    };
     if let Some((id, e)) = failed.first() {
         msg.push_str(&format!(
             "; {} failed (first: {id}: {})",
@@ -328,6 +371,10 @@ pub fn run_sync(ctx: &Ctx) -> String {
         }
         Ok(_) => {}
         Err(e) => return format!("error: {e}"),
+    }
+    if down.is_some() {
+        // the cleanup lists and deletes through `se`
+        return msg;
     }
     match cleanup_run::cleanup_released(ctx, &gh, &now) {
         Ok(cleaned) if !cleaned.is_empty() => {

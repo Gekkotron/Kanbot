@@ -391,6 +391,13 @@ pub fn is_transient(error: &str) -> bool {
     .any(|w| low.contains(w))
 }
 
+/// Whether a failed `se` call says that super.engineering itself stopped answering (a
+/// transient transport error, or `se` not runnable), so every later call this pass would fail
+/// the same way. Only `se` errors count: a `gh` timeout says nothing about `se`.
+pub fn is_unreachable(error: &str) -> bool {
+    error.starts_with("se not runnable") || (error.starts_with("se ") && is_transient(error))
+}
+
 #[cfg(test)]
 #[path = "se_tests.rs"]
 mod tests;
