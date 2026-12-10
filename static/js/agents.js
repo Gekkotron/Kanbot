@@ -1,7 +1,7 @@
 /* The Agents panel and the header status: Claude sign-in and the automation pause. */
 
 import { catchUpBoard } from "./board.js";
-import { $, $$, state, api, toast, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
+import { $, $$, state, api, toast, refreshErrors, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
 import { usageLine, usageNotice, forecastLine, sparkline } from "./usage.js";
@@ -13,7 +13,11 @@ let agentsClock = null;
 export async function loadAgents() {
   try {
     state.agents = await api("GET", "/api/agents");
-  } catch { return; }
+  } catch (e) {
+    refreshErrors.fail("Agents", e);
+    return;
+  }
+  refreshErrors.ok("Agents");
   renderAgentsButton(state.agents);
   updateRunningBadges();
   if (!$("#agents-modal").hidden) renderAgentsPanel(state.agents);
@@ -181,7 +185,11 @@ export async function refreshAutomation() {
   try {
     const st = await api("GET", "/api/automation/status");
     state.automationPaused = !!(st.rules && st.rules.paused);
-  } catch { return; }
+  } catch (e) {
+    refreshErrors.fail("Automation status", e);
+    return;
+  }
+  refreshErrors.ok("Automation status");
   const btn = $("#btn-automation");
   btn.classList.toggle("is-paused", state.automationPaused);
   btn.textContent = state.automationPaused ? "▶" : "⏸";

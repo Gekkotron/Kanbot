@@ -81,16 +81,33 @@ export const state = {
 
 // ----------------------------------------------------------- API
 
-export async function api(method, path, body) {
+// A request that has not answered (headers and body) within API_TIMEOUT_MS is
+// aborted, so a stalled server cannot hang a button or a poll forever. Calls
+// that wait on the user (the native folder picker) pass `{ timeoutMs: 0 }`.
+export const API_TIMEOUT_MS = 30000;
+
+export async function api(method, path, body, { timeoutMs = API_TIMEOUT_MS } = {}) {
   const opts = { method, headers: { "Content-Type": "application/json" } };
   if (body !== undefined) opts.body = JSON.stringify(body);
-  const r = await fetch(path, opts);
-  if (!r.ok) {
-    const text = await r.text();
-    throw new Error(`HTTP ${r.status}: ${text}`);
+  const ctrl = timeoutMs > 0 ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  if (ctrl) opts.signal = ctrl.signal;
+  try {
+    const r = await fetch(path, opts);
+    if (!r.ok) {
+      const text = await r.text();
+      throw new Error(`HTTP ${r.status}: ${text}`);
+    }
+    if (r.status === 204) return null;
+    return await r.json();
+  } catch (e) {
+    if (ctrl && ctrl.signal.aborted) {
+      throw new Error(`${method} ${path} timed out after ${timeoutMs / 1000} s`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
   }
-  if (r.status === 204) return null;
-  return r.json();
 }
 
 // ----------------------------------------------------------- Toast
@@ -191,6 +208,22 @@ export function httpErrorMessage(e) {
   return msg;
 }
 
+// Background refreshes (polls, live reloads) report a failure once per streak:
+// a poll that keeps failing while the server is down does not repeat its toast
+// every few seconds. `ok(what)` ends the streak after a success.
+export function errorReporter(show) {
+  const failing = new Set();
+  return {
+    fail(what, e) {
+      if (failing.has(what)) return;
+      failing.add(what);
+      show(`${what}: ${httpErrorMessage(e)}`);
+    },
+    ok(what) { failing.delete(what); },
+  };
+}
+
+export const refreshErrors = errorReporter((msg) => toast(msg, "err"));
 
 // ----------------------------------------------------------- Event bus
 //
