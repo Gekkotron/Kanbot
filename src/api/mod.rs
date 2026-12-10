@@ -13,8 +13,10 @@ mod board;
 mod connect;
 mod errors;
 mod guard;
+mod lan;
 mod openapi;
 mod pages;
+mod phone_access;
 mod projects;
 mod review;
 mod settings;
@@ -26,14 +28,12 @@ mod task_extras;
 mod tasks;
 mod usage;
 mod worker_log;
+mod ws_route;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{State, WebSocketUpgrade};
-use axum::http::{HeaderMap, header};
-use axum::response::Response;
 use axum::routing::{get, post};
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -41,15 +41,18 @@ use tower_http::cors::{Any, CorsLayer};
 
 pub use actor::{ACTOR_HEADER, valid_actor};
 pub use errors::{ApiError, ApiResult};
+pub use guard::host_name;
+pub use lan::lan_router;
 
 use crate::autopilot::runner::Runner;
 use crate::config::{Config, env_var};
 use crate::ext::claude_auth::Lookup;
 use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Hooks, NoHooks};
-use crate::live::ws::{self, Hub, origin_allowed};
+use crate::live::ws::Hub;
 use crate::load::LoadGate;
 use crate::mcp::connect::ConnectEnv;
+use crate::phone::{PhoneAccess, addr as phone_addr};
 use crate::review::queue::ReviewService;
 use crate::selfupdate::{UpdateEnv, Updater};
 use crate::store::DefaultProject;
@@ -179,6 +182,10 @@ pub struct AppState {
     pub load: Arc<LoadGate>,
     /// The Claude usage gate shared by the dispatcher and the review queue (`crate::usage`).
     pub usage: Arc<UsageGate>,
+    /// Phone access: its switch, token and LAN listener (`crate::phone`).
+    pub phone: Arc<PhoneAccess>,
+    /// Whether this state serves the LAN listener (phone access) rather than loopback.
+    pub lan: bool,
 }
 
 impl AppState {
@@ -196,7 +203,21 @@ impl AppState {
             review: None,
             cmd: Arc::new(SystemCmd),
             updater: Arc::new(Updater::new(crate::domain::time::now_iso())),
+            phone: Arc::new(PhoneAccess::new(
+                &format!(
+                    "{}:{}",
+                    crate::serve::DEFAULT_HOST,
+                    crate::serve::DEFAULT_PORT
+                ),
+                phone_addr::system(),
+            )),
+            lan: false,
         }
+    }
+
+    pub fn with_phone(mut self, phone: Arc<PhoneAccess>) -> Self {
+        self.phone = phone;
+        self
     }
 
     pub fn with_cmd(mut self, cmd: Arc<dyn Cmd>) -> Self {
@@ -265,29 +286,15 @@ impl AppState {
     }
 }
 
-async fn ws_route(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
-    let allowed = origin_allowed(
-        text(header::ORIGIN),
-        text(header::HOST),
-        &state.cfg.cors_origins,
-    );
-    upgrade.on_upgrade(move |socket| async move {
-        if allowed {
-            ws::serve_client(socket, state.hub).await;
-        } else {
-            ws::refuse(socket).await;
-        }
-    })
+/// The whole application, as the loopback listener serves it.
+pub fn router(state: AppState) -> Router {
+    let app = base_routes(&state).merge(phone_access::routes());
+    finish(app, state)
 }
 
-/// The whole application.
-pub fn router(state: AppState) -> Router {
-    let mut app = Router::new()
+/// Every route both listeners serve.
+fn base_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
         .merge(pages::routes())
         .merge(board::routes())
         .merge(projects::routes())
@@ -304,10 +311,14 @@ pub fn router(state: AppState) -> Router {
         .merge(system_update::routes())
         .merge(usage::routes())
         .merge(worker_log::routes())
-        .merge(crate::mcp::http::routes(&state))
+        .merge(crate::mcp::http::routes(state))
         .route("/openapi.json", get(openapi::document))
-        .route("/ws", get(ws_route))
-        .route("/api/_kick", post(board::kick));
+        .route("/ws", get(ws_route::ws_route))
+        .route("/api/_kick", post(board::kick))
+}
+
+/// CORS when configured, the Host and Origin guard, and the state.
+fn finish(mut app: Router<AppState>, state: AppState) -> Router {
     if !state.cfg.cors_origins.is_empty() {
         let origins: Vec<_> = state
             .cfg
@@ -345,6 +356,10 @@ mod tests_guard;
 mod tests_load;
 #[cfg(test)]
 mod tests_misc;
+#[cfg(test)]
+mod tests_phone;
+#[cfg(test)]
+mod tests_phone_lan;
 #[cfg(test)]
 mod tests_projects;
 #[cfg(test)]

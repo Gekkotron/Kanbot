@@ -23,6 +23,7 @@ pub mod import;
 pub mod jobs;
 pub mod meta;
 mod migrate;
+pub mod phone;
 pub mod projects;
 pub mod settings;
 pub mod slots;

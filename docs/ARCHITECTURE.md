@@ -85,6 +85,9 @@ are out of scope and will not be added:
   `/api/system/update`, `static/js/update.js`). It runs the same steps as
   `scripts/update.sh` from a checkout (or `install.sh` from GitHub Releases), detached
   through `Cmd`, and adds no dependency. There is no background "new version" check.
+  A third: **Phone access** in Settings (`src/phone/`, `/api/phone-access*`, `/pair`,
+  `static/js/phone.js`; see [Listeners](#listeners)). Its one shared token is the only
+  authentication Kanbot has, and only on the LAN listener; there are still no user accounts.
 
 ## Layout
 
@@ -101,6 +104,12 @@ src/
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
   usage.rs                the usage gate: Claude subscription usage holds or slows new work
+  phone/                  phone access: the LAN listener and its token (BEHAVIOR.md B.7)
+    mod.rs                module root
+    control.rs            `PhoneAccess`: the switch, the token, the LAN listener's lifecycle
+    token.rs              token: OS random, hex, constant-time compare, cookie and bearer
+    addr.rs               loopback check, the LAN IPv4 address (default-route source)
+    qr.rs                 the pairing URL as an SVG QR code
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -145,6 +154,7 @@ src/
     blockers.rs           `task_blockers`, informational only
     settings.rs           `settings`, with range checks
     snapshot.rs           board snapshots
+    phone.rs              phone access rows in `settings`: switch and token
     agent_status.rs       `task_agent_status`: live worker state, ephemeral
     workers.rs            `workers`: reads, a card's current worker
     worker_ops.rs         autopilot writes to `workers` (launch, release, gone)
@@ -159,6 +169,9 @@ src/
     errors.rs             one error type -> status + `{"detail": ...}`
     actor.rs              `X-Kanban-Actor` and the HTTP-MCP guard
     guard.rs              Host and Origin check (DNS rebinding, cross-site POST)
+    ws_route.rs           `GET /ws`: the upgrade, its Origin check, LAN clients' end
+    lan.rs                the LAN listener's router: token gate, `/pair`, 401 page
+    phone_access.rs       `/api/phone-access*`: status, QR code, switch, rotate (loopback only)
     board.rs              board, snapshots, tail kick
     tasks.rs              card routes: read, create, patch, move, comment, ...
     task_extras.rs        links, blockers, agent status
@@ -294,7 +307,8 @@ Main dependencies (versions and minor choices are up to the implementation):
 - rusqlite (bundled SQLite) with r2d2/r2d2_sqlite
 - serde/serde_json, clap, tracing
 - rmcp (stdio and streamable HTTP; needs Rust 1.88, the crate's minimum)
-- rust-embed, utoipa, chrono, tz-rs, regex, sha1/sha2, directories. The stdio MCP's kick
+- rust-embed, utoipa, chrono, tz-rs, regex, sha1/sha2, directories; `qrcode` (svg feature only,
+  no dependencies) and `getrandom` (already in the tree through rmcp) for phone access. The stdio MCP's kick
   is a hand-written HTTP/1.1 POST over a plain socket (no HTTP client crate, no TLS), which
   keeps `kanbot mcp` small; it only supports `http://` URLs.
 - Footprint rules (goal 6, `scripts/memcheck.sh` in CI on Linux and macOS):
@@ -521,6 +535,28 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   merged-PR sweep close the card.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
+
+## Listeners
+
+`kanbot serve` binds one listener on `KANBAN_HOST:KANBAN_PORT` (loopback by default), where
+nothing asks for a token. With Settings › Phone access on, `PhoneAccess` (`src/phone/`) binds
+a second one on the machine's LAN IPv4 address at the same port, serving `api::lan_router`:
+the same routes minus `/api/phone-access*`, plus `/pair`, behind a token gate
+(`api/lan.rs`). Authentication is decided by the listener a request arrived on, never by
+its peer address. Phone access refuses to start unless the board's own host is loopback with
+a fixed port, so the two listeners never overlap.
+
+- **State.** The switch and token live in `settings` (`store/phone.rs`) and in memory in
+  `PhoneAccess`, which the gate reads on every LAN request. Changes (on, off, rotate) are
+  serialized by one lock and run on a blocking thread, like store calls.
+- **Lifecycle.** On: bind (`SO_REUSEADDR`), then `axum::serve` in a task. Off: abort that task
+  and wait for its socket to close, delete the token, and bump a `watch` epoch that ends every
+  LAN WebSocket client; connections already accepted fail the gate, since no token is valid.
+  Rotate bumps the epoch too. A bind failure is stored as the status `error` and logged, never
+  retried. The LAN address is read on each start, not followed.
+- **Why not one listener on `0.0.0.0` with a peer-address check:** the local agents, MCP
+  bridge and scripts would then share a socket with the network, and one mistake in the
+  check would expose them; two listeners keep loopback exactly as it was.
 
 ## Live updates
 

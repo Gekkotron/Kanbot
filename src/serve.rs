@@ -11,6 +11,7 @@ use crate::ext::usage::ClaudeUsage;
 use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Combined, Hooks};
 use crate::live::Tail;
+use crate::phone::{PhoneAccess, addr as phone_addr};
 use crate::review::ReviewConfig;
 use crate::review::hooks::ReviewHooks;
 use crate::review::queue::ReviewService;
@@ -121,7 +122,8 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let state = state
         .with_hooks(Arc::new(hooks))
         .with_autopilot(Arc::clone(&runner))
-        .with_review(Arc::clone(&review));
+        .with_review(Arc::clone(&review))
+        .with_phone(Arc::new(PhoneAccess::new(&addr, phone_addr::system())));
     let quiet = split_list(
         &std::env::var("KANBAN_EVENTS_QUIET_ACTORS")
             .unwrap_or_else(|_| DEFAULT_QUIET_ACTORS.into()),
@@ -135,6 +137,13 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    // Phone access left on starts its LAN listener; a failure only shows in Settings.
+    let phone_state = state.clone();
+    let restored =
+        tokio::task::spawn_blocking(move || phone_state.phone.restore(&phone_state)).await;
+    if let Ok(Err(e)) = restored {
+        tracing::warn!("phone access: cannot read its settings: {e:?}");
+    }
     let runner_task = tokio::spawn(Arc::clone(&runner).run());
     let review_task = tokio::spawn(crate::review::serve::run(review));
     let rotate_task = tokio::spawn(crate::logging::rotate::run(log_dir));

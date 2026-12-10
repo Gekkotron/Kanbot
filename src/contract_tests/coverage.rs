@@ -28,6 +28,16 @@ pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[
          src/api/tests_usage.rs covers it",
     ),
     (
+        "/api/phone-access",
+        "Kanbot only (docs/BEHAVIOR.md B.7): agent-kanban has no phone access to record; \
+         src/api/tests_phone.rs covers the shape and every state",
+    ),
+    (
+        "/api/phone-access/qr.svg",
+        "Kanbot only (docs/BEHAVIOR.md B.7), and an image, not JSON; \
+         src/api/tests_phone.rs covers it",
+    ),
+    (
         "/api/tasks/{id}/worker/log",
         "Kanbot only (docs/BEHAVIOR.md A.3.4): agent-kanban has no such route to record; \
          src/api/tests_worker_log.rs covers it",
