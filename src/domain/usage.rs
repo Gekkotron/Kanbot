@@ -1,12 +1,16 @@
-//! Claude plan usage: the parsed answer of the usage endpoint, the hold rule and the pace
-//! cap. Pure, no I/O (docs/BEHAVIOR.md, A.1.6).
+//! Claude plan usage: the parsed answer of the usage endpoint, the hold rule, and (in
+//! `usage_forecast.rs`) the forecast and the agent cap. Pure, no I/O (docs/BEHAVIOR.md, A.1.6).
 
 use chrono::DateTime;
 use serde_json::Value;
 
+#[path = "usage_forecast.rs"]
+mod forecast;
+pub use forecast::*;
+
 /// Length of the short usage window, in seconds.
 pub const WINDOW_SECS: i64 = 5 * 3600;
-/// A window younger than this has no usable pace yet, in seconds.
+/// A window younger than this has no usable average burn yet, in seconds.
 pub const PACE_GRACE_SECS: i64 = 30 * 60;
 
 /// One usage window: how much of it is used and when it resets.
@@ -34,7 +38,7 @@ pub struct Limits {
     pub hold_5h: i64,
     /// Hold new work at this weekly percent.
     pub hold_week: i64,
-    /// Slow down when the 5-hour window runs ahead of pace.
+    /// The forecast controller: cap the agents so the usage lands on the hold at the reset.
     pub pace: bool,
 }
 
@@ -97,54 +101,37 @@ pub fn hold(r: &Reading, l: &Limits, now: i64) -> Option<String> {
     over(&r.five_hour, l.hold_5h, "5-hour").or_else(|| over(&r.week, l.hold_week, "weekly"))
 }
 
-/// The percent the window would reach at its reset at the current rate. `None` in the grace
-/// period, before the window started or after it reset.
-pub fn projected(w: &Window, now: i64) -> Option<f64> {
-    if now >= w.resets_at {
-        return None;
-    }
-    let elapsed = WINDOW_SECS - (w.resets_at - now);
-    if !(PACE_GRACE_SECS..=WINDOW_SECS).contains(&elapsed) {
-        return None;
-    }
-    Some(w.pct * WINDOW_SECS as f64 / elapsed as f64)
-}
-
-/// A lowered worker total because the 5-hour window runs ahead of pace.
+/// A worker total lowered by the forecast: fewer agents than `max_workers_total` fit in the
+/// budget left before the reset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaceCap {
-    /// The lowered total, at least 1.
+    /// Agents allowed (workers and reviews), at least 1.
     pub cap: i64,
-    /// The total before the cap.
+    /// `max_workers_total`.
     pub of: i64,
-    /// The projected percent at the reset.
+    /// The forecast percent at the reset of the window that sets the cap.
     pub projected: f64,
     /// Human text for the result line and the UI.
     pub text: String,
 }
 
-/// The worker cap implied by the pace, if the pace rule is on and the window is ahead of it.
-pub fn pace_cap(total: i64, r: &Reading, l: &Limits, now: i64) -> Option<PaceCap> {
-    if !l.pace {
-        return None;
-    }
-    let w = r.five_hour.as_ref()?;
-    let projected = projected(w, now).filter(|p| *p > 100.0)?;
-    let cap = ((total as f64 * 100.0 / projected).floor() as i64).max(1);
-    if cap >= total {
-        return None;
-    }
-    let elapsed = WINDOW_SECS - (w.resets_at - now);
+/// The cap of the forecast, when the pace rule is on and it is below the total.
+pub fn pace_cap(f: &Forecast) -> Option<PaceCap> {
+    let cap = f.cap.filter(|c| *c < f.of)?;
+    let (name, o) = match (f.bound, &f.five_hour, &f.week) {
+        (Some(Kind::Week), _, Some(w)) => ("weekly", w),
+        (_, Some(o), _) => ("5-hour", o),
+        (_, None, Some(w)) => ("weekly", w),
+        (_, None, None) => return None,
+    };
     let text = format!(
-        "5-hour usage on pace for {projected:.0}% ({:.0}% used, {}h{:02} into the window): at most {cap} of {total} workers",
-        w.pct,
-        elapsed / 3600,
-        elapsed % 3600 / 60
+        "{name} usage on course for {:.0}% at the reset (hold {}%, burn {:.1}%/h): at most {cap} of {} agents",
+        o.at_reset, o.target, o.burn, f.of
     );
     Some(PaceCap {
         cap,
-        of: total,
-        projected,
+        of: f.of,
+        projected: o.at_reset,
         text,
     })
 }

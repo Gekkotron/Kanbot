@@ -13,6 +13,7 @@ use super::{Ctx, PassResult, reconcile, refill, resume};
 use crate::domain::settings::Settings;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
+use crate::store::command_ops;
 use crate::store::settings as store_settings;
 use crate::store::tasks;
 
@@ -68,8 +69,15 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
     forced.chain(rest.into_iter().map(|c| (c, false))).collect()
 }
 
+/// Reviews running now; none when the store cannot say.
+fn running_reviews(ctx: &Ctx) -> i64 {
+    ctx.store
+        .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
+        .map_or(0, |jobs| jobs.iter().filter(|j| j.running).count() as i64)
+}
+
 /// What a run did, as the status line. `held`: why cards wait for the load to drop, and
-/// how many. `paced`: why the worker total is below the setting (the usage pace).
+/// how many. `paced`: why the worker total is below the setting (the usage forecast).
 fn summary(
     started: &[String],
     cancelled: &[String],
@@ -164,7 +172,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     };
     let high = high_candidates(&projects);
     // While the machine is overloaded only forced starts go (crate::load).
-    // The same for the Claude usage (crate::usage), whose pace also lowers the total cap.
+    // The same for the Claude usage (crate::usage), whose forecast also caps the agents.
     let hold = ctx
         .load
         .check(&settings)
@@ -176,7 +184,8 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         .cap(&settings, caps.total)
         .filter(|_| hold.is_none());
     if let Some(p) = &pace {
-        caps.total = p.cap;
+        // The cap counts workers and reviews: the running reviews take their share.
+        caps.total = (p.cap - running_reviews(ctx)).max(0);
     }
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
