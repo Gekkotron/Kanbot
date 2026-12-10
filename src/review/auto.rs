@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use rusqlite::Connection;
+use serde_json::Value;
 
 use super::queue::{ReviewService, Submitted};
 use super::{AUTO_KEY, Mode, REVIEW_KEY};
@@ -172,32 +174,52 @@ impl ReviewService {
         })
     }
 
-    /// GitHub's CI state of each PR, failing closed: no `gh` login or an error reads as
-    /// `none`. Blocking: runs `gh`.
-    pub fn github_ci_states(&self, urls: &[String]) -> Vec<(String, &'static str)> {
-        let gh = Gh::new(
+    pub(super) fn gh(&self) -> Gh<'_> {
+        Gh::new(
             &*self.cmd,
             self.cfg.path_appended(),
             self.cfg.gh_user.clone(),
-        );
+        )
+    }
+
+    /// GitHub's CI state and checks of each PR, failing closed: no `gh` login or an error
+    /// reads as `none` with no checks. Blocking: runs `gh`.
+    fn github_ci(&self, gh: &Gh, urls: &[String]) -> Vec<(String, &'static str, Vec<Value>)> {
         if let Err(e) = gh.review_token() {
             tracing::warn!("auto review: no gh client: {e}");
-            return urls.iter().map(|u| (u.clone(), "none")).collect();
+            return urls
+                .iter()
+                .map(|u| (u.clone(), "none", Vec::new()))
+                .collect();
         }
         urls.iter()
             .map(|url| match gh.checks(url) {
-                Ok(checks) => (url.clone(), ci_state_buckets(&checks)),
+                Ok(checks) => (url.clone(), ci_state_buckets(&checks), checks),
                 Err(e) => {
                     tracing::warn!("auto review: gh pr checks {url} failed: {e}");
-                    (url.clone(), "none")
+                    (url.clone(), "none", Vec::new())
                 }
             })
             .collect()
     }
 
-    /// Start an auto review for each candidate whose PR is green on GitHub; the ids of the
-    /// cards a review was submitted for. Never fails.
+    /// GitHub's CI state of each PR, failing closed: no `gh` login or an error reads as
+    /// `none`. Blocking: runs `gh`.
+    pub fn github_ci_states(&self, urls: &[String]) -> Vec<(String, &'static str)> {
+        self.github_ci(&self.gh(), urls)
+            .into_iter()
+            .map(|(url, state, _)| (url, state))
+            .collect()
+    }
+
+    /// Start an auto review for each candidate whose PR is green on GitHub, and watch the
+    /// ones that stay red (A.2.1, [`super::red_ci`]); the ids of the cards a review was
+    /// submitted for. Never fails.
     pub fn sweep_github_ci(&self, only: Option<&str>) -> Vec<String> {
+        self.sweep_github_ci_at(only, Utc::now())
+    }
+
+    pub(super) fn sweep_github_ci_at(&self, only: Option<&str>, now: DateTime<Utc>) -> Vec<String> {
         let cands = match self.github_candidates(only) {
             Ok(c) => c,
             Err(e) => {
@@ -211,18 +233,21 @@ impl ReviewService {
         let mut urls: Vec<String> = cands.iter().map(|(_, u)| u.clone()).collect();
         urls.sort();
         urls.dedup();
-        let states = self.github_ci_states(&urls);
-        cands
-            .into_iter()
-            .filter(|(id, url)| {
-                let state = states
-                    .iter()
-                    .find(|(u, _)| u == url)
-                    .map_or("none", |(_, s)| *s);
-                self.maybe_auto_review(id, Some((url, state)))
-            })
-            .map(|(id, _)| id)
-            .collect()
+        let gh = self.gh();
+        let reads = self.github_ci(&gh, &urls);
+        let mut started = Vec::new();
+        for (id, url) in cands {
+            let (state, checks) = reads
+                .iter()
+                .find(|(u, _, _)| *u == url)
+                .map_or(("none", &[][..]), |(_, s, c)| (*s, &c[..]));
+            if self.maybe_auto_review(&id, Some((&url, state))) {
+                started.push(id);
+            } else {
+                self.watch_red_ci(&gh, &id, &url, state, checks, now);
+            }
+        }
+        started
     }
 
     /// Read one card's PR CI from GitHub in the background.

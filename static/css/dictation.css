@@ -1,0 +1,62 @@
+/* Dictation buttons next to the card fields (static/js/mic.js). */
+
+.field__head,
+.td__label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.td__label-row .td__label {
+  margin: 0;
+}
+
+.td__label-row {
+  margin: 0 0 6px;
+}
+
+.mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--card-line);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.mic[hidden] {
+  display: none;
+}
+
+.mic:hover,
+.mic:focus-visible {
+  color: var(--text);
+  border-color: var(--muted);
+}
+
+.mic.mic--on {
+  color: #fff;
+  background: var(--red);
+  border-color: var(--red);
+  animation: mic-pulse 1.2s ease-in-out infinite;
+}
+
+.mic.mic--stopping {
+  opacity: 0.6;
+  animation: none;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 var(--red-soft); }
+  50% { box-shadow: 0 0 0 6px var(--red-soft); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mic.mic--on { animation: none; }
+}

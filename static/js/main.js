@@ -17,6 +17,7 @@ import { initSettings, closeSettings, toggleTheme, toggleProfile } from "./setti
 import { initAgents, initHeaderStatus, closeAgentsPanel } from "./agents.js";
 import { initStats, closeStats } from "./stats.js";
 import { initLive, scheduleBoardReload } from "./live.js";
+import { initDictation } from "./mic.js";
 
 on("board:load", () => loadBoard());
 on("board:schedule", scheduleBoardReload);
@@ -83,6 +84,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   initNewTask();
   initProjectModal();
   initSettings();
+  initDictation();
   initAgents();
   initStats();
   initReview();

@@ -1,8 +1,10 @@
-//! Review & merge on a card whose earlier runs used up the run budget (docs/BEHAVIOR.md,
-//! A.2.1): a person's click starts a fresh budget, an agent's call stays capped.
+//! A card whose earlier reviews used up the run budget (docs/BEHAVIOR.md, A.2.1 and A.2.2):
+//! a person's Review & merge click starts a fresh budget, an agent's call stays capped; a
+//! move out of Blocked by a person or an interactive session (`claude`) resets it, one by a
+//! worker, an agent or automation does not.
 
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::testutil::Harness;
 use crate::ext::FakeCmd;
@@ -101,4 +103,78 @@ async fn an_agents_call_on_a_spent_card_still_blocks_it() {
     );
     assert!(spawned(&fake).is_empty());
     assert_eq!(status(&h, &id), "blocked");
+}
+
+/// A blocked card whose review used up its runs, as after `max_runs` blocked it.
+async fn spent_blocked_card(h: &Harness) -> String {
+    let id = spent_card(h).await;
+    let (code, _) = h
+        .post(
+            &format!("/api/tasks/{id}/move"),
+            json!({"to_status": "blocked"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    id
+}
+
+/// Move `id` as `actor` and check the board took it.
+async fn move_as(h: &Harness, id: &str, actor: &str, to: &str) {
+    let (code, body) = h
+        .req_with(
+            "POST",
+            &format!("/api/tasks/{id}/move"),
+            &[("x-kanban-actor", actor)],
+            Some(json!({"to_status": to})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{actor}: {body}");
+}
+
+/// Unblock a spent card as `actor`, send it back to Testing and ask a worker's review
+/// (which never resets the budget itself): the review's answer.
+async fn unblock_then_review(actor: &str) -> (Value, Vec<String>, String) {
+    let (h, fake) = Harness::new().with_review(|_| {});
+    let id = spent_blocked_card(&h).await;
+    move_as(&h, &id, actor, "in_progress").await;
+    move_as(&h, &id, actor, "testing").await;
+    let (code, body) = h
+        .req_with(
+            "POST",
+            &format!("/api/tasks/{id}/review"),
+            &[("x-kanban-actor", "claude:T-9")],
+            Some(json!({})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    (body["result"].clone(), spawned(&fake), status(&h, &id))
+}
+
+#[tokio::test]
+async fn a_person_or_an_interactive_session_unblocking_a_spent_card_resets_its_budget() {
+    for actor in ["user", "alice", "claude"] {
+        let (result, spawned, status) = unblock_then_review(actor).await;
+        assert_eq!(result, "Review started", "{actor}");
+        assert_eq!(spawned.len(), 1, "{actor}");
+        assert_eq!(status, "testing", "{actor}");
+    }
+}
+
+#[tokio::test]
+async fn a_worker_an_agent_or_automation_unblocking_a_spent_card_keeps_it_capped() {
+    for actor in [
+        "claude:T-215",
+        "codex:T-3",
+        "agent:review",
+        "autopilot",
+        "automation",
+    ] {
+        let (result, spawned, status) = unblock_then_review(actor).await;
+        assert_eq!(
+            result, "review: max_runs reached (3 runs), card blocked",
+            "{actor}"
+        );
+        assert!(spawned.is_empty(), "{actor}");
+        assert_eq!(status, "blocked", "{actor}");
+    }
 }

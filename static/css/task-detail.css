@@ -293,3 +293,28 @@
 .td .link-add input:focus,
 .td .comment-add input:focus { outline: none; border-color: var(--red); box-shadow: 0 0 0 3px var(--red-soft); }
 .td .link-add .btn { padding: 0 12px; }
+
+/* Worker log: the timestamped messages and tool calls of the worker's sessions. */
+.wlog[hidden] { display: none; }
+.wlog__head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.wlog__head .td__label { margin: 0; }
+.wlog__summary { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
+.wlog__list {
+  list-style: none; margin: 0; padding: 0;
+  max-height: 420px; overflow-y: auto;
+  border: 1px solid var(--card-line); border-radius: var(--radius-sm);
+  background: var(--card-bg-2);
+}
+.wlog__entry { padding: 6px 10px; border-bottom: 1px solid var(--card-line); border-left: 3px solid transparent; }
+.wlog__entry:last-child { border-bottom: 0; }
+.wlog__entry--user.wlog__entry--text { border-left-color: var(--amber); }
+.wlog__entry--assistant.wlog__entry--text { border-left-color: var(--green); }
+.wlog__entry--tool_use { border-left-color: var(--muted); }
+.wlog__meta { display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--muted); }
+.wlog__meta time { font-variant-numeric: tabular-nums; }
+.wlog__badge { font-weight: 600; color: var(--text); }
+.wlog__text {
+  margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; color: var(--text);
+}
+.wlog__entry--tool_result .wlog__text { color: var(--muted); max-height: 9em; overflow-y: auto; }

@@ -1,5 +1,6 @@
 //! Dependency install in the PR checkout, before every fix-round claude call and before a
-//! push (docs/BEHAVIOR.md, A.2.5): the frozen install for the Node lockfile at the root.
+//! push (docs/BEHAVIOR.md, A.2.5): the frozen install for each Node lockfile, at the root and
+//! in its direct subfolders.
 
 use std::collections::HashMap;
 use std::io;
@@ -44,6 +45,24 @@ pub fn install_command(wt: &Path) -> Option<Vec<String>> {
     None
 }
 
+/// The folders of `wt` to install in, relative to it: the root, then each direct subfolder
+/// (name order; hidden ones and `node_modules` skipped) that has an install command. A
+/// monorepo often has no root `package.json`, only one per package.
+pub fn install_dirs(wt: &Path) -> Vec<String> {
+    let mut subs: Vec<String> = std::fs::read_dir(wt)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && n != "node_modules")
+        .filter(|n| install_command(&wt.join(n)).is_some())
+        .collect();
+    subs.sort();
+    let root = install_command(wt).map(|_| String::new());
+    root.into_iter().chain(subs).collect()
+}
+
 /// A digest over `package.json` and the lockfiles (name and bytes).
 fn lock_digest(wt: &Path) -> String {
     let mut h = Sha1::new();
@@ -65,7 +84,7 @@ fn tail(s: &str, n: usize) -> String {
     s.chars().skip(count.saturating_sub(n)).collect()
 }
 
-/// Remembers the digest each checkout was last installed at, so an unchanged lockfile is
+/// Remembers the digest each folder was last installed at, so an unchanged lockfile is
 /// installed once (a failed install is not retried unchanged either).
 #[derive(Default)]
 pub struct Installer {
@@ -73,23 +92,45 @@ pub struct Installer {
 }
 
 impl Installer {
-    /// Install when there is something to install and it changed since last time. `Err`
-    /// carries the text for the card comment.
+    /// Install in every folder of [`install_dirs`] whose lockfile changed since last time.
+    /// One failing folder does not stop the others; `Err` carries the text for the card
+    /// comment, one line per failed folder, prefixed with the folder outside the root.
     pub fn ensure(&self, git: &ReviewGit, wt: &Path) -> Result<(), String> {
-        let Some(cmd) = install_command(wt) else {
+        let errors: Vec<String> = install_dirs(wt)
+            .into_iter()
+            .filter_map(|rel| {
+                let dir = wt.join(&rel);
+                let err = self.ensure_dir(git, &dir).err()?;
+                Some(if rel.is_empty() {
+                    err
+                } else {
+                    format!("{rel}: {err}")
+                })
+            })
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    /// The install for one folder, skipped when its digest is the one last installed.
+    fn ensure_dir(&self, git: &ReviewGit, dir: &Path) -> Result<(), String> {
+        let Some(cmd) = install_command(dir) else {
             return Ok(());
         };
-        let digest = lock_digest(wt);
+        let digest = lock_digest(dir);
         {
             let mut seen = self.installed.lock().unwrap_or_else(|e| e.into_inner());
-            let key = wt.to_string_lossy().into_owned();
+            let key = dir.to_string_lossy().into_owned();
             if seen.get(&key) == Some(&digest) {
                 return Ok(());
             }
             seen.insert(key, digest);
         }
         let label = cmd.join(" ");
-        match git.exec(&cmd[0], &cmd[1..], wt, DEPS_TIMEOUT) {
+        match git.exec(&cmd[0], &cmd[1..], dir, DEPS_TIMEOUT) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 Err(format!("{label}: {} not found", cmd[0]))
             }
@@ -117,9 +158,101 @@ mod tests {
     fn checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (n, c) in files {
-            std::fs::write(dir.path().join(n), c).unwrap();
+            let path = dir.path().join(n);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, c).unwrap();
         }
         dir
+    }
+
+    /// The monorepo shape: no root `package.json`, one lockfile per subfolder.
+    fn monorepo() -> tempfile::TempDir {
+        checkout(&[
+            ("backend/package.json", "{}"),
+            ("backend/package-lock.json", "b"),
+            ("frontend/package.json", "{}"),
+            ("frontend/pnpm-lock.yaml", "f"),
+            ("docs/package.json", "{}"),
+            ("node_modules/x/package.json", "{}"),
+            ("node_modules/x/package-lock.json", ""),
+            (".hidden/package.json", "{}"),
+            (".hidden/package-lock.json", ""),
+            ("README.md", ""),
+        ])
+    }
+
+    /// `(dir relative to the checkout, command)` for every call the fake saw.
+    fn runs(fake: &FakeCmd, root: &Path) -> Vec<(String, String)> {
+        let root = root.canonicalize().unwrap();
+        fake.specs()
+            .iter()
+            .map(|s| {
+                let cwd = s.cwd.clone().unwrap().canonicalize().unwrap();
+                let rel = cwd
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                let mut cmd = vec![s.program.to_string_lossy().into_owned()];
+                cmd.extend(s.args.iter().map(|a| a.to_string_lossy().into_owned()));
+                (rel, cmd.join(" "))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn install_dirs_are_the_root_then_subfolders_with_a_lockfile() {
+        let dir = monorepo();
+        assert_eq!(install_dirs(dir.path()), ["backend", "frontend"]);
+        std::fs::write(dir.path().join("package.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("yarn.lock"), "").unwrap();
+        assert_eq!(install_dirs(dir.path()), ["", "backend", "frontend"]);
+    }
+
+    #[test]
+    fn a_monorepo_gets_one_install_per_subfolder() {
+        let dir = monorepo();
+        let fake = FakeCmd::new();
+        fake.on("npm", CmdOutput::ok(""))
+            .on("pnpm", CmdOutput::ok(""));
+        let git = ReviewGit::new(&fake, dir.path(), vec![]);
+        Installer::default().ensure(&git, dir.path()).unwrap();
+        assert_eq!(
+            runs(&fake, dir.path()),
+            [
+                ("backend".to_string(), "npm ci".to_string()),
+                (
+                    "frontend".to_string(),
+                    "pnpm install --frozen-lockfile".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_folder_keeps_its_own_digest_and_a_failure_does_not_stop_the_others() {
+        let dir = monorepo();
+        let fake = FakeCmd::new();
+        fake.on("pnpm", CmdOutput::ok(""));
+        fake.once("npm ci", CmdOutput::fail(1, "boom"));
+        let git = ReviewGit::new(&fake, dir.path(), vec![]);
+        let inst = Installer::default();
+        let err = inst.ensure(&git, dir.path()).unwrap_err();
+        assert_eq!(err, "backend: npm ci (exit 1): boom");
+        assert_eq!(fake.calls().len(), 2, "frontend still installed");
+        // Nothing changed: no retry, no error.
+        inst.ensure(&git, dir.path()).unwrap();
+        assert_eq!(fake.calls().len(), 2);
+        // Only the folder whose lockfile changed is installed again.
+        std::fs::write(dir.path().join("frontend/pnpm-lock.yaml"), "f2").unwrap();
+        inst.ensure(&git, dir.path()).unwrap();
+        assert_eq!(
+            runs(&fake, dir.path()).last().unwrap().0,
+            "frontend",
+            "{:?}",
+            fake.calls()
+        );
+        assert_eq!(fake.calls().len(), 3);
     }
 
     fn cmd_of(files: &[(&str, &str)]) -> Option<String> {

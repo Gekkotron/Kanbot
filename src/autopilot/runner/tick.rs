@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::{Pass, RunError, Runner, lock};
 use crate::autopilot::PassResult;
+use crate::autopilot::pass_log::log_pass;
 use crate::domain::time::now_iso;
 
 /// Run a pass, turning a panic into an error result so the loop keeps going.
@@ -26,21 +27,15 @@ impl Runner {
             } else {
                 &mut st.sync
             };
+            let name = if dispatch { "dispatch" } else { "sync" };
+            log_pass(
+                name,
+                (kind.last_result.as_deref(), kind.last_error.as_deref()),
+                r,
+            );
             kind.last_at = Some(now_iso());
             kind.last_result = Some(r.result.clone());
             kind.last_error = r.error.clone();
-        }
-        if let Some(e) = &r.error {
-            tracing::warn!(
-                "autopilot {}: {e}",
-                if dispatch { "dispatch" } else { "sync" }
-            );
-        } else {
-            tracing::info!(
-                "autopilot {}: {}",
-                if dispatch { "dispatch" } else { "sync" },
-                r.result
-            );
         }
         self.hub.publish(json!({"type": "autopilot"}));
     }

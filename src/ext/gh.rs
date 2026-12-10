@@ -25,6 +25,9 @@ pub struct Gh<'a> {
     pub(super) path: String,
     pub(super) user: Option<String>,
     pub(super) token: Mutex<Option<String>>,
+    /// The pauses before each retry of a review call that failed with a network error;
+    /// none by default (the board's sweeps run again in a minute anyway).
+    pub(super) net_pauses: Vec<Duration>,
 }
 
 impl<'a> Gh<'a> {
@@ -35,7 +38,15 @@ impl<'a> Gh<'a> {
             path,
             user,
             token: Mutex::new(None),
+            net_pauses: Vec::new(),
         }
+    }
+
+    /// Try a review call that failed with a network error again after each of these pauses
+    /// (the review runner: [`NET_RETRY_PAUSES`](super::gh_net::NET_RETRY_PAUSES)).
+    pub fn with_net_pauses(mut self, pauses: Vec<Duration>) -> Self {
+        self.net_pauses = pauses;
+        self
     }
 
     pub(super) fn base(&self) -> CmdSpec {

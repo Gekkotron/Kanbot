@@ -134,7 +134,8 @@ impl ReviewService {
             if runs >= REVIEW_MAX_RUNS {
                 let note = format!(
                     "'{REVIEW_RULE}' already ran {runs} times for this task \
-(max_runs={REVIEW_MAX_RUNS}); not launching again. Move the card out of Blocked to allow new runs."
+(max_runs={REVIEW_MAX_RUNS}); not launching again. To allow new runs, a person or an \
+interactive session must move the card out of Blocked, or a person must click Review & merge."
                 );
                 task_ops::move_to(tx, task_id, "blocked", QUEUE_ACTOR, Some(&note), None, None)?;
                 return Ok(Submitted::MaxRuns(runs));
@@ -153,8 +154,13 @@ impl ReviewService {
                 Ok(Submitted::Started)
             }
         })?;
-        if outcome == Submitted::Started {
-            self.spawn(task_id, mode);
+        match &outcome {
+            Submitted::Started => self.spawn(task_id, mode),
+            Submitted::Queued => tracing::info!("review: {task_id}: queued ({})", mode.as_str()),
+            Submitted::MaxRuns(runs) => {
+                tracing::warn!("review: {task_id}: not started, already ran {runs} times; blocked")
+            }
+            _ => {}
         }
         self.publish_jobs(task_id);
         Ok(outcome)
@@ -186,6 +192,7 @@ impl ReviewService {
                 if let Err(e) = saved {
                     tracing::warn!("review: could not record the process of {task_id}: {e}");
                 }
+                tracing::info!("review: {task_id}: started ({}, pid {pid})", mode.as_str());
                 lock(&self.live).insert(task_id.to_string(), Arc::new(handle));
             }
             Err(e) => {
@@ -233,8 +240,14 @@ impl ReviewService {
                 None
             });
         lock(&self.live).remove(task_id);
-        if rc.is_some_and(|c| c != 0) {
-            tracing::warn!("review: kanbot review {task_id} exited {rc:?}");
+        match rc {
+            Some(0) => tracing::info!("review: {task_id}: finished (exit 0)"),
+            Some(super::flow::EXIT_RETRY_LATER) => {
+                tracing::info!("review: {task_id}: finished, try again later (exit 75)")
+            }
+            Some(c) => tracing::warn!("review: {task_id}: finished (exit {c})"),
+            None if spawn_failed => {}
+            None => tracing::warn!("review: {task_id}: finished (no exit code)"),
         }
         let mut done = lock(&self.finished);
         done.push_front(Finished {

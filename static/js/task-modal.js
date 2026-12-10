@@ -2,9 +2,11 @@
 
 import { catchUpBoard, loadBoard } from "./board.js";
 import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage } from "./core.js";
+import { cancelDictation } from "./mic.js";
 import { parseTaskRoute } from "./router.js";
 import { loadProjects } from "./sidebar.js";
 import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
+import { initWorkerLog, resetWorkerLog } from "./worker-log.js";
 
 export const HISTORY_LIMIT = 200;
 
@@ -15,8 +17,50 @@ let taskFetchSeq = 0;
 let taskOpenSeq = 0;   // the latest openTaskModal
 let taskShownSeq = 0;  // the fetch whose answer the dialog shows
 
+// A reload answer older than the latest open, or than the answer on screen.
+export function isStaleReload(seq, openSeq, shownSeq) {
+  return seq < openSeq || seq < shownSeq;
+}
+
+export function taskUrl(projectId, id) {
+  return `/p/${projectId}/t/${encodeURIComponent(id)}`;
+}
+
+// Title and blocker are one-line values; the field only wraps.
+export function oneLine(s) {
+  return s.replace(/\s*\n\s*/g, " ").trim();
+}
+
+// The PATCH body saveModal sends from the dialog's raw field values.
+export function taskPatch(f) {
+  return {
+    title: oneLine(f.title),
+    description: f.description,
+    acceptance: f.acceptance,
+    priority: f.priority,
+    size: f.size,
+    // "" clears the blocker (null would mean "leave unchanged")
+    external_blocker: oneLine(f.blocker),
+  };
+}
+
+// The POST …/assign body when the assignee field differs from `baseline`, else null.
+export function assigneeChange(baseline, value) {
+  const assignee = value.trim();
+  if ((baseline || "") === assignee) return null;
+  return { assignee: assignee || null };
+}
+
+export function approveErrorText(id, err) {
+  return err.message.startsWith("HTTP 409") ? `${id} was moved meanwhile, not approved` : `Error: ${err.message}`;
+}
+
+export function archiveToast(t) {
+  return t.archived_at ? `${t.id} restored to the board` : `${t.id} archived`;
+}
 
 export async function openTaskModal(taskId) {
+  cancelDictation();
   const seq = ++taskFetchSeq;
   taskOpenSeq = seq;
   let t;
@@ -44,13 +88,14 @@ export async function openTaskModal(taskId) {
   $("#m-blocker").value = t.external_blocker || "";
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   resetPainted();
+  resetWorkerLog();
   paintTaskSections(t);
   $("#m-comment").value = "";
   syncModalPriority();
   $("#modal").hidden = false;
   $(".td__body").scrollTop = 0;
   fitTitle();
-  history.replaceState(history.state, "", `/p/${t.project_id}/t/${encodeURIComponent(t.id)}`);
+  history.replaceState(history.state, "", taskUrl(t.project_id, t.id));
 }
 
 // Re-fetch the open card and refresh its live sections (status, links, worker,
@@ -65,7 +110,7 @@ export async function reloadOpenTask(id) {
   } catch {
     return;
   }
-  if (seq < taskOpenSeq || seq < taskShownSeq) return;
+  if (isStaleReload(seq, taskOpenSeq, taskShownSeq)) return;
   if (!state.modalTask || state.modalTask.id !== id) return;
   taskShownSeq = seq;
   const body = $(".td__body");
@@ -89,7 +134,7 @@ export async function reloadOpenTask(id) {
 export async function copyTaskLink() {
   const t = state.modalTask;
   if (!t) return;
-  const url = `${location.origin}/p/${t.project_id}/t/${encodeURIComponent(t.id)}`;
+  const url = `${location.origin}${taskUrl(t.project_id, t.id)}`;
   try {
     await navigator.clipboard.writeText(url);
     toast("Link copied");
@@ -103,7 +148,7 @@ export async function toggleArchiveTask() {
   if (!t) return;
   try {
     await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/archive`, { archived: !t.archived_at });
-    toast(t.archived_at ? `${t.id} restored to the board` : `${t.id} archived`);
+    toast(archiveToast(t));
     closeModal();
     await loadBoard();
     await loadProjects();
@@ -140,7 +185,7 @@ export async function approveTask() {
     });
     toast(`${t.id} → ${STATUS_TITLE.approved}`);
   } catch (e) {
-    toast(e.message.startsWith("HTTP 409") ? `${t.id} was moved meanwhile, not approved` : `Error: ${e.message}`, "err");
+    toast(approveErrorText(t.id, e), "err");
   }
   await reloadOpenTask(t.id);
   await loadBoard();
@@ -162,6 +207,7 @@ export async function startNow() {
 }
 
 export function closeModal() {
+  cancelDictation();
   const wasOpen = !$("#modal").hidden;
   $("#modal").hidden = true;
   delete $("#modal").dataset.taskId;
@@ -177,21 +223,19 @@ export function closeModal() {
 export async function saveModal() {
   const taskId = $("#modal").dataset.taskId;
   if (!taskId) return;
-  const payload = {
-    title: $("#m-title").value.replace(/\s*\n\s*/g, " ").trim(),
+  const payload = taskPatch({
+    title: $("#m-title").value,
     description: $("#m-description").value,
     acceptance: $("#m-acceptance").value,
     priority: $("#m-priority").value,
     size: $("#m-size").value,
-    // "" clears the blocker (null would mean "leave unchanged")
-    external_blocker: $("#m-blocker").value.replace(/\s*\n\s*/g, " ").trim(),
-  };
-  const assignee = $("#m-assignee").value.trim();
+    blocker: $("#m-blocker").value,
+  });
+  const assignee = $("#m-assignee").value;
   try {
     await api("PATCH", `/api/tasks/${taskId}`, payload);
-    if (state.modalTask && (state.modalTask.assignee || "") !== assignee) {
-      await api("POST", `/api/tasks/${taskId}/assign`, { assignee: assignee || null });
-    }
+    const change = state.modalTask && assigneeChange(state.modalTask.assignee, assignee);
+    if (change) await api("POST", `/api/tasks/${taskId}/assign`, change);
     toast(`${taskId} saved`);
     closeModal();
     await loadBoard();
@@ -238,6 +282,7 @@ export function initTaskModal() {
   $("#btn-add-comment").addEventListener("click", addComment);
   $("#btn-approve").addEventListener("click", approveTask);
   $("#btn-start-now").addEventListener("click", startNow);
+  initWorkerLog();
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
   $("#m-priority").addEventListener("change", syncModalPriority);

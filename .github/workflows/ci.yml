@@ -22,8 +22,9 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
-  # Footprint targets (docs/ARCHITECTURE.md, goal 6): the idle board under 20 MB and
-  # `kanbot mcp` under 8 MB of resident memory. The breakdown is printed on every run.
+  # Footprint targets (docs/ARCHITECTURE.md, goal 6): the idle board under 20 MB and 1%
+  # CPU, `kanbot mcp` under 8 MB and the review runner under 10 MB of resident memory.
+  # The breakdown is printed on every run.
   memory:
     strategy:
       fail-fast: false
@@ -55,5 +56,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck install.sh scripts/update.sh scripts/screenshots.sh scripts/linecount.sh
+      - run: shellcheck install.sh scripts/update.sh scripts/screenshots.sh scripts/memcheck.sh scripts/linecount.sh
       - run: scripts/linecount.sh

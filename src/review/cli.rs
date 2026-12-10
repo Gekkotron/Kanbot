@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::{Claude, resolve_bin};
 use crate::ext::gh::Gh;
+use crate::ext::gh_net::NET_RETRY_PAUSES;
 use crate::ext::{Cmd, SystemCmd};
 
 /// `<runs dir>/<card>/review-<UTC yyyymmddThhmmssZ>`.
@@ -45,13 +46,15 @@ pub fn run_with(
     mode: Mode,
 ) -> i32 {
     let start_failed = |why: &str| {
+        tracing::warn!("review: could not start: {why}");
         board.comment(card, &format!("review: could not start: {why}"));
         1
     };
     if cfg.gh_user.is_none() {
         return start_failed(NO_GH_USER);
     }
-    let gh = Gh::new(cmd, cfg.path_appended(), cfg.gh_user.clone());
+    let gh = Gh::new(cmd, cfg.path_appended(), cfg.gh_user.clone())
+        .with_net_pauses(NET_RETRY_PAUSES.to_vec());
     let token = match gh.review_token() {
         Ok(t) => t,
         Err(e) => return start_failed(&e),
@@ -91,7 +94,7 @@ pub fn run(card: &str, mode: Mode) -> i32 {
     let data_dir = match Config::from_env() {
         Ok(c) => c.data_dir,
         Err(e) => {
-            eprintln!("{e}");
+            tracing::error!("review: {e}");
             return 1;
         }
     };
