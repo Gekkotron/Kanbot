@@ -189,3 +189,21 @@ fn refusals_are_forbidden_permission_unavailable_not_exit_3() {
     assert!(!is_refusal("se worktree create failed (1): name taken"));
     assert!(!is_refusal("se worktree create failed (30): x"));
 }
+
+#[test]
+fn socket_and_connection_errors_are_transient() {
+    assert!(is_transient(
+        "se workspace list failed (4): could not configure socket: Invalid argument (os error 22)"
+    ));
+    assert!(is_transient(
+        "se worktree delete failed (4): could not verify app instance"
+    ));
+    assert!(is_transient(
+        "se worktree close failed (1): Connection refused"
+    ));
+    assert!(is_transient("se workspace list failed (signal): timed out"));
+    assert!(!is_transient(
+        "se worktree delete failed (2): worktree has uncommitted changes"
+    ));
+    assert!(!is_transient("se not runnable (No such file or directory)"));
+}

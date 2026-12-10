@@ -336,6 +336,15 @@ Per entry:
 - `seen == closed` re-check that again decides close: result closed, no se call. One that now
   decides delete runs the actions above (so a merged, clean, no-upstream worktree is deleted).
   closed + failed result stays `closed`.
+- Transient `se` errors (text containing `could not configure socket`, `could not verify app
+  instance`, `connection refused`, `connection reset`, `broken pipe` or `timed out`, any case):
+  a delete that fails that way does not fall through to close; it is `failed` "delete failed
+  (...)". A first attempt (seen None) whose `failed` reason is transient is not recorded and
+  not commented: the row is tried again on a later sync, 2 min after the first failure, then
+  4, 8 and 16 min (doubling). The 5th transient failure in a row is recorded `failed` with
+  ` (tried 5 times)` after the reason, and commented. Any other result forgets the count. The
+  count is in memory only: a restart starts it again. Non-transient refusals (dirty or
+  unpushed work, not found) are commented at once, as above.
 - Record `worktree_cleanup` + `cleanup_checked` (only if the row is unchanged since read). If the
   result equals the previous one, no comment. Comments (POST comment): `"worktree {name}
   deleted"`, `"worktree {name} closed, files kept on disk: {reason}"`, `"worktree {name} cleanup

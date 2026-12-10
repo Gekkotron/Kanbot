@@ -200,6 +200,7 @@ src/
     resume.rs             gone workers get a new agent
     cleanup.rs            pure `decide` for a released worktree
     cleanup_run.rs        runs the cleanup
+    cleanup_retry.rs      quiet back-off for transient se failures
     dispatch.rs           the dispatcher
     discover.rs           projects, problems
     caps.rs               caps, pick order, hold rule
