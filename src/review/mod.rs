@@ -19,6 +19,7 @@ pub mod flow;
 pub mod hooks;
 pub mod manual;
 pub mod merge;
+pub mod merged;
 pub mod ondemand;
 pub mod queue;
 pub mod recheck;
