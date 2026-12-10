@@ -1,6 +1,7 @@
-/* The Settings dialog: agent limits, autopilot, snapshot, profile and theme. */
+/* The Settings dialog: agent limits, autopilot, snapshot, update, profile and theme. */
 
 import { catchUpBoard } from "./board.js";
+import { initUpdate, refreshUpdate } from "./update.js";
 import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage } from "./core.js";
 
 export const SETTINGS_FIELDS = {
@@ -30,6 +31,7 @@ export async function openSettings() {
   $("#settings-modal").hidden = false;
   $("#s-max-total").focus();
   refreshAutopilot();
+  refreshUpdate();
   stopAutopilotPoll();
   autopilotTimer = setInterval(refreshAutopilot, 5000);
 }
@@ -184,6 +186,7 @@ export function initSettings() {
   $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
   $("#btn-autopilot-run").addEventListener("click", runAutopilotNow);
   $("#btn-settings-snapshot").addEventListener("click", snapshot);
+  initUpdate();
   $("#s-profile").addEventListener("change", (e) => setProfile(e.target.value));
   $("#btn-theme").addEventListener("click", toggleTheme);
 }

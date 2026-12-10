@@ -1,0 +1,217 @@
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::ext::FakeCmd;
+
+/// A kanbot checkout under `dir`: a `.git` and `scripts/update.sh`.
+fn checkout(dir: &Path) -> PathBuf {
+    let root = dir.join("kanbot");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::write(root.join("scripts/update.sh"), "#!/bin/sh\n").unwrap();
+    root
+}
+
+fn env(dir: &Path) -> UpdateEnv {
+    UpdateEnv {
+        source_dir: None,
+        build_dir: None,
+        exe: Some(dir.join("bin/kanbot")),
+        home: Some(dir.join("home")),
+        path: "/usr/bin:/bin".into(),
+    }
+}
+
+fn env_of(spec: &CmdSpec, key: &str) -> Option<String> {
+    spec.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+}
+
+#[test]
+fn source_dir_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = checkout(dir.path());
+    let mut e = env(dir.path());
+    e.source_dir = Some(root.clone());
+    e.build_dir = Some(dir.path().join("elsewhere"));
+    assert_eq!(e.source(), Source::Checkout(root));
+}
+
+#[test]
+fn source_dir_is_kept_even_without_the_script() {
+    // A wrong KANBOT_SOURCE_DIR is reported when the update starts, not silently replaced.
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(dir.path());
+    e.source_dir = Some(dir.path().join("nothing"));
+    assert_eq!(e.source(), Source::Checkout(dir.path().join("nothing")));
+    let err = plan(&e).unwrap_err();
+    assert!(err.contains("has no scripts/update.sh"), "{err}");
+}
+
+#[test]
+fn build_checkout_when_it_still_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = checkout(dir.path());
+    let mut e = env(dir.path());
+    e.build_dir = Some(root.clone());
+    assert_eq!(e.source(), Source::Checkout(root));
+}
+
+#[test]
+fn release_when_the_build_dir_is_not_a_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = checkout(dir.path());
+    std::fs::remove_dir(root.join(".git")).unwrap();
+    let mut e = env(dir.path());
+    e.build_dir = Some(root);
+    assert_eq!(e.source(), Source::Release);
+    e.build_dir = Some(dir.path().join("gone"));
+    assert_eq!(e.source(), Source::Release);
+    e.build_dir = None;
+    assert_eq!(e.source(), Source::Release);
+}
+
+#[test]
+fn checkout_plan_runs_the_update_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = checkout(dir.path());
+    let mut e = env(dir.path());
+    e.source_dir = Some(root.clone());
+    let p = plan(&e).unwrap();
+    assert_eq!(p.method, "checkout");
+    assert_eq!(p.source, root.to_string_lossy());
+    let script = root.join("scripts/update.sh");
+    assert_eq!(p.spec.line(), format!("/bin/sh {}", script.display()));
+    assert_eq!(p.spec.cwd.as_deref(), Some(root.as_path()));
+    let install = dir.path().join("bin");
+    assert_eq!(
+        env_of(&p.spec, "KANBOT_INSTALL_DIR").as_deref(),
+        install.to_str()
+    );
+    let path = env_of(&p.spec, "PATH").unwrap();
+    let cargo = dir.path().join("home/.cargo/bin");
+    assert!(path.starts_with("/usr/bin:/bin:"), "{path}");
+    assert!(path.contains(cargo.to_str().unwrap()), "{path}");
+}
+
+#[test]
+fn release_plan_runs_the_installer_then_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = plan(&env(dir.path())).unwrap();
+    assert_eq!(p.method, "release");
+    assert_eq!(p.source, "GitHub Releases");
+    assert_eq!(p.spec.program, "/bin/sh");
+    assert_eq!(p.spec.args[0], "-c");
+    let script = p.spec.args[1].to_string_lossy();
+    assert!(script.contains("curl -fsSL \"$KANBOT_INSTALL_URL\" | sh"));
+    assert!(script.contains("launchctl kickstart -k"));
+    assert!(script.contains("systemctl --user restart"));
+    assert_eq!(
+        env_of(&p.spec, "KANBOT_INSTALL_URL").as_deref(),
+        Some(INSTALL_URL)
+    );
+    assert_eq!(
+        env_of(&p.spec, "KANBOT_INSTALL_DIR").as_deref(),
+        dir.path().join("bin").to_str()
+    );
+}
+
+#[test]
+fn plan_needs_the_running_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = env(dir.path());
+    e.exe = None;
+    assert_eq!(
+        plan(&e).unwrap_err(),
+        "cannot find the running kanbot binary"
+    );
+}
+
+#[test]
+fn widened_path_adds_each_missing_dir_once() {
+    let home = Path::new("/h");
+    assert_eq!(
+        widen_path("/h/.cargo/bin:/usr/bin", Some(home)),
+        "/h/.cargo/bin:/usr/bin:/opt/homebrew/bin:/usr/local/bin:/bin"
+    );
+    assert_eq!(
+        widen_path("", None),
+        "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    );
+}
+
+#[test]
+fn tail_keeps_the_last_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("u.log");
+    assert!(log_tail(&log, 3).is_empty());
+    let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(&log, text).unwrap();
+    assert_eq!(log_tail(&log, 3), ["line 8", "line 9", "line 10"]);
+    std::fs::write(&log, "a\n\nb").unwrap();
+    assert_eq!(log_tail(&log, 5), ["a", "", "b"]);
+}
+
+fn test_plan() -> Plan {
+    Plan {
+        method: "release",
+        source: "GitHub Releases".into(),
+        spec: CmdSpec::new("/bin/sh").args(["-c", "true"]),
+    }
+}
+
+#[test]
+fn updater_runs_one_update_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("logs/kanbot-update.log");
+    let fake = FakeCmd::new();
+    fake.hold_detached();
+    let up = Updater::new("2026-12-10T08:00:00+00:00".into());
+    assert_eq!(up.state(), RunState::Idle);
+    let pid = up.start(&fake, &test_plan(), &log).unwrap();
+    assert_eq!(up.state(), RunState::Running);
+    assert_eq!(
+        up.start(&fake, &test_plan(), &log).unwrap_err(),
+        StartError::Busy
+    );
+    assert_eq!(fake.calls(), ["/bin/sh -c true"]);
+    let head = std::fs::read_to_string(&log).unwrap();
+    assert!(head.starts_with("update: started "), "{head}");
+    assert!(head.contains("(release, GitHub Releases)"), "{head}");
+    fake.release(pid, Some(2));
+    up.wait();
+    assert_eq!(up.state(), RunState::Failed(Some(2)));
+    // A finished update does not block the next one, and the log starts afresh.
+    let fresh = FakeCmd::new();
+    up.start(&fresh, &test_plan(), &log).unwrap();
+    up.wait();
+    assert_eq!(up.state(), RunState::Done);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.matches("update: started").count(), 1);
+}
+
+#[test]
+fn updater_reports_a_spawn_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.missing("/bin/sh");
+    let up = Updater::new(String::new());
+    let err = up
+        .start(&fake, &test_plan(), &dir.path().join("u.log"))
+        .unwrap_err();
+    assert!(matches!(err, StartError::Spawn(_)), "{err:?}");
+    assert_eq!(up.state(), RunState::Idle);
+}
+
+#[test]
+fn run_state_words() {
+    assert_eq!(RunState::Idle.word(), "idle");
+    assert_eq!(RunState::Running.word(), "running");
+    assert_eq!(RunState::Done.word(), "done");
+    assert_eq!(RunState::Failed(None).word(), "failed");
+    assert_eq!(RunState::Failed(Some(1)).exit_code(), Some(1));
+    assert_eq!(RunState::Done.exit_code(), Some(0));
+    assert_eq!(RunState::Running.exit_code(), None);
+}

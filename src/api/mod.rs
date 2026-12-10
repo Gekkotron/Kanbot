@@ -20,6 +20,7 @@ mod settings;
 mod sources;
 mod stats;
 mod system;
+mod system_update;
 mod task_extras;
 mod tasks;
 mod worker_log;
@@ -47,6 +48,7 @@ use crate::hooks::{Hooks, NoHooks};
 use crate::live::ws::{self, Hub, origin_allowed};
 use crate::mcp::connect::ConnectEnv;
 use crate::review::queue::ReviewService;
+use crate::selfupdate::{UpdateEnv, Updater};
 use crate::store::DefaultProject;
 use crate::store::Store;
 
@@ -71,6 +73,8 @@ pub struct ApiConfig {
     /// Claude Code's data dir, where the worker log reads session transcripts:
     /// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub claude_dir: Option<PathBuf>,
+    /// Where `/api/system/update` takes a new build from and installs it.
+    pub update: UpdateEnv,
 }
 
 impl ApiConfig {
@@ -93,6 +97,7 @@ impl ApiConfig {
                 env_var,
                 directories::BaseDirs::new().as_ref().map(|b| b.home_dir()),
             ),
+            update: UpdateEnv::from_process(),
         }
     }
 
@@ -114,6 +119,10 @@ impl ApiConfig {
             },
             claude: Lookup::default(),
             claude_dir: Some(dir.join("claude")),
+            update: UpdateEnv {
+                exe: Some(dir.join("bin/kanbot")),
+                ..UpdateEnv::default()
+            },
         }
     }
 }
@@ -142,6 +151,8 @@ pub struct AppState {
     pub review: Option<Arc<ReviewService>>,
     /// How the system routes run `claude` and the native pickers.
     pub cmd: Arc<dyn Cmd>,
+    /// The self-update started from the board, and when this server started.
+    pub updater: Arc<Updater>,
 }
 
 impl AppState {
@@ -155,6 +166,7 @@ impl AppState {
             autopilot: None,
             review: None,
             cmd: Arc::new(SystemCmd),
+            updater: Arc::new(Updater::new(crate::domain::time::now_iso())),
         }
     }
 
@@ -250,6 +262,7 @@ pub fn router(state: AppState) -> Router {
         .merge(sources::routes())
         .merge(stats::routes())
         .merge(system::routes())
+        .merge(system_update::routes())
         .merge(worker_log::routes())
         .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
@@ -304,6 +317,8 @@ mod tests_system;
 mod tests_task_extras;
 #[cfg(test)]
 mod tests_tasks;
+#[cfg(test)]
+mod tests_update;
 #[cfg(test)]
 mod tests_worker_log;
 #[cfg(test)]

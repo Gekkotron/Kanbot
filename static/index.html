@@ -410,6 +410,12 @@
           <div><button type="button" class="btn btn--ghost" id="btn-settings-snapshot">Snapshot board</button></div>
           <span class="field__hint">Saves the current board to snapshots/.</span>
         </div>
+        <div class="field" id="s-update">
+          <label>Kanbot</label>
+          <div><button type="button" class="btn btn--ghost" id="btn-update">Update Kanbot</button></div>
+          <span class="field__hint" id="s-update-source"></span>
+          <span class="field__hint" id="s-update-progress" hidden></span>
+        </div>
         <div class="field">
           <label for="s-max-total">Workers in total</label>
           <input type="number" id="s-max-total" min="1" max="20" step="1" />

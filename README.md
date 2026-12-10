@@ -139,6 +139,11 @@ previous build as `kanbot.prev`. The new binary is copied beside the old one and
 over it, so a review or MCP server that is running keeps its file. From a release instead,
 run the install one-liner above again, then restart the service.
 
+Or from the board: **Settings › Update Kanbot** (click twice) does the same in the
+background and reloads the page when the new version answers. It builds from the checkout
+the binary was built from (or `KANBOT_SOURCE_DIR`), else installs the latest release. The
+output goes to `logs/kanbot-update.log` in the data directory.
+
 ## Building from source
 
 ```bash
