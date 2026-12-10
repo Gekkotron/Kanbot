@@ -11,11 +11,18 @@ use super::{contract_dir, read_json};
 use crate::api::testutil::Harness;
 
 /// GET routes with no recorded fixture, each with the reason.
-pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[(
-    "/api/system/claude-auth-status",
-    "the answer depends on the host's claude CLI (installed, logged in), so no recording \
-     is portable; the API tests cover each case with a fake Cmd",
-)];
+pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[
+    (
+        "/api/system/claude-auth-status",
+        "the answer depends on the host's claude CLI (installed, logged in), so no recording \
+         is portable; the API tests cover each case with a fake Cmd",
+    ),
+    (
+        "/api/tasks/{id}/worker/log",
+        "Kanbot only (docs/BEHAVIOR.md A.3.4): agent-kanban has no such route to record; \
+         src/api/tests_worker_log.rs covers it",
+    ),
+];
 
 /// Whether the OpenAPI `template` (`/api/tasks/{id}`) matches the recorded `path`; the
 /// query string is ignored.
