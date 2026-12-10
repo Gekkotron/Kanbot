@@ -350,3 +350,29 @@ async fn blocked_cards_say_why_they_are_blocked() {
     let (_, body) = h.get("/api/board?project=default").await;
     assert!(body["tasks"]["backlog"][0].get("blocked_reason").is_none());
 }
+
+#[tokio::test]
+async fn board_cards_with_a_pr_link_carry_its_url() {
+    let h = Harness::new();
+    let a = h.card("linked", "testing");
+    h.card("plain", "testing");
+    let url = "https://github.com/o/r/pull/7";
+    let (code, _) = h
+        .post(
+            &format!("/api/tasks/{a}/links"),
+            json!({"type": "url", "value": "https://example.com/spec"}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CREATED);
+    h.post(
+        &format!("/api/tasks/{a}/links"),
+        json!({"type": "pr", "value": url}),
+    )
+    .await;
+    let (_, body) = h.get("/api/board?project=default").await;
+    let cards = body["tasks"]["testing"].as_array().unwrap();
+    let linked = cards.iter().find(|c| c["id"] == a.as_str()).unwrap();
+    assert_eq!(linked["pr_url"], url);
+    let plain = cards.iter().find(|c| c["id"] != a.as_str()).unwrap();
+    assert!(plain.get("pr_url").is_none(), "no key without a PR link");
+}

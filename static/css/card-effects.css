@@ -40,6 +40,21 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The next step a card waits on a person for (next-step.js): one line, coloured by kind. */
+.card__next {
+  margin-top: 6px;
+  padding: 2px 6px;
+  border-left: 3px solid var(--amber);
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(198, 142, 23, 0.10);
+}
+.card__next--merge { border-left-color: var(--green); background: rgba(31, 161, 113, 0.12); }
+.card__next--fix { border-left-color: var(--red); background: var(--red-soft); }
 .worker__detail { white-space: pre-wrap; margin: 6px 0; padding: 8px; border-radius: 6px; background: rgba(128, 128, 128, 0.12); font-size: 12px; }
 .worker__hint { font-style: italic; opacity: .8; margin-top: 4px; }
 
