@@ -259,3 +259,27 @@ fn every_project_is_swept() {
         .unwrap();
     assert_eq!(fx.svc.link_described_prs(), vec![id]);
 }
+
+#[test]
+fn a_described_pr_already_merged_ends_in_done_in_the_same_tick() {
+    let fx = Fx::new();
+    fx.fake
+        .on("gh auth token --user bot", CmdOutput::ok("tok\n"));
+    fx.fake.on(
+        &format!("gh pr view {MINE} --json state"),
+        CmdOutput::ok(r#"{"state":"MERGED"}"#),
+    );
+    let id = card(
+        &fx,
+        "testing",
+        "PR #2: https://github.com/bot/r/pull/2. Merged.",
+    );
+    // The order of the 60 s sweep (review/serve.rs).
+    assert_eq!(fx.svc.link_described_prs(), vec![id.clone()]);
+    assert_eq!(fx.svc.sweep_merged_prs(), vec![id.clone()]);
+    let task = fx
+        .store
+        .read(|c| tasks::get_required(c, &fx.svc.att_dir, &id, Some(0)))
+        .unwrap();
+    assert_eq!(task.status, "done");
+}

@@ -29,6 +29,7 @@ Kanbot-specific behavior in one place:
 | Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 | Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
+| Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
 ---
@@ -83,8 +84,9 @@ Kanbot-specific behavior in one place:
 - While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
   dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
   enabled and due, a pass runs unless that kind is already running.
-- Review sweep (`sweep_github_ci`): every 60 s regardless of `autopilot_enabled` (Auto-merge is
-  a per-project opt-in; the sweep itself honors `automation_paused`).
+- Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
+  (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
+  (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`. Each record publishes live
@@ -537,16 +539,31 @@ parts come from variables, not constants:
   `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
   or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
   commented on.
-- Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the GitHub
-  sweep and while automation is not paused, looks at every unarchived Testing and UAT card of
-  every (unarchived) project, Auto-merge or not, that has no PR (no agent status `pr_url`, no
-  `pr` link). If its description names exactly one GitHub PR URL
+- Kanbot: merged on GitHub (`review/merged.rs`, `sweep_merged_prs`). A review moves a card to
+  Done only when it merges the PR or finds it merged, so a PR a person merges on GitHub (the end
+  of `🛡 ... needs your merge`) would leave its card in Testing. Each 60 s sweep, unless
+  `automation_paused` is set or `KANBAN_GH_USER` is unset: every unarchived card of any project
+  in `testing` or `uat` with a PR and no review job (`builtin:review`) queued or running (that
+  review finds a merged PR itself, A.2.3 step 5). Its PR is the one the review would take (A.2.3
+  step 2): candidates are the agent status's `pr_url`, then every `pr` link; when the project's
+  origin is a known GitHub repo (`git -C <path> remote get-url origin`, read once per project
+  per sweep) the first candidate of that repo, else the first candidate; none, or not a GitHub
+  PR URL -> skipped. So a card with PRs in two repos counts as merged only when the project
+  repo's PR is. `gh pr view <url> --json state` == `MERGED` (an error or another state changes
+  nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
+  comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
+  columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
+  then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
+- Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the merged-PR
+  sweep and the GitHub sweep, while automation is not paused, looks at every unarchived Testing
+  and UAT card of every (unarchived) project, Auto-merge or not, that has no PR (no agent status
+  `pr_url`, no `pr` link). If its description names exactly one GitHub PR URL
   (`https://github.com/<o>/<r>/pull/<n>`, cut after the number; the project repo's only when
   the origin of the project path is known, any repo otherwise), the sweep adds it as a `pr`
   link and comments (actor `agent:review`) `🔗 PR #<n> linked from the description`, then
   pushes the `task` message with action `link`. None or several such URLs: nothing. The card
-  then has a PR for the GitHub sweep, the auto review (which moves an already merged PR's card
-  to Done) and Review & merge.
+  then has a PR for the merged-PR sweep above (in the same tick), the GitHub sweep, the auto
+  review and Review & merge.
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
@@ -691,13 +708,21 @@ one from the code budget (`MAX_FIX_ROUNDS`). Budget used up -> Block, code:
 merge:
 `review: still not clean after 3 merge rounds (conflicts with the base branch):\n<remaining>`.
 rounds++ (merge rounds++ too for a merge round); deps install (A.2.5); old=HEAD; run claude
-fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
+fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit:
+<result, last 300 chars>` (the agent's result says why, e.g. nothing to fix; bare line when the
+result is empty; kanbot addition, the Python runner gave the bare line only); claude rc!=0 or
+is_error -> Block `review: fix
 round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
 HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
 race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
 refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
-Block `review: push failed: <tail>`. Rounds are numbered across both budgets (`🔧 fix round 3`,
+Block `review: push failed: <tail>`. **Kanbot change:** the push and the dependency installs run
+with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
+`git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
+sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
+hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
@@ -715,8 +740,10 @@ finish with NO merge (card stays Testing). Auto and project.auto_merge now off -
 Testing, not merging`. Merge: `gh pr merge <url> --<merge|squash> --match-head-commit <reviewed
 sha>`; failure text matching `head branch was modified|head commit` (case-insens.) => head_moved
 path; failure text containing `merge commit cannot be cleanly created` (case-insens.) => conflict
-detour (below); else Block `review: merge refused: <text[:400]>` (branch protection, required
-reviews, ...).
+detour (below); (Kanbot) a network error (below) => Block `review: network error: gh pr merge
+failed: <text[:300]>`, the merge is never sent twice (it may have gone through: the A.2.8 retry
+reads the PR again and finds it merged); else Block `review: merge refused: <text[:400]>` (branch
+protection, required reviews, ...).
 
 Conflict detour (**Kanbot change from the Python runner**, which blocked with `review: merge
 refused: ...` when another PR merged between the review and the merge): taken when the fresh PR
@@ -737,7 +764,16 @@ counts `✅ merged #%` comments.)
 Block(reason): `POST move {"to_status":"blocked","comment":reason,"expected_from":"testing"}`; if
 refused, plain comment. Other terminal handlers: ClaudeUnavailable -> Block `review: <e>`;
 ClaudeTimeout -> Block `review: claude timed out`; unexpected exception -> comment `review: runner
-crashed: <e>`, exit 1.
+crashed: <e>`, exit 1. (Kanbot) An unexpected error that is a network error (below) -> Block
+`review: network error: <e>` instead, which the A.2.8 retry brings back to Testing.
+
+(Kanbot) Network errors of the review's `gh` calls: stderr matching (case-insens.) `tls handshake
+timeout`, `i/o timeout`, `operation timed out`, `connection timed out`, `connection reset`,
+`connection refused`, `could not resolve host`, `no such host`, `network is unreachable`,
+`unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout` or
+`5\d\d internal server error`. Every `gh` call of the runner except `gh pr merge` is run again
+after 2 s and then 5 s when it fails with one; the board's GitHub sweeps do not retry (they run
+again within a minute).
 
 ### A.2.4 Claude invocations (headless, cwd = checkout)
 - Binary resolution: `$CLAUDE_BIN`, else `~/.local/bin/claude` if executable, else `which claude`,
@@ -761,10 +797,14 @@ crashed: <e>`, exit 1.
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails
   the whole verdict); bool is not a line number.
 - Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
-  already installed when it has a lockfile, so install nothing else. CI after the push is the real
-  verification. Commit your changes (git commit; the author identity is already set) with a message
-  ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
+  already installed when it has a lockfile, so install nothing else. Run checks in the foreground
+  and wait for them to finish: no background tasks or monitors, and do not end your turn while
+  anything you started is still running. CI after the push is the real verification. Commit your
+  changes (git commit; the author identity is already set) with a message ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
   rebase, do not post to GitHub." --output-format json --permission-mode dontAsk --allowedTools Bash Read Edit Write Grep Glob --disallowedTools <same 3 denied>`.
+  The foreground sentence is a kanbot addition: `claude -p` stops background tasks some minutes
+  after the last turn, so a fix agent that ended its turn "waiting for the tests" lost them and
+  committed nothing. The prompt forbids them rather than the runner keeping `claude -p` alive.
 - Usage limit (`is_usage_limit`): if rc != 0 or is_error, and `result + stderr(last 2000)` matches
   (case-insens.) `usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b`
   -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.
@@ -803,7 +843,8 @@ if no checks ever seen).
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
   `agent:review` with the comment `review: claude timed out` or a comment starting with
-  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`.
+  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`
+  or (Kanbot) `review: network error` (A.2.3).
   The reason is that comment without `review: `. (Kanbot) A checkout block whose comment
   contains `couldn't find remote ref` is not transient (the branch is gone from the remote and
   waiting won't bring it back), nor is `review: the PR branch <head> is missing on the remote`
@@ -1554,7 +1595,7 @@ immediately).
 | Area | Features | API |
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
-| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
+| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, per-project counts from `task_counts` (`◐ n` in progress = analyst + in_progress + testing + uat, `○ n` to do = backlog + approved; a tooltip lists the columns; zero counts hidden; done, blocked and cancelled not counted), running-worker badges, needs-me badges, an edit `⋯` button shown on hover in its own room (hovering hides no count or badge), autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
 | Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add | POST /api/tasks |

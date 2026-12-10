@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::flow::{Flow, Run, Stop};
+use crate::ext::plain::{head, tail};
 
 /// Code-fix rounds of one run: CI failures and blocking review findings.
 pub const MAX_FIX_ROUNDS: u32 = 2;
@@ -46,6 +47,8 @@ impl Budget {
 
 const PUSH_OUTPUT_CHARS: usize = 1500;
 const DEPS_OUTPUT_CHARS: usize = 600;
+/// How much of the agent's result a "no commit" block carries: it ends with why.
+const NO_COMMIT_REASON_CHARS: usize = 300;
 
 /// git's own line for a ref refused because the branch moved. Matched on that line only: a
 /// pre-push hook's output may say "rejected" too.
@@ -54,16 +57,15 @@ fn push_race() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?m)^\s*! \[rejected\]").expect("static regex"))
 }
 
-/// The end of `s`, marked with an ellipsis when cut: a pre-push hook prints its failing test
-/// last.
-pub(super) fn tail(s: &str, limit: usize) -> String {
-    let s = s.trim();
-    let count = s.chars().count();
-    if count <= limit {
-        return s.to_string();
+/// The block line for a fix round that committed nothing, with the end of the agent's result
+/// (it usually says why, e.g. there was nothing to fix); the bare line when it said nothing.
+fn no_commit_reason(n: u32, result: &str) -> String {
+    let why = tail(result, NO_COMMIT_REASON_CHARS);
+    if why.is_empty() {
+        format!("review: fix round {n} produced no commit")
+    } else {
+        format!("review: fix round {n} produced no commit: {why}")
     }
-    let kept: String = s.chars().skip(count - limit).collect();
-    format!("…{kept}")
 }
 
 impl Run<'_> {
@@ -105,12 +107,10 @@ impl Run<'_> {
         ))?;
         self.usage_limit_check(&out)?;
         if self.head_sha()? == old {
-            return Err(Stop::Block(format!(
-                "review: fix round {n} produced no commit"
-            )));
+            return Err(Stop::Block(no_commit_reason(n, out.result())));
         }
         if out.failed() {
-            let why: String = out.result().chars().take(300).collect();
+            let why = head(out.result(), 300);
             return Err(Stop::Block(format!("review: fix round {n} failed: {why}")));
         }
         let subjects = self.t.git.subjects(self.wt(), &old)?;

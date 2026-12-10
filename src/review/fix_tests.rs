@@ -87,7 +87,7 @@ fn a_fix_round_that_commits_nothing_or_fails_blocks() {
     h.world().reviews = [important()].into();
     h.world().fix_commits = false;
     assert_eq!(h.run(Mode::Button), 0);
-    blocked(&h, "review: fix round 1 produced no commit");
+    blocked(&h, "review: fix round 1 produced no commit: fixed");
 
     let h = Harness::new();
     h.world().reviews = [important()].into();
@@ -95,6 +95,32 @@ fn a_fix_round_that_commits_nothing_or_fails_blocks() {
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, "review: fix round 1 failed: it broke");
     assert_eq!(h.called("push origin"), 0);
+}
+
+#[test]
+fn a_fix_round_with_no_commit_says_why_with_the_end_of_the_result() {
+    let h = Harness::new();
+    h.world().reviews = [important()].into();
+    h.world().fix_commits = false;
+    let why = format!(
+        "{}Nothing to fix: rerun with gh run rerun 42 --failed",
+        "x".repeat(400)
+    );
+    h.world().fix_out = [CmdOutput::ok(json!({ "result": why }).to_string())].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    let reason = &h.moves()[0].1;
+    assert!(reason.starts_with("review: fix round 1 produced no commit: …x"));
+    assert!(reason.ends_with("rerun with gh run rerun 42 --failed"));
+    let tail = reason.split_once("commit: …").unwrap().1;
+    assert_eq!(tail.chars().count(), 300);
+
+    // An empty result keeps the bare line.
+    let h = Harness::new();
+    h.world().reviews = [important()].into();
+    h.world().fix_commits = false;
+    h.world().fix_out = [CmdOutput::ok(r#"{"result":"  "}"#)].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    blocked(&h, "review: fix round 1 produced no commit");
 }
 
 #[test]
@@ -122,6 +148,56 @@ fn a_failed_push_blocks_with_its_tail() {
         reason.chars().count(),
         "review: push failed: ".chars().count() + 1501
     );
+}
+
+/// What a vitest pre-push hook prints with colour on: the failing test, then a coloured
+/// code frame and box rules that alone are longer than the quoted tail.
+fn coloured_hook_output(failing: &str) -> String {
+    let rule = "⎯".repeat(40);
+    let mut out = format!("\u{1b}[41m\u{1b}[1m FAIL \u{1b}[22m\u{1b}[49m {failing}\n");
+    out.push_str(&format!(
+        "\u{1b}[31m{rule} Failed Tests 1 {rule}\u{1b}[39m\n"
+    ));
+    for n in 30..70 {
+        out.push_str(&format!(
+            "\u{1b}[33m,\u{1b}[39m () \u{1b}[33m=>\u{1b}[39m {{  \u{1b}[90m {n}|\u{1b}[39m it(\n"
+        ));
+    }
+    out.push_str("\u{1b}[31m\u{1b}[1merror: failed to push some refs\u{1b}[22m\u{1b}[39m\n");
+    out
+}
+
+#[test]
+fn a_coloured_hook_output_blocks_as_plain_text_with_the_failing_test() {
+    let failing = "src/api.test.ts > routes > is not registered (404)";
+    let raw = coloured_hook_output(failing);
+    // Cut raw, the tail would have lost the failing test to colour codes.
+    let raw_tail: String = raw.chars().skip(raw.chars().count() - 1500).collect();
+    assert!(!raw_tail.contains(failing));
+    let h = Harness::new();
+    h.world().reviews = [important()].into();
+    h.world().push = [CmdOutput::fail(1, raw)].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    let reason = &h.moves()[0].1;
+    assert!(!reason.contains('\u{1b}'), "{reason}");
+    assert!(reason.starts_with(&format!("review: push failed: FAIL  {failing}\n")));
+    assert!(reason.contains("⎯⎯⎯ Failed Tests 1 ⎯⎯⎯\n, () => {   30| it("));
+    assert!(reason.ends_with("error: failed to push some refs"));
+}
+
+#[test]
+fn the_push_runs_with_colour_off() {
+    let h = Harness::new();
+    h.world().reviews = [important(), CLEAN.to_string()].into();
+    h.run(Mode::Button);
+    let specs = h.fake.specs();
+    let push = specs
+        .iter()
+        .find(|s| s.args.iter().any(|a| a == "push"))
+        .expect("a push");
+    for (k, v) in crate::ext::plain::NO_COLOR_ENV {
+        assert!(push.env.iter().any(|(a, b)| a == k && b == v), "{k}={v}");
+    }
 }
 
 #[test]
