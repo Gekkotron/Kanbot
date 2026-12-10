@@ -98,6 +98,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         att_dir: config.attachments_dir.clone(),
         se_cache: Arc::new(SeCache::default()),
         backoff: Arc::default(),
+        cleanup_retry: Arc::default(),
         forced: Arc::default(),
         awake: Arc::default(),
         load: state.load.clone(),

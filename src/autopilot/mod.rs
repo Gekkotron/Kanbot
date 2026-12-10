@@ -7,6 +7,7 @@ pub mod backoff;
 pub mod brief;
 pub mod caps;
 pub mod cleanup;
+pub mod cleanup_retry;
 pub mod cleanup_run;
 pub mod config;
 pub mod discover;
@@ -16,6 +17,7 @@ pub mod launch;
 pub mod pass_log;
 pub mod plan;
 pub mod pr;
+pub mod pr_lookup;
 pub mod reconcile;
 pub mod relay;
 pub mod release;
@@ -91,6 +93,8 @@ pub struct Ctx {
     pub se_cache: Arc<SeCache>,
     /// Cards whose start failed recently.
     pub backoff: Arc<backoff::Backoff>,
+    /// Worktree cleanups that failed on a transient `se` error.
+    pub cleanup_retry: Arc<cleanup_retry::CleanupRetry>,
     /// Cards a person asked to start now, regardless of the caps.
     pub forced: Arc<forced::Forced>,
     /// The sleep assertion held while workers run.

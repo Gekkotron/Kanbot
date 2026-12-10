@@ -194,6 +194,7 @@ src/
     sync.rs               the sync pass
     plan.rs               pure core of the sync: worker state, plan per card
     pr.rs                 the one pr_url resolver
+    pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -201,6 +202,7 @@ src/
     resume.rs             gone workers get a new agent
     cleanup.rs            pure `decide` for a released worktree
     cleanup_run.rs        runs the cleanup
+    cleanup_retry.rs      quiet back-off for transient se failures
     dispatch.rs           the dispatcher
     discover.rs           projects, problems
     caps.rs               caps, pick order, hold rule
@@ -218,6 +220,7 @@ src/
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
+    described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
     requeue.rs            restart: re-attach, a review lost at a restart queued again
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
@@ -336,7 +339,7 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`. This is the
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
   per-card sync memo.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
@@ -483,6 +486,14 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
   for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
   `builtin:review-ci-red-comment`, anchor = head sha).
+- **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
+  or imported as a record of a PR name it only in their description, and every sweep reads the
+  agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR
+  and CI sweeps, on every project, the 60 s sweep links the one PR of the project repo such a
+  description names; those sweeps and the review then handle the card as usual. Only record
+  cards get it (no agent status, no worker row, never in a column other than Testing or UAT):
+  a card someone worked on may cite a PR as context, and linking that one would let the
+  merged-PR sweep close the card.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 

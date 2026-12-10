@@ -52,7 +52,7 @@ pub struct Finished {
 pub struct ReviewService {
     pub(super) store: Store,
     pub(super) cmd: Arc<dyn Cmd>,
-    hub: Hub,
+    pub(super) hub: Hub,
     pub cfg: ReviewConfig,
     pub(super) att_dir: PathBuf,
     /// No queued review starts while the machine is overloaded (`crate::load`).

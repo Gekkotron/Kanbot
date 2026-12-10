@@ -149,6 +149,17 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    view <url> --json number,state,statusCheckRollup` -> number, CI state. gh env: `GH_TOKEN`
    from `gh auth token --user <gh_user>` (cached per pass). On any gh error keep the last memo
    values for pr_url/pr_number/ci.
+   A gh error saying the account cannot see the repository (`Could not resolve to a
+   Repository`, `HTTP 404`, or `HTTP 403` without `rate limit`) is permanent: the memo's
+   `pr_denied` gets the time, and the lookup is skipped (last values kept, nothing logged)
+   until `pr_denied` is 1 h old; each try that is refused again logs one WARN and restarts the
+   hour. The first refusal of an episode (memo `pr_denied` empty) comments once, actor
+   `agent:kanban-sync`: `"⚠ The board's GitHub account (<gh_user>) cannot see this card's
+   repository, so the sync cannot follow its PR and CI. gh said: <error>\n\nTo fix it, give
+   that account access to the repository, or run the board with KANBAN_GH_USER set to an
+   account that can see it. Until then the sync tries again once an hour."` (` (<gh_user>)`
+   left out when unset). A lookup that works clears `pr_denied`. (Kanbot; agent-kanban
+   retried every pass.)
 6. CI state derivation (`ci_state`, from the statusCheckRollup list): empty -> `none`; per
    check value = first non-empty of `conclusion`, `state`, `status`, uppercased; any in
    {FAILURE, ERROR, CANCELLED, TIMED_OUT} -> `failure`; all in {SUCCESS, SKIPPED, NEUTRAL} ->
@@ -239,7 +250,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
   `pr_number`, `ci`, `resumed` (kind of the transient error last resumed after; added to the v14
   table later, idempotently and without a version bump, so a v14 file from an older kanbot
-  gains it on open).
+  gains it on open), `pr_denied` (when the board's GitHub account was last found unable to see
+  the card's repository, A.1.3 step 5; added the same way).
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
@@ -348,6 +360,15 @@ Per entry:
 - `seen == closed` re-check that again decides close: result closed, no se call. One that now
   decides delete runs the actions above (so a merged, clean, no-upstream worktree is deleted).
   closed + failed result stays `closed`.
+- Transient `se` errors (text containing `could not configure socket`, `could not verify app
+  instance`, `connection refused`, `connection reset`, `broken pipe` or `timed out`, any case):
+  a delete that fails that way does not fall through to close; it is `failed` "delete failed
+  (...)". A first attempt (seen None) whose `failed` reason is transient is not recorded and
+  not commented: the row is tried again on a later sync, 2 min after the first failure, then
+  4, 8 and 16 min (doubling). The 5th transient failure in a row is recorded `failed` with
+  ` (tried 5 times)` after the reason, and commented. Any other result forgets the count. The
+  count is in memory only: a restart starts it again. Non-transient refusals (dirty or
+  unpushed work, not found) are commented at once, as above.
 - Record `worktree_cleanup` + `cleanup_checked` (only if the row is unchanged since read). If the
   result equals the previous one, no comment. Comments (POST comment): `"worktree {name}
   deleted"`, `"worktree {name} closed, files kept on disk: {reason}"`, `"worktree {name} cleanup
@@ -570,6 +591,19 @@ parts come from variables, not constants:
   comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
   columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
   then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
+- Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the merged-PR
+  sweep and the GitHub sweep, while automation is not paused, looks at every unarchived Testing
+  and UAT card of every (unarchived) project, Auto-merge or not, that has no PR (no agent status
+  `pr_url`, no `pr` link) and is a record card: no agent status row, no `workers` row, and no
+  history row naming a column other than Testing or UAT (it was created straight into one of
+  them). A card an agent or a person worked on may cite a PR only as context, so it is never
+  linked here. If its description names exactly one GitHub PR URL
+  (`https://github.com/<o>/<r>/pull/<n>`, cut after the number; the project repo's only when
+  the origin of the project path is known, any repo otherwise), the sweep adds it as a `pr`
+  link and comments (actor `agent:review`) `🔗 PR #<n> linked from the description`, then
+  pushes the `task` message with action `link`. None or several such URLs: nothing. The card
+  then has a PR for the merged-PR sweep above (in the same tick), the GitHub sweep, the auto
+  review and Review & merge.
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
@@ -1072,7 +1106,8 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
   - each autopilot pass's summary (`autopilot dispatch: ...`, `autopilot sync: ...`), only
     when it differs from the previous pass of the same kind;
   - sync: worker found or re-opened, worktree cleanup (`sync: <card>: worktree <name>
-    <result>`), PR lookup failures;
+    <result>`), PR lookup failures (once an hour per card when the account cannot see the
+    repository);
   - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
     `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
     `review retry: <card>: back to Testing, review submitted`;
