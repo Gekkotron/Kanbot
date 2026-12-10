@@ -13,6 +13,7 @@ pub mod provider;
 pub mod pyrepr;
 pub mod question;
 pub mod retry;
+pub mod review_settings;
 pub mod settings;
 pub mod status;
 pub mod stopped;

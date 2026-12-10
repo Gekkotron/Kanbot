@@ -18,6 +18,16 @@ pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[
          is portable; the API tests cover each case with a fake Cmd",
     ),
     (
+        "/api/settings/review",
+        "Kanbot only (docs/BEHAVIOR.md A.2.11): agent-kanban has no such route to record; \
+         src/api/tests_settings_review.rs covers it",
+    ),
+    (
+        "/api/system/update",
+        "Kanbot only (docs/BEHAVIOR.md): agent-kanban has no self-update route to record; \
+         src/api/tests_update.rs covers it",
+    ),
+    (
         "/api/tasks/{id}/worker/log",
         "Kanbot only (docs/BEHAVIOR.md A.3.4): agent-kanban has no such route to record; \
          src/api/tests_worker_log.rs covers it",

@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Mode, REVIEW_KEY, REVIEW_MAX_RUNS, REVIEW_RULE, ReviewConfig};
+use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 use crate::ext::Cmd;
 use crate::ext::cmd::{CmdSpec, Detached};
@@ -116,11 +117,28 @@ impl ReviewService {
         mode: Mode,
         fresh_budget: bool,
     ) -> Result<Submitted> {
+        self.submit_with_reviewer(task_id, project_id, title, mode, fresh_budget, None)
+    }
+
+    /// [`submit_with`](Self::submit_with) with the reviewer chosen for this run; `None`
+    /// follows the `review_provider` setting when the job starts.
+    pub(crate) fn submit_with_reviewer(
+        &self,
+        task_id: &str,
+        project_id: &str,
+        title: &str,
+        mode: Mode,
+        fresh_budget: bool,
+        reviewer: Option<Provider>,
+    ) -> Result<Submitted> {
         let _gate = lock(&self.gate);
-        let ctx = json!({
+        let mut ctx = json!({
             "task_id": task_id, "mode": mode.as_str(), "project_id": project_id, "title": title
-        })
-        .to_string();
+        });
+        if let Some(p) = reviewer {
+            ctx["reviewer"] = json!(p.as_str());
+        }
+        let ctx = ctx.to_string();
         let outcome = self.store.write(|tx| {
             if let Some(job) = command_ops::get_job(tx, REVIEW_KEY, task_id)? {
                 return Ok(if job.running {
@@ -158,7 +176,7 @@ interactive session must move the card out of Blocked, or a person must click Re
             }
         })?;
         match &outcome {
-            Submitted::Started => self.spawn(task_id, mode),
+            Submitted::Started => self.spawn(task_id, mode, reviewer),
             Submitted::Queued => tracing::info!("review: {task_id}: queued ({})", mode.as_str()),
             Submitted::MaxRuns(runs) => {
                 tracing::warn!("review: {task_id}: not started, already ran {runs} times; blocked")
@@ -171,11 +189,37 @@ interactive session must move the card out of Blocked, or a person must click Re
 
     /// Start `kanbot review <card> <mode>` in its own session and record its process. A
     /// spawn failure finishes the job without counting the run.
-    fn spawn(&self, task_id: &str, mode: Mode) {
+    fn spawn(&self, task_id: &str, mode: Mode, reviewer: Option<Provider>) {
         let log = self.cfg.log_dir.join("review.log");
         let mut spec = CmdSpec::new(&self.cfg.exe)
             .args(["review", task_id, mode.as_str()])
             .env("KANBAN_URL", &self.cfg.board_url);
+        let chosen = self
+            .store
+            .read(settings::review_settings)
+            .unwrap_or_else(|e| {
+                tracing::warn!("review: could not read the review settings: {e}");
+                Default::default()
+            });
+        spec = spec
+            .env(
+                "KANBAN_REVIEWER",
+                reviewer.unwrap_or(chosen.reviewer).as_str(),
+            )
+            .env("KANBAN_FIXER", chosen.fixer.as_str())
+            .env("KANBAN_REVIEW_FALLBACK", chosen.fallback.as_str());
+        // Only what the board stores: otherwise the job inherits the server's environment.
+        let optional = [
+            ("KANBAN_REVIEWER_MODEL", Some(chosen.reviewer_model)),
+            ("KANBAN_FIXER_MODEL", Some(chosen.fixer_model)),
+            ("GROQ_API_KEY", chosen.groq_key),
+            ("NVIDIA_API_KEY", chosen.nvidia_key),
+        ];
+        for (name, value) in optional {
+            if let Some(v) = value.filter(|v| !v.is_empty()) {
+                spec = spec.env(name, v);
+            }
+        }
         if self.cfg.lang_fallback {
             spec = spec.env("LANG", "en_US.UTF-8");
         }
@@ -294,7 +338,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                 }
             };
             match mode_of(&job) {
-                Some(mode) => self.spawn(&job.task_id, mode),
+                Some(mode) => self.spawn(&job.task_id, mode, reviewer_of(&job)),
                 None => {
                     tracing::warn!("review: dropping the job of {}: no mode", job.task_id);
                     self.finish(&job.task_id, None, true);
@@ -364,9 +408,18 @@ fn mode_of(job: &JobRow) -> Option<Mode> {
     Mode::parse(ctx.get("mode")?.as_str()?)
 }
 
+/// The reviewer chosen for a job's run, from its `ctx`; `None` follows the settings.
+pub(super) fn reviewer_of(job: &JobRow) -> Option<Provider> {
+    let ctx: Value = serde_json::from_str(&job.ctx).ok()?;
+    Provider::parse(ctx.get("reviewer")?.as_str()?)
+}
+
 #[cfg(test)]
 #[path = "queue_load_tests.rs"]
 mod load_tests;
+#[cfg(test)]
+#[path = "queue_reviewer_tests.rs"]
+mod reviewer_tests;
 #[cfg(test)]
 #[path = "queue_tests.rs"]
 mod tests;

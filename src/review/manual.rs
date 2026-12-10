@@ -12,6 +12,7 @@ use super::auto::pr_url_for;
 use super::queue::{ReviewService, Submitted, lock};
 use super::{Mode, REVIEW_KEY, pending_brief_path};
 use crate::autopilot::discover::NO_GH_USER;
+use crate::domain::provider::Provider;
 use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdSpec;
 use crate::store::tasks::Task;
@@ -32,12 +33,14 @@ pub struct Request {
     pub force: bool,
     /// The fix brief, for [`Mode::Fix`].
     pub brief: Option<String>,
+    /// The reviewer of this run; `None` follows the `review_provider` setting.
+    pub reviewer: Option<Provider>,
 }
 
 impl Request {
     /// Today's Review & merge: no body, or one that asks for nothing more.
     pub fn is_plain(&self) -> bool {
-        self.mode == Mode::Button && !self.force
+        self.mode == Mode::Button && !self.force && self.reviewer.is_none()
     }
 }
 
@@ -115,12 +118,13 @@ impl ReviewService {
         if req.mode == Mode::Fix {
             self.leave_brief(&task.id, req.brief.as_deref().unwrap_or(""))?;
         }
-        let submitted = self.submit_with(
+        let submitted = self.submit_with_reviewer(
             &task.id,
             &task.project_id,
             &task.title,
             req.mode,
             fresh_budget,
+            req.reviewer,
         )?;
         Ok((submitted, replaced))
     }
