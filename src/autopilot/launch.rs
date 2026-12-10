@@ -6,8 +6,10 @@ use std::path::Path;
 
 use super::Ctx;
 use super::discover::ProjectInfo;
-use crate::ext::se::{AGENT_TIMEOUT, Se, is_refusal, is_transient, parse_created};
+use crate::ext::se::{AGENT_TIMEOUT, Se, is_refusal, is_timeout, is_transient, parse_created};
 use crate::ext::se_workspace::find_worktree;
+use crate::store::settings;
+use rusqlite::OptionalExtension;
 
 /// Longest worktree name.
 const NAME_MAX: usize = 40;
@@ -89,6 +91,7 @@ pub fn launch(
     let prompt = std::fs::read_to_string(brief)
         .map_err(|e| LaunchError::Create(format!("brief {}: {e}", brief.display())))?;
     let name = worktree_name(names.0, names.1);
+    let card_id = names.0;
     let se = ctx.se();
     let (mut path, target) = match se.worktree_create(workspace, se_project, label, &name) {
         Ok(answer) => parse_created(&answer),
@@ -120,7 +123,7 @@ pub fn launch(
             "worktree {name} not found in super.engineering after creating it"
         )));
     };
-    match run_agent(&se, &worktree, model, label, &prompt) {
+    match run_agent(ctx, card_id, &worktree, model, label, &prompt) {
         Ok(answer) => Ok(Launched {
             target: parse_created(&answer).1.or(target),
             worktree,
@@ -131,26 +134,91 @@ pub fn launch(
 }
 
 /// Launch the agent in `worktree`. A transient `se` failure is tried again in the same
-/// worktree, up to [`LAUNCH_TRIES`] times with a doubling wait; any other failure ends it.
+/// worktree, up to [`LAUNCH_TRIES`] times with a doubling wait, unless the card left its
+/// claim or the autopilot stopped meanwhile; any other failure ends it. A timeout is never
+/// tried again (see [`adopt`]).
 fn run_agent(
-    se: &Se<'_>,
+    ctx: &Ctx,
+    card_id: &str,
     worktree: &str,
     model: Option<&str>,
     label: &str,
     prompt: &str,
 ) -> Result<serde_json::Value, String> {
+    let se = ctx.se();
     let (mut attempt, mut delay) = (1, LAUNCH_DELAY);
     loop {
-        match se.layout_run_tabs(worktree, model, label, prompt) {
+        let e = match se.layout_run_tabs(worktree, model, label, prompt) {
             Ok(answer) => return Ok(answer),
-            Err(e) if !is_transient(&e) => return Err(e),
-            Err(e) if attempt >= LAUNCH_TRIES => return Err(format!("{e} ({attempt} tries)")),
-            Err(e) => {
-                tracing::warn!("dispatch: {label}: launch try {attempt} failed, again: {e}");
-                std::thread::sleep(delay);
-                attempt += 1;
-                delay *= 2;
-            }
+            Err(e) => e,
+        };
+        if is_timeout(&e) {
+            return adopt(&se, worktree, label, e);
+        }
+        if !is_transient(&e) {
+            return Err(e);
+        }
+        if attempt >= LAUNCH_TRIES {
+            return Err(format!("{e} ({attempt} tries)"));
+        }
+        tracing::warn!("dispatch: {label}: launch try {attempt} failed, again: {e}");
+        std::thread::sleep(delay);
+        if let Some(why) = stop_reason(ctx, card_id) {
+            tracing::warn!("dispatch: {label}: launch not tried again: {why}");
+            return Err(format!("{e} (stopped after try {attempt}: {why})"));
+        }
+        attempt += 1;
+        delay *= 2;
+    }
+}
+
+/// A launch that timed out may have started the agent before `se` was killed: launching
+/// again would put a second worker in the same worktree. The worker `se` lists there is
+/// used; without one the launch failed.
+fn adopt(
+    se: &Se<'_>,
+    worktree: &str,
+    label: &str,
+    error: String,
+) -> Result<serde_json::Value, String> {
+    match se.agent(worktree, None, Some(label)) {
+        Ok(Some(agent)) => {
+            tracing::warn!("dispatch: {label}: launch timed out but the agent runs; using it");
+            Ok(serde_json::json!({ "stable_target_id": agent.stable_target_id }))
+        }
+        Ok(None) => Err(format!(
+            "{error} (no agent in the worktree; not tried again)"
+        )),
+        Err(list) => Err(format!(
+            "{error} (its agents cannot be read: {list}; not tried again)"
+        )),
+    }
+}
+
+/// Why the launch tries must stop: the autopilot was turned off or paused, or the card left
+/// `analyst` (a person moved it). A read failure does not stop them.
+fn stop_reason(ctx: &Ctx, card_id: &str) -> Option<String> {
+    match ctx.store.read(settings::current) {
+        Ok(s) if !s.autopilot_enabled => return Some("the autopilot was turned off".into()),
+        Ok(s) if s.automation_paused => return Some("automation was paused".into()),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("dispatch: {card_id}: settings unreadable: {e}"),
+    }
+    let status = ctx.store.read(|c| {
+        Ok(
+            c.query_row("SELECT status FROM tasks WHERE id=?1", [card_id], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?,
+        )
+    });
+    match status {
+        Ok(Some(s)) if s == "analyst" => None,
+        Ok(Some(s)) => Some(format!("the card moved to {s}")),
+        Ok(None) => Some("the card is gone".into()),
+        Err(e) => {
+            tracing::warn!("dispatch: {card_id}: status unreadable: {e}");
+            None
         }
     }
 }

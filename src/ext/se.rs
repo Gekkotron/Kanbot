@@ -391,6 +391,12 @@ pub fn is_transient(error: &str) -> bool {
     .any(|w| low.contains(w))
 }
 
+/// Whether a failed `se` call ran out of time. Such a call may have done its work before it
+/// was killed (a launch may have started the agent), so it is not simply run again.
+pub fn is_timeout(error: &str) -> bool {
+    error.to_lowercase().contains("timed out")
+}
+
 #[cfg(test)]
 #[path = "se_tests.rs"]
 mod tests;

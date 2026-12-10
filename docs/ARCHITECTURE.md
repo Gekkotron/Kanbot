@@ -470,7 +470,10 @@ one is active, it runs once more after it.
      tokens on small cards (`autopilot/model.rs`, `KANBAN_WORKER_MODELS`: S haiku, M sonnet,
      L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else the provider's
      default. The row keeps the model, and a resumed worker gets the same one. A worktree of that name left by an earlier attempt is reused. A transient
-     `se` error launches again in the same worktree after 5, 10 and 20 s. A launch failure
+     `se` error launches again in the same worktree after 5, 10 and 20 s, unless the card left
+     `analyst` or the autopilot stopped meanwhile. A launch that timed out is never run again
+     (it may have started the agent): the agent `se agents list` shows there is kept, else the
+     launch failed. A launch failure
      that remains blocks the card and stops the pass: the launch is the same for every card.
    - **On success:** store the worktree path, the target (`stable_target_id`) and the branch
      (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`, which the sync

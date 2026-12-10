@@ -513,12 +513,25 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      restart forgets the back-off.
    - On failure of step two (the worktree exists): a transient `se` error (the texts of A.1.7:
      `could not configure socket`, `could not verify app instance`, `connection refused`,
-     `connection reset`, `broken pipe`, `timed out`) launches again in the same worktree, in
-     the same pass, after 5, 10 and 20 s; the create is not repeated. When the launch still
-     fails (any other error at once, a transient one after 4 tries in a row, then `<error>`
-     ends with ` (4 tries)`), the card moves to `blocked` with `autopilot: worktree <path> was
-     created but the worker did not start: <error>`; the row keeps the worktree and is
-     released `blocked`. It is never retried automatically after that.
+     `connection reset`, `broken pipe`) launches again in the same worktree, in the same pass,
+     after 5, 10 and 20 s; the create is not repeated. Before each further try the card and the
+     settings are read again: if the card left `analyst`, or the autopilot was turned off or
+     paused, there is no further try, and `<error>` ends with ` (stopped after try <n>: the card
+     moved to <status>)`, `(... : the card is gone)`, `(... : the autopilot was turned off)` or
+     `(... : automation was paused)`.
+     A launch that `timed out` (A.1.7 lists it as transient) is never run again: `se` may have
+     started the agent before it was killed, and a second launch would put a second worker in
+     the same checkout. Kanbot reads `se agents list --worktree <path> --output json` instead:
+     the worker found there (by its label, else the first `claude` agent; A.2) is kept, and
+     the start succeeds with its `stable_target_id`. Without one, `<error>` ends with ` (no
+     agent in the worktree; not tried again)`, or ` (its agents cannot be read: <error>; not
+     tried again)` when the list fails.
+     When the launch still fails (any other error at once, a transient one after 4 tries in a
+     row, then `<error>` ends with ` (4 tries)`), the card moves to `blocked` with `autopilot:
+     worktree <path> was created but the worker did not start: <error>`; the row keeps the
+     worktree and is released `blocked`. A card a person moved meanwhile stays where it was
+     put (the move expects `analyst`) and its row is released `blocked` all the same. It is
+     never retried automatically after that.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`
