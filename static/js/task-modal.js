@@ -84,6 +84,21 @@ function paintStatus(s) {
   sel.innerHTML = statusOptionsHTML(statusOptions(state.board && state.board.columns, s), s);
   sel.value = s;
   $("#m-status-pill").dataset.status = s;
+  delete $("#m-status-pill").dataset.pending;
+}
+
+// What an event on the status select does. A closed native select changes its
+// value on arrow keys and type-ahead letters, so a keyboard change only holds
+// the new status until Enter or leaving the control; Escape puts the shown
+// status back. A pick with the pointer moves the card at once.
+export function statusEventAction(type, { key, keyed } = {}) {
+  if (type === "change") return keyed ? "hold" : "commit";
+  if (type === "blur") return "commit";
+  if (type === "keydown") {
+    if (key === "Enter") return "commit";
+    if (key === "Escape") return "revert";
+  }
+  return null;
 }
 
 export function archiveToast(t) {
@@ -222,7 +237,7 @@ export async function approveTask() {
   await loadProjects();
 }
 
-// The status control moved the card: the human's own move, sent without an
+// The status control committed a new status: the human's own move, sent without an
 // actor header like a drag, guarded by the status the dialog shows. The dialog
 // stays open with unsaved edits kept; the board catches up when it closes.
 let moving = false;
@@ -243,6 +258,28 @@ export async function moveFromModal() {
   await reloadOpenTask(t.id);
   await loadBoard();
   await loadProjects();
+}
+
+// Wire the status select: keyboard changes wait for Enter or blur, see statusEventAction.
+let statusKeyed = false;
+function initStatusControl() {
+  const sel = $("#m-status");
+  sel.addEventListener("pointerdown", () => { statusKeyed = false; });
+  const handle = (e) => {
+    if (e.type === "keydown" && e.key !== "Enter" && e.key !== "Escape") statusKeyed = true;
+    const action = statusEventAction(e.type, { key: e.key, keyed: statusKeyed });
+    const t = state.modalTask;
+    if (action === "hold") {
+      if (t && sel.value !== t.status) $("#m-status-pill").dataset.pending = "";
+      else delete $("#m-status-pill").dataset.pending;
+    } else if (action === "revert") {
+      if (t && sel.value !== t.status) { e.preventDefault(); e.stopPropagation(); paintStatus(t.status); }
+    } else if (action === "commit") {
+      if (e.type === "keydown" && t && sel.value !== t.status) e.preventDefault();
+      moveFromModal();
+    }
+  };
+  ["change", "keydown", "blur"].forEach((type) => sel.addEventListener(type, handle));
 }
 
 // Force the card past the worker limits: the autopilot starts it on its next run.
@@ -340,7 +377,7 @@ export function initTaskModal() {
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
   $("#m-priority").addEventListener("change", syncModalPriority);
-  $("#m-status").addEventListener("change", moveFromModal);
+  initStatusControl();
   FIT_FIELDS.forEach((sel) => $(sel).addEventListener("input", (e) => fitField(e.target)));
   // Re-fit once web fonts land (glyph widths change line breaks) and on resize.
   const refit = () => { if (!$("#modal").hidden) fitTitle(); };

@@ -94,6 +94,8 @@
   cursor: pointer;
 }
 .td__status select:focus { outline: none; }
+/* A keyboard-chosen status not sent yet: Enter or leaving the control moves the card. */
+.td__status[data-pending] { outline: 2px dashed var(--st); outline-offset: 2px; }
 .td__status::after {
   content: "▾";
   position: absolute;

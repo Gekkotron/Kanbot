@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   oneLine, taskPatch, assigneeChange, taskUrl, isStaleReload, approveErrorText, archiveToast,
-  statusOptions, statusOptionsHTML, moveErrorText,
+  statusOptions, statusOptionsHTML, moveErrorText, statusEventAction,
 } from "./task-modal.js";
 
 test("oneLine joins wrapped lines with one space and trims", () => {
@@ -85,4 +85,20 @@ test("the status options mark the current one and escape titles", () => {
 test("a move refused because the card moved meanwhile says so", () => {
   assert.equal(moveErrorText("T-1", new Error("HTTP 409: moved")), "T-1 was moved meanwhile, not moved");
   assert.equal(moveErrorText("T-1", new Error("HTTP 500: boom")), "Error: HTTP 500: boom");
+});
+
+test("a keyboard change of the status is held, not sent as a move", () => {
+  assert.equal(statusEventAction("change", { keyed: true }), "hold");
+  assert.equal(statusEventAction("keydown", { key: "ArrowDown" }), null);
+  assert.equal(statusEventAction("keydown", { key: "t" }), null);
+});
+
+test("a held status moves the card on Enter or blur, and Escape puts it back", () => {
+  assert.equal(statusEventAction("keydown", { key: "Enter" }), "commit");
+  assert.equal(statusEventAction("blur"), "commit");
+  assert.equal(statusEventAction("keydown", { key: "Escape" }), "revert");
+});
+
+test("a pick with the pointer moves the card at once", () => {
+  assert.equal(statusEventAction("change", { keyed: false }), "commit");
 });
