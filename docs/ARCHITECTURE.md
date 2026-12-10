@@ -288,7 +288,7 @@ src/
     claude_auth.rs        binary lookup, auth
     agent.rs              `Agent` trait, `AgentOut`/`AgentError`, shared prompts
     codex.rs              `codex exec` for the review runner
-    gemini.rs             `gemini -p` for the review runner
+    gemini.rs             `gemini --prompt=` for the review runner
     chat_api.rs           Groq and NVIDIA chat completions through `curl`, review only
     chat_api_http.rs      status, `retry-after` and error classes of a `curl` call
     picker.rs             osascript, zenity

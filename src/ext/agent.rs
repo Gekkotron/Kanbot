@@ -263,14 +263,17 @@ fn limit_re() -> &'static Regex {
     })
 }
 
-/// A CLI's own error line: `ERROR`/`Error`/`FATAL`/`Fatal` at its start, after an optional
-/// `[timestamp]`, or Gemini's `[API Error: …]`. Lower-case `error:` is left out: compilers
-/// and test runners print it, and the agent's transcript quotes their output.
+/// A CLI's own error line: Codex's `ERROR`/`FATAL` at its start, after an optional
+/// `[timestamp]`, or Gemini's `[API Error: …]` and `Error when talking to Gemini API`.
+/// `error:` and `Error:` are left out: compilers, test runners and Node print them, and the
+/// agent's transcript quotes their output (`Error: Request failed with status code 429`).
 fn error_line_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^\s*(?:\[[^\]]*\]\s*)?(?:ERROR|Error|FATAL|Fatal)\b|^\s*\[API Error")
-            .expect("static regex")
+        Regex::new(
+            r"^\s*(?:\[[^\]]*\]\s*)?(?:ERROR|FATAL)\b|^\s*\[API Error|^\s*Error when talking to Gemini API",
+        )
+        .expect("static regex")
     })
 }
 
