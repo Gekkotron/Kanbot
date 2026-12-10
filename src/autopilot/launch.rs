@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::Ctx;
 use super::discover::ProjectInfo;
-use crate::ext::se::{AGENT_TIMEOUT, is_refusal, parse_created};
+use crate::ext::se::{AGENT_TIMEOUT, Se, is_refusal, is_transient, parse_created};
 use crate::ext::se_workspace::find_worktree;
 
 /// Longest worktree name.
@@ -18,6 +18,14 @@ const LIST_TRIES: u32 = 3;
 const LIST_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(test)]
 const LIST_DELAY: std::time::Duration = std::time::Duration::ZERO;
+
+/// Launches tried in the new worktree while `se` fails on a transient error.
+pub const LAUNCH_TRIES: u32 = 4;
+/// Wait after the first transient launch failure; each further one doubles it (5, 10, 20 s).
+#[cfg(not(test))]
+const LAUNCH_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(test)]
+const LAUNCH_DELAY: std::time::Duration = std::time::Duration::ZERO;
 
 /// A worker that runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +43,8 @@ pub enum LaunchError {
     Create(String),
     /// `se` refuses or is unavailable: no card can start until that is fixed.
     Refused(String),
-    /// The worktree exists but the agent did not start: a human has to look.
+    /// The worktree exists but the agent did not start (a transient failure was already
+    /// tried again [`LAUNCH_TRIES`] times): a human has to look.
     Launch { worktree: String, error: String },
 }
 
@@ -109,13 +118,37 @@ pub fn launch(
             "worktree {name} not found in super.engineering after creating it"
         )));
     };
-    match se.layout_run_tabs(&worktree, label, &prompt) {
+    match run_agent(&se, &worktree, label, &prompt) {
         Ok(answer) => Ok(Launched {
             target: parse_created(&answer).1.or(target),
             worktree,
             branch,
         }),
         Err(error) => Err(LaunchError::Launch { worktree, error }),
+    }
+}
+
+/// Launch the agent in `worktree`. A transient `se` failure is tried again in the same
+/// worktree, up to [`LAUNCH_TRIES`] times with a doubling wait; any other failure ends it.
+fn run_agent(
+    se: &Se<'_>,
+    worktree: &str,
+    label: &str,
+    prompt: &str,
+) -> Result<serde_json::Value, String> {
+    let (mut attempt, mut delay) = (1, LAUNCH_DELAY);
+    loop {
+        match se.layout_run_tabs(worktree, label, prompt) {
+            Ok(answer) => return Ok(answer),
+            Err(e) if !is_transient(&e) => return Err(e),
+            Err(e) if attempt >= LAUNCH_TRIES => return Err(format!("{e} ({attempt} tries)")),
+            Err(e) => {
+                tracing::warn!("dispatch: {label}: launch try {attempt} failed, again: {e}");
+                std::thread::sleep(delay);
+                attempt += 1;
+                delay *= 2;
+            }
+        }
     }
 }
 

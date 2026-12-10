@@ -426,9 +426,14 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      is simply skipped: no `se` call, no claim, no comment and no history row, however many
      passes run in the window. A start that succeeds, or the block, clears its count. A
      restart forgets the back-off.
-   - On failure of step two (the worktree exists): the card moves to `blocked` with `autopilot:
-     worktree <path> was created but the worker did not start: <error>`; the row keeps the
-     worktree and is released `blocked`. It is never retried automatically.
+   - On failure of step two (the worktree exists): a transient `se` error (the texts of A.1.7:
+     `could not configure socket`, `could not verify app instance`, `connection refused`,
+     `connection reset`, `broken pipe`, `timed out`) launches again in the same worktree, in
+     the same pass, after 5, 10 and 20 s; the create is not repeated. When the launch still
+     fails (any other error at once, a transient one after 4 tries in a row, then `<error>`
+     ends with ` (4 tries)`), the card moves to `blocked` with `autopilot: worktree <path> was
+     created but the worker did not start: <error>`; the row keeps the worktree and is
+     released `blocked`. It is never retried automatically after that.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`
