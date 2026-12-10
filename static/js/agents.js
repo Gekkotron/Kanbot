@@ -1,7 +1,7 @@
 /* The Agents panel and the header status: Claude sign-in and the automation pause. */
 
 import { catchUpBoard } from "./board.js";
-import { $, $$, state, api, toast, refreshErrors, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
+import { $, $$, state, api, toast, refreshErrors, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit, trapFocus, releaseFocus } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
 import { usageLine, usageNotice, forecastLine, sparkline } from "./usage.js";
@@ -109,6 +109,7 @@ export async function openAgentsPanel() {
   if (!state.agents) await loadAgents();
   renderAgentsPanel(state.agents);
   $("#agents-modal").hidden = false;
+  trapFocus($("#agents-modal"));
   clearInterval(agentsClock);
   agentsClock = setInterval(tickAgentsElapsed, 60000);
   loadAgents();
@@ -119,6 +120,7 @@ export function closeAgentsPanel() {
   clearInterval(agentsClock);
   agentsClock = null;
   $("#agents-modal").hidden = true;
+  releaseFocus($("#agents-modal"));
   catchUpBoard();
 }
 

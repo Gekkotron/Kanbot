@@ -228,6 +228,72 @@ export function errorReporter(show) {
 
 export const refreshErrors = errorReporter((msg) => toast(msg, "err"));
 
+// ----------------------------------------------------------- Focus trap
+//
+// Every dialog calls trapFocus(modal) once shown and releaseFocus(modal) when
+// it closes. While open, Tab and Shift+Tab wrap inside the top open dialog
+// (one opened over another traps only itself), and closing gives focus back to
+// what had it when the dialog opened, such as the card that opened it.
+
+export const FOCUSABLE = [
+  "a[href]", "button:not([disabled])", "input:not([disabled]):not([type=hidden])",
+  "select:not([disabled])", "textarea:not([disabled])", "[tabindex]:not([tabindex='-1'])",
+].join(", ");
+
+// The elements of `root` that Tab can reach: matching and rendered.
+export function focusables(root) {
+  return Array.from(root.querySelectorAll(FOCUSABLE)).filter((el) => el.getClientRects().length > 0);
+}
+
+// Where a Tab (Shift+Tab when `backward`) from `current` goes among `items`:
+// the other end when it would leave them, the first (last) when focus is
+// outside them, else null and the browser moves focus itself.
+export function nextFocus(items, current, backward) {
+  if (!items.length) return null;
+  const first = items[0];
+  const last = items[items.length - 1];
+  const i = items.indexOf(current);
+  if (i === -1) return backward ? last : first;
+  if (backward && i === 0) return last;
+  if (!backward && i === items.length - 1) return first;
+  return null;
+}
+
+const traps = [];  // [{ modal, opener }], the last one opened on top
+
+function onTrapKey(e) {
+  if (e.key !== "Tab") return;
+  const top = traps.findLast((t) => !t.modal.hidden);
+  if (!top) return;
+  const items = focusables(top.modal);
+  const panel = top.modal.querySelector(".modal__panel") || top.modal;
+  const target = items.length ? nextFocus(items, document.activeElement, e.shiftKey) : panel;
+  if (!target) return;
+  e.preventDefault();
+  target.focus();
+}
+
+export function trapFocus(modal) {
+  if (traps.some((t) => t.modal === modal)) return;
+  const d = document;
+  if (!traps.length) d.addEventListener("keydown", onTrapKey);
+  traps.push({ modal, opener: d.activeElement });
+  if (!modal.contains(d.activeElement)) {
+    const panel = modal.querySelector(".modal__panel") || modal;
+    panel.focus({ preventScroll: true });
+  }
+}
+
+export function releaseFocus(modal) {
+  const i = traps.findIndex((t) => t.modal === modal);
+  if (i === -1) return;
+  const [{ opener }] = traps.splice(i, 1);
+  if (!traps.length) document.removeEventListener("keydown", onTrapKey);
+  if (opener && opener.isConnected && typeof opener.focus === "function") {
+    opener.focus({ preventScroll: true });
+  }
+}
+
 // ----------------------------------------------------------- Event bus
 //
 // Modules that cannot import each other (board <-> task-modal <-> live) talk
