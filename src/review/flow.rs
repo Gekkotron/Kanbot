@@ -236,6 +236,10 @@ impl<'a> Run<'a> {
             ClaudeError::Unavailable => Stop::Block("review: claude CLI not found".into()),
             ClaudeError::Timeout => Stop::Block("review: claude timed out".into()),
             ClaudeError::Spawn(e) => Stop::Crash(format!("claude could not start: {e}")),
+            ClaudeError::Limited(t) | ClaudeError::TooLarge(t) | ClaudeError::Rejected(t) => {
+                Stop::Block(t)
+            }
+            ClaudeError::Network(t) => Stop::Crash(t),
         })
     }
 

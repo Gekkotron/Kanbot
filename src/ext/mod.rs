@@ -3,12 +3,17 @@
 //! the review phase adds `claude`, the PR calls of `gh` and the PR checkout. [`load`] reads
 //! the machine's load, which needs no process but is faked the same way.
 
+pub mod agent;
 pub mod awake;
+pub mod chat_api;
+pub mod chat_api_http;
 pub mod checkout;
 pub mod claude;
 pub mod claude_auth;
 pub mod cmd;
+pub mod codex;
 pub mod fake;
+pub mod gemini;
 pub mod gh;
 pub mod gh_net;
 pub mod gh_pr;
