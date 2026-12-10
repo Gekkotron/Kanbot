@@ -615,11 +615,17 @@ parts come from variables, not constants:
   origin is a known GitHub repo (`git -C <path> remote get-url origin`, read once per project
   per sweep) the first candidate of that repo, else the first candidate; none, or not a GitHub
   PR URL -> skipped. So a card with PRs in two repos counts as merged only when the project
-  repo's PR is. `gh pr view <url> --json state` == `MERGED` (an error or another state changes
-  nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
+  repo's PR is. The card's memo `pr_denied` (A.1.3 step 5) is shared with the sync: while it is
+  under 1 h old the PR is not read (no gh call, nothing logged). `gh pr view <url> --json state`
+  == `MERGED` (an error or another state changes nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
   comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
   columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
   then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
+  A gh error saying the account cannot see the repository (as A.1.3 step 5 classifies it) sets
+  the memo's `pr_denied` to the time (a card without a memo gets one) and logs one WARN; the
+  first refusal of an episode (`pr_denied` empty) posts A.1.3 step 5's comment once, actor
+  `agent:review`. A read that works clears `pr_denied`. Any other gh error logs a WARN and is
+  retried on the next sweep.
 - Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the merged-PR
   sweep and the GitHub sweep, while automation is not paused, looks at every unarchived Testing
   and UAT card of every (unarchived) project, Auto-merge or not, that has no PR (no agent status
@@ -1151,7 +1157,7 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
     when it differs from the previous pass of the same kind;
   - sync: worker found or re-opened, worktree cleanup (`sync: <card>: worktree <name>
     <result>`), PR lookup failures (once an hour per card when the account cannot see the
-    repository);
+    repository, for the sync and the merged-PR sweep alike);
   - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
     `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
     `review retry: <card>: back to Testing, review submitted`;
