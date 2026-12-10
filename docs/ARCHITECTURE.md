@@ -100,6 +100,7 @@ src/
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
+  usage.rs                the usage gate: Claude subscription usage holds or slows new work
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -126,6 +127,7 @@ src/
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
+    usage.rs              usage gate rules: hold, pace cap, the usage answer parsed
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
     mod.rs                pool, `BEGIN IMMEDIATE` tx helper
@@ -168,6 +170,7 @@ src/
     agents.rs             `GET /api/agents`: worker slots and board jobs
     review.rs             `POST /api/tasks/{id}/review`
     stats.rs              `GET /api/stats`
+    usage.rs              `GET /api/usage`: the usage gate
     system.rs             `/api/system/*`: claude login helpers, native pickers
     system_update.rs      `/api/system/update`: start the self-update, report it
     worker_log.rs         `GET /api/tasks/{id}/worker/log`
@@ -266,6 +269,7 @@ src/
     gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot
     load.rs               the 1-minute load average and the CPU count (no process; faked in tests)
+    usage.rs              Claude usage: the login token (keychain or file), then `curl` the usage endpoint
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
     claude_auth.rs        binary lookup, auth

@@ -1,0 +1,232 @@
+use super::*;
+use crate::ext::usage::FakeUsage;
+
+/// Unix seconds of the test's "now" (2027-01-15T08:00:00Z).
+const NOW: i64 = 1_800_000_000;
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+/// An answer with the 5-hour window at `p5` % resetting in `in5` s and the week at `pw` %.
+fn body(p5: f64, in5: i64, pw: f64) -> String {
+    let t = |d: i64| format_iso(DateTime::from_timestamp(NOW + d, 0).unwrap());
+    format!(
+        r#"{{"five_hour":{{"utilization":{p5},"utilization_precise":{p5},"resets_at":"{}"}},
+            "seven_day":{{"utilization":{pw},"resets_at":"{}"}}}}"#,
+        t(in5),
+        t(86_400)
+    )
+}
+
+fn gate(r: Result<String, String>) -> (Arc<FakeUsage>, UsageGate, Hub) {
+    let fake = Arc::new(FakeUsage::new(r));
+    let hub = Hub::new();
+    let g = UsageGate::new(Arc::clone(&fake) as Arc<dyn UsageSource>, hub.clone());
+    (fake, g, hub)
+}
+
+fn limits(h5: i64, hw: i64, pace: bool) -> Settings {
+    let mut s = Settings::defaults(None);
+    s.usage_hold_5h = h5;
+    s.usage_hold_week = hw;
+    s.usage_pace = pace;
+    s
+}
+
+#[test]
+fn nothing_is_read_while_no_rule_is_on_and_nobody_looks() {
+    let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
+    g.refresh_at(&limits(0, 0, false), Instant::now(), NOW);
+    assert_eq!(fake.calls(), 0);
+}
+
+#[test]
+fn a_rule_that_is_on_makes_it_read() {
+    let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
+    g.refresh_at(&limits(90, 0, false), Instant::now(), NOW);
+    assert_eq!(fake.calls(), 1);
+}
+
+#[test]
+fn the_board_looking_makes_it_read_for_ten_minutes() {
+    let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
+    let s = limits(0, 0, false);
+    let t0 = Instant::now();
+    g.asked_at(t0);
+    g.refresh_at(&s, t0, NOW);
+    assert_eq!(fake.calls(), 1);
+    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    assert_eq!(fake.calls(), 2, "still within 10 minutes of the look");
+    g.refresh_at(&s, t0 + secs(601), NOW + 601);
+    assert_eq!(fake.calls(), 2, "the look is older than 10 minutes");
+}
+
+#[test]
+fn reads_are_five_minutes_apart_failures_included() {
+    let (fake, g, _h) = gate(Err("boom".into()));
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, t0 + secs(299), NOW + 299);
+    assert_eq!(fake.calls(), 1, "a failed read counts");
+    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    assert_eq!(fake.calls(), 2);
+}
+
+#[test]
+fn one_read_at_a_time() {
+    let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
+    g.busy.store(true, Ordering::SeqCst);
+    g.refresh_at(&limits(90, 98, true), Instant::now(), NOW);
+    assert_eq!(fake.calls(), 0);
+    g.busy.store(false, Ordering::SeqCst);
+    g.refresh_at(&limits(90, 98, true), Instant::now(), NOW);
+    assert_eq!(fake.calls(), 1);
+    assert!(!g.busy.load(Ordering::SeqCst), "released after the read");
+}
+
+#[test]
+fn a_reading_holds_from_the_cache() {
+    let (fake, g, _h) = gate(Ok(body(92.0, 3600, 10.0)));
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    assert_eq!(
+        g.hold_at(&s, t0, NOW),
+        None,
+        "unknown before the first read"
+    );
+    g.refresh_at(&s, t0, NOW);
+    assert_eq!(
+        g.hold_at(&s, t0, NOW).as_deref(),
+        Some("held: 5-hour usage 92% >= 90%")
+    );
+    assert_eq!(g.hold_at(&limits(0, 0, true), t0, NOW), None, "limits off");
+    // After the reset the window counts as 0 %.
+    assert_eq!(g.hold_at(&s, t0, NOW + 3601), None);
+    assert_eq!(fake.calls(), 1, "hold never reads");
+}
+
+#[test]
+fn the_pace_cap_comes_from_the_cache() {
+    // 60 % used 2 h into the window: on pace for 150 %.
+    let (_f, g, _h) = gate(Ok(body(60.0, 3 * 3600, 10.0)));
+    let mut s = limits(90, 98, true);
+    s.max_workers_total = 4;
+    let t0 = Instant::now();
+    g.refresh_at(&s, t0, NOW);
+    let cap = g.cap_at(&s, 4, t0, NOW).expect("capped");
+    assert_eq!((cap.cap, cap.of), (2, 4));
+    assert_eq!(g.cap_at(&limits(90, 98, false), 4, t0, NOW), None);
+}
+
+#[test]
+fn a_reading_older_than_thirty_minutes_is_unknown() {
+    let (_f, g, _h) = gate(Ok(body(99.0, 3600, 99.0)));
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    g.refresh_at(&s, t0, NOW);
+    assert!(g.hold_at(&s, t0 + secs(1800), NOW + 1800).is_some());
+    assert_eq!(g.hold_at(&s, t0 + secs(1801), NOW + 1801), None);
+    assert_eq!(g.cap_at(&s, 4, t0 + secs(1801), NOW + 1801), None);
+    let v = g.public_at(&s, t0 + secs(1801), NOW + 1801);
+    assert_eq!(
+        (v["five_hour"].clone(), v["week"].clone()),
+        (Value::Null, Value::Null)
+    );
+    assert_eq!(v["hold"], Value::Null);
+    assert_eq!(v["checked_at"], json!("2027-01-15T08:00:00+00:00"));
+}
+
+#[test]
+fn an_error_is_kept_and_shown_and_holds_nothing() {
+    let (fake, g, _h) = gate(Err("the Claude login has expired".into()));
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    g.refresh_at(&s, t0, NOW);
+    assert_eq!(g.hold_at(&s, t0, NOW), None);
+    let v = g.public_at(&s, t0, NOW);
+    assert_eq!(v["error"], json!("the Claude login has expired"));
+    assert_eq!(v["checked_at"], Value::Null);
+    // A junk answer is an error too, and a later good one clears it and keeps the old one
+    // while the next read fails.
+    fake.set(Ok(body(50.0, 3600, 5.0)));
+    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    assert_eq!(
+        g.public_at(&s, t0 + secs(300), NOW + 300)["error"],
+        Value::Null
+    );
+    fake.set(Ok("not json".into()));
+    g.refresh_at(&s, t0 + secs(600), NOW + 600);
+    let v = g.public_at(&s, t0 + secs(600), NOW + 600);
+    assert_eq!(v["error"], json!("unexpected usage answer"));
+    assert_eq!(
+        v["five_hour"]["pct"],
+        json!(50.0),
+        "the last good reading stays"
+    );
+}
+
+#[test]
+fn a_change_publishes_autopilot_and_only_a_change() {
+    let (fake, g, hub) = gate(Ok(body(50.0, 3600, 10.0)));
+    let mut live = hub.subscribe();
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    g.refresh_at(&s, t0, NOW);
+    assert!(live.try_recv().is_err(), "no hold, no change");
+    fake.set(Ok(body(95.0, 3600, 10.0)));
+    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    assert_eq!(live.try_recv().unwrap(), json!({"type": "autopilot"}));
+    g.refresh_at(&s, t0 + secs(600), NOW + 600);
+    assert!(live.try_recv().is_err(), "still the same hold");
+    fake.set(Ok(body(20.0, 3600, 10.0)));
+    g.refresh_at(&s, t0 + secs(900), NOW + 900);
+    assert_eq!(
+        live.try_recv().unwrap(),
+        json!({"type": "autopilot"}),
+        "released"
+    );
+}
+
+#[test]
+fn public_has_the_documented_shape() {
+    let (_f, g, _h) = gate(Ok(body(60.0, 3 * 3600, 18.25)));
+    let mut s = limits(90, 98, true);
+    s.max_workers_total = 4;
+    let t0 = Instant::now();
+    assert_eq!(
+        g.public_at(&s, t0, NOW),
+        json!({
+            "five_hour": null, "week": null, "hold": null, "cap": null,
+            "error": null, "checked_at": null,
+            "limits": {"hold_5h": 90, "hold_week": 98, "pace": true},
+        }),
+        "before any read"
+    );
+    g.refresh_at(&s, t0, NOW);
+    assert_eq!(
+        g.public_at(&s, t0, NOW),
+        json!({
+            "five_hour": {"pct": 60.0, "resets_at": "2027-01-15T11:00:00+00:00"},
+            "week": {"pct": 18.3, "resets_at": "2027-01-16T08:00:00+00:00"},
+            "hold": null,
+            "cap": {"cap": 2, "of": 4, "projected": 150.0,
+                    "text": "5-hour usage on pace for 150% (60% used, 2h00 into the window): at most 2 of 4 workers"},
+            "error": null,
+            "checked_at": "2027-01-15T08:00:00+00:00",
+            "limits": {"hold_5h": 90, "hold_week": 98, "pace": true},
+        })
+    );
+}
+
+#[test]
+fn an_off_gate_never_holds() {
+    let g = UsageGate::off();
+    let s = limits(1, 1, true);
+    g.asked();
+    g.refresh(&s);
+    assert_eq!(g.hold(&s), None);
+    assert_eq!(g.cap(&s, 4), None);
+    assert_eq!(g.public(&s)["error"], json!("usage is not read here"));
+}

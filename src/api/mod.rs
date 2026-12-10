@@ -23,6 +23,7 @@ mod system;
 mod system_update;
 mod task_extras;
 mod tasks;
+mod usage;
 mod worker_log;
 
 use std::path::PathBuf;
@@ -52,6 +53,7 @@ use crate::review::queue::ReviewService;
 use crate::selfupdate::{UpdateEnv, Updater};
 use crate::store::DefaultProject;
 use crate::store::Store;
+use crate::usage::UsageGate;
 
 /// Settings the handlers read, resolved once at start-up.
 #[derive(Debug, Clone)]
@@ -156,6 +158,8 @@ pub struct AppState {
     pub updater: Arc<Updater>,
     /// The load hold shared by the dispatcher and the review queue (`crate::load`).
     pub load: Arc<LoadGate>,
+    /// The Claude usage gate shared by the dispatcher and the review queue (`crate::usage`).
+    pub usage: Arc<UsageGate>,
 }
 
 impl AppState {
@@ -164,6 +168,7 @@ impl AppState {
         AppState {
             store,
             load: Arc::new(LoadGate::system(hub.clone())),
+            usage: UsageGate::off(),
             hub,
             kick: Arc::new(Notify::new()),
             hooks: Arc::new(NoHooks),
@@ -182,6 +187,11 @@ impl AppState {
 
     pub fn with_load(mut self, load: Arc<LoadGate>) -> Self {
         self.load = load;
+        self
+    }
+
+    pub fn with_usage(mut self, usage: Arc<UsageGate>) -> Self {
+        self.usage = usage;
         self
     }
 
@@ -273,6 +283,7 @@ pub fn router(state: AppState) -> Router {
         .merge(stats::routes())
         .merge(system::routes())
         .merge(system_update::routes())
+        .merge(usage::routes())
         .merge(worker_log::routes())
         .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
@@ -333,6 +344,8 @@ mod tests_task_extras;
 mod tests_tasks;
 #[cfg(test)]
 mod tests_update;
+#[cfg(test)]
+mod tests_usage;
 #[cfg(test)]
 mod tests_worker_log;
 #[cfg(test)]
