@@ -128,6 +128,7 @@ src/
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
     usage.rs              usage gate rules: hold, the agent cap's text, the usage answer parsed
+    review_usage.rs       the tokens of one review-runner claude call: checks, log line
     usage_forecast.rs     usage forecast: burn rate, forecast at the reset, the agent cap controller
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
@@ -155,6 +156,7 @@ src/
     command_ops.rs        review job queue and dedupe tables, writes
     import.rs             one-time import of the JSON worker files
     stats_rows.rs         raw facts for the statistics page
+    review_usage.rs       `review_usage`: tokens per review call, card sums, top cards
   api/                    axum routers
     mod.rs                `AppState`, router assembly
     errors.rs             one error type -> status + `{"detail": ...}`
@@ -171,6 +173,7 @@ src/
     autopilot.rs          sync and dispatcher status, manual run
     agents.rs             `GET /api/agents`: worker slots and board jobs
     review.rs             `POST /api/tasks/{id}/review`
+    review_usage.rs       `POST /api/tasks/{id}/review-usage`: the runner's tokens per call
     stats.rs              `GET /api/stats`
     usage.rs              `GET /api/usage`: the usage gate
     system.rs             `/api/system/*`: claude login helpers, native pickers
@@ -248,6 +251,7 @@ src/
     clock.rs              time for the runner, faked in tests
     ci.rs                 waiting for CI, re-running jobs that never got a runner
     fix.rs                fix rounds
+    usage_log.rs          each claude call's tokens: a log line and a board row
     merge.rs              merge step and auto-merge gate
     deps.rs               dependency install in the PR checkout
     board.rs              REST client, as `agent:review`
@@ -276,6 +280,7 @@ src/
     usage.rs              Claude usage: the login token (keychain or file), then `curl` the usage endpoint
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
+    claude_usage.rs       the token usage in claude's JSON answer
     claude_auth.rs        binary lookup, auth
     picker.rs             osascript, zenity
     awake.rs              caffeinate, systemd-inhibit
@@ -358,6 +363,12 @@ Additive only.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
   array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
   per-card sync memo.
+- `review_usage` (Kanbot, added to v14 later, `CREATE TABLE IF NOT EXISTS`): one row per
+  claude call of the review runner: `id` INTEGER PK, `task_id` FK cascade (indexed), `ts`
+  (indexed), `kind` (review|fix|merge), `round`, `model`, `input_tokens`, `output_tokens`,
+  `cache_read_tokens`, `cache_creation_tokens`, `cost_usd` (NULL when not reported),
+  `num_turns`. The version stays 14: an older server ignores the table, and its card delete
+  still removes the rows.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
   `<data dir>/*-main-agent-state.json` files exist (the JSON worker files of an existing

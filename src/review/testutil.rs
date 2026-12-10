@@ -14,6 +14,7 @@ use super::board::Board;
 use super::config::ReviewConfig;
 use super::deps::Installer;
 use super::flow::{Clock, Run, Tools};
+use crate::domain::review_usage::ReviewCall;
 use crate::ext::FakeCmd;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::Claude;
@@ -138,6 +139,8 @@ pub struct FakeBoard {
     /// `(to, comment, expected_from)` of each move asked for.
     pub moves: Mutex<Vec<(String, String, String)>>,
     pub move_result: Mutex<Result<bool, String>>,
+    /// Each call's tokens posted to the board.
+    pub usage: Mutex<Vec<ReviewCall>>,
 }
 
 pub fn card(status: &str) -> Value {
@@ -159,6 +162,7 @@ impl FakeBoard {
             comments: Mutex::default(),
             moves: Mutex::default(),
             move_result: Mutex::new(Ok(true)),
+            usage: Mutex::default(),
         }
     }
 }
@@ -182,6 +186,10 @@ impl Board for FakeBoard {
             .unwrap()
             .push((to.into(), comment.into(), from.into()));
         self.move_result.lock().unwrap().clone()
+    }
+
+    fn review_usage(&self, _id: &str, call: &ReviewCall) {
+        self.usage.lock().unwrap().push(call.clone());
     }
 }
 
