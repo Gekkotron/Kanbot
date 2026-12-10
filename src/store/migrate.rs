@@ -74,6 +74,14 @@ CREATE INDEX IF NOT EXISTS idx_review_usage_task ON review_usage(task_id);
 CREATE INDEX IF NOT EXISTS idx_review_usage_ts ON review_usage(ts);
 ";
 
+/// Indexes `GET /api/stats` reads through (docs/BEHAVIOR.md, B.1.2): the moves in id
+/// order, and the `✅ merged #` rows. Created on every open; an older server ignores them.
+const STATS_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS idx_history_action ON task_history(action, id);
+CREATE INDEX IF NOT EXISTS idx_history_merged ON task_history(id)
+    WHERE comment LIKE '✅ merged #%';
+";
+
 /// The project a fresh database starts with (`KANBAN_DEFAULT_PROJECT_*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultProject {
@@ -141,6 +149,8 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     // Kanbot's auto-refill (A.1.8): additive, off by default, so an older server still runs.
     add_column(&tx, "projects", "auto_refill", "INTEGER NOT NULL DEFAULT 0")?;
     add_column(&tx, "projects", "refill_min", "INTEGER NOT NULL DEFAULT 5")?;
+    // Kanbot: indexes for the statistics page, so it reads only the rows it counts.
+    tx.execute_batch(STATS_INDEXES)?;
     bump(&tx, 14)?;
     tx.commit()?;
     Ok(())

@@ -80,6 +80,10 @@ pub enum Command {
         /// SQLite file (default: KANBAN_DB, else <data dir>/tasks.db).
         #[arg(long, value_name = "PATH")]
         db: Option<PathBuf>,
+        /// First delete the comments, other non-move history, finished worker rows and
+        /// worker sync memo of cards archived more than N days ago (moves are kept).
+        #[arg(long, value_name = "N")]
+        prune_archived_days: Option<u32>,
     },
     /// Install, remove or inspect the background service (launchd or systemd).
     Service {

@@ -140,7 +140,7 @@ kanbot service install        # launchd on macOS, a systemd user unit on Linux
 | `kanbot mcp` | MCP server over stdio, for one agent |
 | `kanbot connect` | Wire a repository's agents to the board |
 | `kanbot review <card> <mode>` | The review runner (started by the board) |
-| `kanbot doctor` · `kanbot vacuum` | Check and compact the database |
+| `kanbot doctor` · `kanbot vacuum [--prune-archived-days N]` | Check and compact the database; optionally drop old archived cards' comments and worker rows |
 | `kanbot service install\|uninstall\|status` | Run the board at login |
 
 ## Configuration

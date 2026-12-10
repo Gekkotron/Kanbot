@@ -14,6 +14,10 @@ use serde_json::{Map, Value, json};
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::zone::Zone;
 
+#[path = "stats_parts.rs"]
+mod parts;
+use parts::{Part, Parts};
+
 pub const METRICS: [&str; 5] = [
     "cards_done",
     "workers_started",
@@ -131,38 +135,30 @@ struct Facts {
     running: i64,
 }
 
-fn card_finished(
-    tid: &str,
-    moves: &HashMap<String, Vec<(DateTime<Utc>, String)>>,
-    rows: &Rows,
-) -> bool {
+/// Card -> its moves (time, to_status), oldest first.
+type CardMoves<'a> = HashMap<&'a str, Vec<(DateTime<Utc>, &'a str)>>;
+
+fn card_finished(tid: &str, moves: &CardMoves, rows: &Rows) -> bool {
     let Some(last) = moves.get(tid).and_then(|m| m.last()) else {
         return false;
     };
-    OVER.contains(&last.1.as_str()) || (last.1 == "testing" && rows.pr_cards.contains(tid))
+    OVER.contains(&last.1) || (last.1 == "testing" && rows.pr_cards.contains(tid))
 }
 
-fn facts(rows: &Rows, slots: &[Slot], only: Option<&str>, now: DateTime<Utc>) -> Facts {
-    let keep = |pid: &str| only.is_none_or(|p| p == pid);
+fn facts(part: &Part, rows: &Rows, now: DateTime<Utc>) -> Facts {
     let mut f = Facts::default();
     let mut first_testing: HashMap<&str, DateTime<Utc>> = HashMap::new();
-    let mut moves: HashMap<String, Vec<(DateTime<Utc>, String)>> = HashMap::new();
-    for m in &rows.moves {
-        let Some(t) = parse_iso(&m.ts).filter(|_| keep(&m.project_id)) else {
-            continue;
-        };
-        moves
-            .entry(m.task_id.clone())
-            .or_default()
-            .push((t, m.to_status.clone()));
-        match m.to_status.as_str() {
+    let mut moves: CardMoves = HashMap::new();
+    for &(tid, t, to) in &part.moves {
+        moves.entry(tid).or_default().push((t, to));
+        match to {
             "done" => f
                 .cards_done
-                .entry(m.task_id.clone())
+                .entry(tid.to_string())
                 .or_default()
                 .push((t, true)),
             "testing" => {
-                first_testing.entry(&m.task_id).or_insert(t);
+                first_testing.entry(tid).or_insert(t);
             }
             _ => {}
         }
@@ -172,12 +168,10 @@ fn facts(rows: &Rows, slots: &[Slot], only: Option<&str>, now: DateTime<Utc>) ->
             f.opened.insert(tid.to_string(), vec![(t, false)]);
         }
     }
-    for m in &rows.merged {
-        if let Some(t) = parse_iso(&m.ts).filter(|_| keep(&m.project_id)) {
-            f.merged
-                .entry(m.task_id.clone())
-                .or_insert_with(|| vec![(t, true)]);
-        }
+    for &(tid, t) in &part.merged {
+        f.merged
+            .entry(tid.to_string())
+            .or_insert_with(|| vec![(t, true)]);
     }
     for tid in &rows.pr_cards {
         if let (false, Some(done)) = (f.merged.contains_key(tid), f.cards_done.get(tid)) {
@@ -185,10 +179,7 @@ fn facts(rows: &Rows, slots: &[Slot], only: Option<&str>, now: DateTime<Utc>) ->
             f.merged.insert(tid.clone(), vec![(first, false)]);
         }
     }
-    for (i, s) in slots.iter().enumerate() {
-        let Some(start) = parse_iso(&s.started).filter(|_| keep(&s.project_id)) else {
-            continue;
-        };
+    for (i, &(s, start)) in part.slots.iter().enumerate() {
         f.workers.insert(i.to_string(), vec![(start, true)]);
         if s.running && !card_finished(&s.task_id, &moves, rows) {
             f.running += 1;
@@ -200,10 +191,10 @@ fn facts(rows: &Rows, slots: &[Slot], only: Option<&str>, now: DateTime<Utc>) ->
             continue;
         }
         let next = moves
-            .get(&s.task_id)
+            .get(s.task_id.as_str())
             .into_iter()
             .flatten()
-            .find(|(t, st)| *t > start && FINISH.contains(&st.as_str()))
+            .find(|(t, st)| *t > start && FINISH.contains(st))
             .map(|(t, _)| *t);
         let end = next.unwrap_or_else(|| {
             // No known end: a zero-length, inexact interval.
@@ -313,7 +304,13 @@ pub fn compute(
             _ => (None, None),
         }
     };
-    let all = facts(rows, slots, project_id, now);
+    let parts = Parts::new(rows, slots);
+    let none = Part::default();
+    let of = |id: &str| facts(parts.of(id).unwrap_or(&none), rows, now);
+    let all = match project_id {
+        Some(p) => of(p),
+        None => facts(&parts.all, rows, now),
+    };
     let by_period = |f: &Facts| -> Map<String, Value> {
         PERIODS
             .iter()
@@ -343,10 +340,7 @@ pub fn compute(
     } else {
         projects
             .iter()
-            .map(|(id, name)| {
-                let pf = facts(rows, slots, Some(id), now);
-                json!({"id": id, "name": name, "totals": by_period(&pf)})
-            })
+            .map(|(id, name)| json!({"id": id, "name": name, "totals": by_period(&of(id))}))
             .collect()
     };
     json!({
