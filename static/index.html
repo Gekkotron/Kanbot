@@ -128,11 +128,13 @@
   <!-- ========== Task detail modal ========== -->
   <div class="modal modal--task" id="modal" hidden>
     <div class="modal__backdrop"></div>
-    <div class="modal__panel td" id="m-panel" role="dialog" aria-modal="true" aria-labelledby="m-title">
+    <div class="modal__panel td" id="m-panel" role="dialog" aria-modal="true" aria-labelledby="m-title" tabindex="-1">
       <header class="td__head">
         <div class="td__bar">
           <button type="button" class="td__id" id="m-id">T-???</button>
-          <span class="td__status" id="m-status">…</span>
+          <label class="td__status" id="m-status-pill" title="Move the card to another column">
+            <select id="m-status" aria-label="Status (moves the card)"></select>
+          </label>
           <span class="td__flag" id="m-archived" hidden>Archived</span>
           <button class="btn btn--icon" data-close aria-label="Close">×</button>
         </div>
@@ -292,9 +294,9 @@
   <!-- ========== New task modal ========== -->
   <div class="modal" id="new-modal" hidden>
     <div class="modal__backdrop"></div>
-    <div class="modal__panel">
+    <div class="modal__panel" role="dialog" aria-modal="true" aria-labelledby="n-dialog-title" tabindex="-1">
       <header class="modal__head">
-        <span class="task-id">New task</span>
+        <span class="task-id" id="n-dialog-title">New task</span>
         <span class="chip chip--status" id="n-proj-chip">—</span>
         <button class="btn btn--icon" data-close-new aria-label="Close">×</button>
       </header>
@@ -366,7 +368,7 @@
   <!-- ========== Statistics ========== -->
   <div class="modal" id="stats-modal" hidden>
     <div class="modal__backdrop" data-close-stats></div>
-    <div class="modal__panel stats-panel" role="dialog" aria-modal="true" aria-labelledby="stats-title">
+    <div class="modal__panel stats-panel" role="dialog" aria-modal="true" aria-labelledby="stats-title" tabindex="-1">
       <header class="modal__head">
         <span class="task-id" id="stats-title">Statistics</span>
         <select class="stats__project" id="stats-project" aria-label="Project">
@@ -387,9 +389,9 @@
   <!-- ========== Agents panel ========== -->
   <div class="modal modal--right" id="agents-modal" hidden>
     <div class="modal__backdrop" data-close-agents></div>
-    <div class="modal__panel agents-panel">
+    <div class="modal__panel agents-panel" role="dialog" aria-modal="true" aria-labelledby="agents-title" tabindex="-1">
       <header class="modal__head">
-        <span class="task-id">Agents</span>
+        <span class="task-id" id="agents-title">Agents</span>
         <button class="btn btn--icon" data-close-agents aria-label="Close">×</button>
       </header>
       <div class="modal__body" id="agents-body"></div>
@@ -399,9 +401,9 @@
   <!-- ========== Settings modal (agent limits) ========== -->
   <div class="modal" id="settings-modal" hidden>
     <div class="modal__backdrop"></div>
-    <div class="modal__panel modal__panel--narrow">
+    <div class="modal__panel modal__panel--narrow" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
       <header class="modal__head">
-        <span class="task-id">Settings</span>
+        <span class="task-id" id="settings-title">Settings</span>
         <button class="btn btn--icon" data-close-settings aria-label="Close">×</button>
       </header>
       <div class="modal__body">
@@ -510,7 +512,7 @@
   <!-- ========== Project modal (create + edit) ========== -->
   <div class="modal" id="proj-modal" hidden>
     <div class="modal__backdrop"></div>
-    <div class="modal__panel modal__panel--narrow">
+    <div class="modal__panel modal__panel--narrow" role="dialog" aria-modal="true" aria-labelledby="proj-modal-title" tabindex="-1">
       <header class="modal__head">
         <span class="task-id" id="proj-modal-title">New project</span>
         <button class="btn btn--icon" data-close-proj aria-label="Close">×</button>

@@ -17,6 +17,7 @@
   backdrop-filter: blur(2px);
 }
 
+.modal__panel:focus { outline: none; }  /* focused on open (focus trap) */
 .modal__panel {
   position: relative;
   width: min(680px, 92vw);

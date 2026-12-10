@@ -8,6 +8,7 @@ import { nextStepHTML } from "./next-step.js";
 import { blockedReasonLine, blockedReasonTitle, recheckBlocked } from "./blocked.js";
 import { navigateTo } from "./router.js";
 import { updateNeedsMe, loadProjects } from "./sidebar.js";
+import { onActivate, focusKey, findFocusTarget } from "./board-keys.js";
 
 let renderedProject = null;  // project whose board is on screen
 
@@ -27,6 +28,7 @@ export function render(board) {
   renderedProject = drawn;
   const scrollLeft = sameProject ? root.scrollLeft : 0;
   const colScroll = sameProject ? saveColumnScroll() : new Map();
+  const refocus = sameProject ? focusKey(document.activeElement) : null;
   root.innerHTML = "";
   let total = 0;
   let visible = 0;
@@ -36,13 +38,12 @@ export function render(board) {
     const colEl = document.createElement("section");
     colEl.className = "col";
     colEl.dataset.status = col.id;
-    if (isColEffectivelyCollapsed(col.id, list.length > 0)) {
-      colEl.classList.add("is-collapsed");
-    }
+    const collapsed = isColEffectivelyCollapsed(col.id, list.length > 0);
+    if (collapsed) colEl.classList.add("is-collapsed");
     colEl.innerHTML = `
       <header class="col__head">
-        <span class="col__chevron">▾</span>
-        <span class="col__title">${escapeHTML(col.title)}</span>
+        <span class="col__chevron" aria-hidden="true">▾</span>
+        <span class="col__title" data-col="${col.id}" role="button" tabindex="0" aria-expanded="${!collapsed}">${escapeHTML(col.title)}</span>
         <span class="col__count">${list.length}</span>
         ${col.id === "blocked" && list.length > 0 ? `<button class="col__recheck" title="Recheck the blocked cards: a merged PR moves its card to Done, a review stopped by a transient failure restarts now">↻ Recheck</button>` : ""}
         <button class="col__quickadd" title="Quick add (n)" aria-label="Add">+</button>
@@ -71,6 +72,7 @@ export function render(board) {
       if (e.target.closest(".col__quickadd, .col__recheck")) return;
       toggleColCollapse(col.id, list.length > 0);
     });
+    onActivate(colEl.querySelector(".col__title"), () => toggleColCollapse(col.id, list.length > 0));
     const recheck = colEl.querySelector(".col__recheck");
     if (recheck) {
       recheck.addEventListener("click", (e) => {
@@ -91,6 +93,8 @@ export function render(board) {
   }
   root.scrollLeft = scrollLeft;
   restoreColumnScroll(colScroll);
+  const again = findFocusTarget(root, refocus);
+  if (again) again.focus({ preventScroll: true });
   // stats
   renderTaskCount(visible, total);
 }
@@ -184,6 +188,9 @@ export function cardEl(t) {
     div.style.setProperty("--trace-delay", `-${Date.now() % TRACE_MS}ms`);
   }
   div.dataset.taskId = t.id;
+  div.tabIndex = 0;
+  div.setAttribute("role", "button");
+  div.setAttribute("aria-label", `${t.id}: ${t.title}`);
   const running = (t.running || []).length > 0;
   const age = AGE_COLUMNS.has(t.status) && t.moved_at ? ageLabel(t.moved_at) : "";
   div.innerHTML = `
@@ -219,6 +226,7 @@ export function cardEl(t) {
     if (state.isDragging) return;
     emit("task:open", t.id);
   });
+  onActivate(div, () => emit("task:open", t.id));
   return div;
 }
 
@@ -263,7 +271,11 @@ export function toggleColCollapse(colId, hasTasks) {
   saveCollapsed();
 
   const colEl = $(`.col[data-status="${colId}"]`);
-  if (colEl) colEl.classList.toggle("is-collapsed");
+  if (colEl) {
+    const collapsed = colEl.classList.toggle("is-collapsed");
+    const title = colEl.querySelector(".col__title");
+    if (title) title.setAttribute("aria-expanded", String(!collapsed));
+  }
 }
 
 // ----------------------------------------------------------- Quick-add

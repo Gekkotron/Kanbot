@@ -1,7 +1,7 @@
 /* The card dialog: opening, live refresh, saving, links, comments, approve, archive. */
 
 import { catchUpBoard, loadBoard } from "./board.js";
-import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage } from "./core.js";
+import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage, escapeHTML, trapFocus, releaseFocus } from "./core.js";
 import { cancelDictation } from "./mic.js";
 import { parseTaskRoute } from "./router.js";
 import { loadProjects } from "./sidebar.js";
@@ -55,6 +55,37 @@ export function approveErrorText(id, err) {
   return err.message.startsWith("HTTP 409") ? `${id} was moved meanwhile, not approved` : `Error: ${err.message}`;
 }
 
+export function moveErrorText(id, err) {
+  return err.message.startsWith("HTTP 409") ? `${id} was moved meanwhile, not moved` : `Error: ${err.message}`;
+}
+
+// The statuses the dialog's status control offers: the board's columns, in
+// order (every known status before the board has loaded), plus the card's own
+// status if the board does not show it.
+export function statusOptions(columns, current) {
+  const opts = columns && columns.length
+    ? columns.map((c) => ({ id: c.id, title: c.title }))
+    : Object.entries(STATUS_TITLE).map(([id, title]) => ({ id, title }));
+  if (current && !opts.some((o) => o.id === current)) {
+    opts.push({ id: current, title: STATUS_TITLE[current] || current });
+  }
+  return opts;
+}
+
+export function statusOptionsHTML(opts, current) {
+  return opts.map((o) =>
+    `<option value="${escapeHTML(o.id)}"${o.id === current ? " selected" : ""}>${escapeHTML(o.title)}</option>`,
+  ).join("");
+}
+
+// Show status `s` in the dialog's status control.
+function paintStatus(s) {
+  const sel = $("#m-status");
+  sel.innerHTML = statusOptionsHTML(statusOptions(state.board && state.board.columns, s), s);
+  sel.value = s;
+  $("#m-status-pill").dataset.status = s;
+}
+
 export function archiveToast(t) {
   return t.archived_at ? `${t.id} restored to the board` : `${t.id} archived`;
 }
@@ -76,8 +107,7 @@ export async function openTaskModal(taskId) {
   $("#modal").dataset.taskId = t.id;
   $("#m-id").textContent = t.id;
   $("#m-id").title = "Copy link to this card";
-  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
-  $("#m-status").dataset.status = t.status;
+  paintStatus(t.status);
   $("#m-archived").hidden = !t.archived_at;
   $("#m-title").value = t.title || "";
   $("#m-priority").value = t.priority || "normal";
@@ -93,6 +123,7 @@ export async function openTaskModal(taskId) {
   $("#m-comment").value = "";
   syncModalPriority();
   $("#modal").hidden = false;
+  trapFocus($("#modal"));
   $(".td__body").scrollTop = 0;
   fitTitle();
   history.replaceState(history.state, "", taskUrl(t.project_id, t.id));
@@ -119,8 +150,7 @@ export async function reloadOpenTask(id) {
   const sel = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
   // Keep the editable-field baseline (assignee) so saveModal's diff stays correct.
   state.modalTask = { ...t, assignee: state.modalTask.assignee };
-  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
-  $("#m-status").dataset.status = t.status;
+  paintStatus(t.status);
   $("#m-archived").hidden = !t.archived_at;
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   paintTaskSections(t);
@@ -192,6 +222,29 @@ export async function approveTask() {
   await loadProjects();
 }
 
+// The status control moved the card: the human's own move, sent without an
+// actor header like a drag, guarded by the status the dialog shows. The dialog
+// stays open with unsaved edits kept; the board catches up when it closes.
+let moving = false;
+export async function moveFromModal() {
+  const t = state.modalTask;
+  const to = $("#m-status").value;
+  if (!t || moving || to === t.status) return;
+  moving = true;
+  try {
+    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, { to_status: to, expected_from: t.status });
+    toast(`${t.id} → ${STATUS_TITLE[to] || to}`);
+  } catch (e) {
+    toast(moveErrorText(t.id, e), "err");
+    paintStatus(t.status);
+  } finally {
+    moving = false;
+  }
+  await reloadOpenTask(t.id);
+  await loadBoard();
+  await loadProjects();
+}
+
 // Force the card past the worker limits: the autopilot starts it on its next run.
 export async function startNow() {
   const t = state.modalTask;
@@ -210,6 +263,7 @@ export function closeModal() {
   cancelDictation();
   const wasOpen = !$("#modal").hidden;
   $("#modal").hidden = true;
+  releaseFocus($("#modal"));
   delete $("#modal").dataset.taskId;
   // The Review menu, Force and the fix box start closed when a card opens again.
   delete $("#m-review-field").dataset.task;
@@ -286,6 +340,7 @@ export function initTaskModal() {
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
   $("#m-priority").addEventListener("change", syncModalPriority);
+  $("#m-status").addEventListener("change", moveFromModal);
   FIT_FIELDS.forEach((sel) => $(sel).addEventListener("input", (e) => fitField(e.target)));
   // Re-fit once web fonts land (glyph widths change line breaks) and on resize.
   const refit = () => { if (!$("#modal").hidden) fitTitle(); };
