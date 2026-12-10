@@ -31,6 +31,7 @@ pub mod rereview;
 pub mod retry;
 pub mod serve;
 pub mod start;
+mod usage_log;
 pub mod waiting;
 
 pub use config::ReviewConfig;

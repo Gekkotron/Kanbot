@@ -19,6 +19,7 @@ mod pages;
 mod phone_access;
 mod projects;
 mod review;
+mod review_usage;
 mod settings;
 mod sources;
 mod stats;
@@ -305,6 +306,7 @@ fn base_routes(state: &AppState) -> Router<AppState> {
         .merge(autopilot::routes())
         .merge(connect::routes())
         .merge(review::routes())
+        .merge(review_usage::routes())
         .merge(sources::routes())
         .merge(stats::routes())
         .merge(system::routes())
@@ -368,6 +370,8 @@ mod tests_review;
 mod tests_review_budget;
 #[cfg(test)]
 mod tests_review_ondemand;
+#[cfg(test)]
+mod tests_review_usage;
 #[cfg(test)]
 mod tests_sources;
 #[cfg(test)]

@@ -1,6 +1,7 @@
-/* The Statistics dialog: tiles, daily chart and per-project table. */
+/* The Statistics dialog: tiles, daily chart, per-project table and review tokens by card. */
 
 import { $, $$, LS, lsGet, state, api, escapeHTML } from "./core.js";
+import { reviewTokensTable } from "./review-tokens.js";
 
 // ----------------------------------------------------------- Statistics (T-335)
 
@@ -145,6 +146,7 @@ export function renderStats() {
     <p class="stats__note">${selNote.exact ? "Exact. " : "~ Estimate. "}${escapeHTML(selNote.note)}</p>
     <section class="stats__sec"><h3>${escapeHTML(metric.label)} per day, last 30 days</h3>${statsChart(d.daily, metric)}</section>
     ${statsTable(d)}
+    ${reviewTokensTable(d.review_tokens)}
     <p class="agents__muted stats__foot">Times in ${escapeHTML(d.tz)} · ${d.running} worker${d.running === 1 ? "" : "s"} running now</p>`);
 }
 

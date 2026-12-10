@@ -316,6 +316,7 @@
 .sidebar.is-collapsed .proj__prio { display: none; }
 .review-row { display: flex; align-items: center; gap: 10px; }
 .review-row .btn:disabled { opacity: .5; cursor: not-allowed; }
+.review-usage { margin-top: 6px; }
 /* Review & merge ▾: a split button with a small menu. The menu opens over the card
    detail, so it takes the card's surface colours, not the sidebar's panel ones. */
 .split { position: relative; display: inline-flex; }

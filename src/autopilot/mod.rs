@@ -20,6 +20,7 @@ pub mod plan;
 pub mod pr;
 pub mod pr_lookup;
 pub mod reconcile;
+pub mod refill;
 pub mod relay;
 pub mod release;
 pub mod reopen;

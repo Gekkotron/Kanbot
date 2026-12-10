@@ -243,6 +243,7 @@
               </div>
               <span class="worker__hint" id="m-review-hint"></span>
             </div>
+            <div class="worker__hint review-usage" id="m-review-usage" title="Tokens and cost of this card's review and fix calls (cache = cache reads and writes)" hidden></div>
             <div class="review-fix" id="review-fix" hidden>
               <textarea id="review-brief" rows="5" placeholder="What should the fix round change on the PR branch?"></textarea>
               <div class="review-fix__actions">
@@ -536,6 +537,15 @@
           <label for="p-max-workers">Max workers</label>
           <input type="number" id="p-max-workers" min="1" max="20" step="1" placeholder="default" />
           <span class="field__hint">Empty: use the board default.</span>
+        </div>
+        <div class="field">
+          <label class="field__check">
+            <input type="checkbox" id="p-auto-refill" />
+            Auto-refill Approved
+          </label>
+          <label for="p-refill-min">Keep at least this many Approved cards</label>
+          <input type="number" id="p-refill-min" min="1" max="50" step="1" value="5" />
+          <span class="field__hint">When Approved drops below this number, the autopilot moves agent-ready Backlog cards to Approved: cards with acceptance criteria and a size, not assigned to <code>user</code>, with no external blocker and no open blocking card. Keep it off for projects where a person picks the work.</span>
         </div>
         <div class="field">
           <label for="p-priority">Priority</label>

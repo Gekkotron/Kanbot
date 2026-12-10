@@ -788,6 +788,7 @@ dependencies = [
  "rmcp",
  "rusqlite",
  "rust-embed",
+ "scheduled-thread-pool",
  "serde",
  "serde_json",
  "sha1 0.10.7",

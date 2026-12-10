@@ -8,6 +8,7 @@ pub mod awake;
 pub mod checkout;
 pub mod claude;
 pub mod claude_auth;
+pub mod claude_usage;
 pub mod cmd;
 pub mod fake;
 pub mod gh;

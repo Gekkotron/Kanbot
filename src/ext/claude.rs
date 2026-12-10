@@ -135,6 +135,11 @@ impl<'a> Claude<'a> {
         }
     }
 
+    /// The `--model` the calls get, when one is set.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     /// A review with `prompt` (a full review or a re-review, `review::core`): reads the
     /// diff, answers with findings in the structured output.
     pub fn review(
