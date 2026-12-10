@@ -11,6 +11,7 @@ pub mod auto;
 pub mod board;
 pub mod ci;
 pub mod cli;
+pub mod clock;
 pub mod config;
 pub mod core;
 pub mod deps;

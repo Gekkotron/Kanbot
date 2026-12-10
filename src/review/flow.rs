@@ -6,12 +6,12 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use serde_json::Value;
 
 use super::Mode;
 use super::board::Board;
+pub use super::clock::{Clock, RealClock};
 use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
@@ -19,6 +19,7 @@ use super::fix::Budget;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::{Claude, ClaudeError, ClaudeOut};
 use crate::ext::gh::Gh;
+use crate::ext::gh_net::is_network_error;
 use crate::ext::gh_pr::Pr;
 
 pub const POLL_SEC: f64 = 30.0;
@@ -28,37 +29,9 @@ pub const RUN_DEADLINE_SEC: f64 = 7200.0;
 pub const STALE_POLLS: u32 = 6;
 /// Exit code of a run that should be tried again later: it is not counted as a run.
 pub const EXIT_RETRY_LATER: i32 = 75;
-
-/// Time, so tests need not wait.
-pub trait Clock {
-    /// Seconds since some fixed point.
-    fn now(&self) -> f64;
-    fn sleep(&self, secs: f64);
-}
-
-pub struct RealClock(Instant);
-
-impl RealClock {
-    pub fn new() -> Self {
-        RealClock(Instant::now())
-    }
-}
-
-impl Default for RealClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clock for RealClock {
-    fn now(&self) -> f64 {
-        self.0.elapsed().as_secs_f64()
-    }
-
-    fn sleep(&self, secs: f64) {
-        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-    }
-}
+/// A run that ended on a network or GitHub blip blocks with this, then `: <error>`; the
+/// transient retry (A.2.8) brings the card back.
+pub const NETWORK_BLOCK: &str = "review: network error";
 
 /// Why a run stopped before the merge.
 #[derive(Debug, PartialEq, Eq)]
@@ -376,7 +349,13 @@ and resolve them."
         let end = self
             .needs_brief()
             .and_then(|()| self.start())
-            .and_then(|()| self.body());
+            .and_then(|()| self.body())
+            .map_err(|stop| match stop {
+                Stop::Crash(e) if is_network_error(&e) => {
+                    Stop::Block(format!("{NETWORK_BLOCK}: {e}"))
+                }
+                other => other,
+            });
         let code = match end {
             Ok(()) => 0,
             Err(Stop::Exit(code)) => code,
@@ -402,6 +381,9 @@ and resolve them."
 #[cfg(test)]
 #[path = "fix_tests.rs"]
 mod fix_tests;
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod network_tests;
 #[cfg(test)]
 #[path = "flow_tests.rs"]
 mod tests;

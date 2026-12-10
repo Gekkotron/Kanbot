@@ -9,6 +9,7 @@ pub mod claude_auth;
 pub mod cmd;
 pub mod fake;
 pub mod gh;
+pub mod gh_net;
 pub mod gh_pr;
 pub mod git;
 pub mod picker;

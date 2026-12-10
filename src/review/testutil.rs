@@ -72,6 +72,10 @@ pub struct World {
     /// The PR head moves to this sha while claude reviews.
     pub review_moves_head: Option<String>,
     pub pr_view_fails: bool,
+    /// What a failing `gh pr view` prints.
+    pub pr_view_stderr: String,
+    /// `gh pr view` fails with these first, one per call, then answers.
+    pub pr_view_blips: VecDeque<String>,
     /// What `git remote get-url origin` prints in the project repo ("" = unknown).
     pub origin: String,
     /// `gh api repos/bot/r/actions/jobs/<id>` answers; an unknown id is a 404.
@@ -103,6 +107,8 @@ impl World {
             review_timeout: false,
             review_moves_head: None,
             pr_view_fails: false,
+            pr_view_stderr: "GraphQL: Could not resolve to a PullRequest".into(),
+            pr_view_blips: VecDeque::new(),
             origin: String::new(),
             jobs: HashMap::new(),
         }
@@ -261,7 +267,10 @@ impl Harness {
             .once("gh auth token -u bot", CmdOutput::ok("tok\n"));
         self.on("gh pr view", |w, _| {
             if w.pr_view_fails {
-                return CmdOutput::fail(1, "HTTP 502");
+                return CmdOutput::fail(1, w.pr_view_stderr.clone());
+            }
+            if let Some(err) = w.pr_view_blips.pop_front() {
+                return CmdOutput::fail(1, err);
             }
             CmdOutput::ok(w.pr_json())
         });
@@ -345,7 +354,8 @@ impl Harness {
 
     /// [`run`](Self::run) with a fix brief.
     pub fn run_with_brief(&self, mode: Mode, brief: Option<&str>) -> i32 {
-        let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone());
+        let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone())
+            .with_net_pauses(vec![std::time::Duration::ZERO; 2]);
         gh.review_token().expect("token");
         let git = ReviewGit::new(&*self.fake, &self.run_dir(), vec![]);
         let claude = Claude::new(&*self.fake, self.claude_bin.clone(), vec![], None);
