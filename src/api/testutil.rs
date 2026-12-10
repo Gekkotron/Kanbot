@@ -16,6 +16,7 @@ use crate::autopilot::runner::{AutopilotHooks, Runner};
 use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::ext::FakeCmd;
 use crate::ext::load::FakeLoad;
+use crate::ext::usage::FakeUsage;
 use crate::hooks::NoHooks;
 use crate::load::LoadGate;
 use crate::review::ReviewConfig;
@@ -23,12 +24,15 @@ use crate::review::hooks::ReviewHooks;
 use crate::review::queue::ReviewService;
 use crate::store::task_ops::{self, NewTask};
 use crate::store::{DefaultProject, OpenMode, Store};
+use crate::usage::UsageGate;
 
 pub struct Harness {
     pub _dir: TempDir,
     pub state: AppState,
     /// The machine's load as the board reads it: 0 on 8 CPUs unless a test sets it.
     pub load: Arc<FakeLoad>,
+    /// The Claude usage as the board reads it: unreadable unless a test sets it.
+    pub usage: Arc<FakeUsage>,
 }
 
 impl Harness {
@@ -49,10 +53,15 @@ impl Harness {
         let load = Arc::new(FakeLoad::new(Some(0.0), 8));
         let state = AppState::new(store, cfg);
         let gate = LoadGate::new(load.clone(), state.hub.clone());
+        let usage = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
+        let usage_gate = UsageGate::new(usage.clone(), state.hub.clone());
         Harness {
-            state: state.with_load(Arc::new(gate)),
+            state: state
+                .with_load(Arc::new(gate))
+                .with_usage(Arc::new(usage_gate)),
             _dir: dir,
             load,
+            usage,
         }
     }
 
@@ -79,6 +88,7 @@ impl Harness {
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
             load: self.state.load.clone(),
+            usage: self.state.usage.clone(),
         };
         let runner = Runner::standard(ctx);
         self.state = self
@@ -105,6 +115,7 @@ impl Harness {
             cfg,
             self.state.cfg.attachments_dir.clone(),
             self.state.load.clone(),
+            self.state.usage.clone(),
         );
         self.state = self
             .state

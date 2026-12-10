@@ -22,6 +22,7 @@ use crate::live::ws::Hub;
 use crate::load::LoadGate;
 use crate::store::command_ops::{self, JobRow};
 use crate::store::{Result, Store, settings, task_ops};
+use crate::usage::UsageGate;
 
 /// How many finished jobs are remembered.
 const HISTORY_KEPT: usize = 20;
@@ -57,6 +58,8 @@ pub struct ReviewService {
     pub(super) att_dir: PathBuf,
     /// No queued review starts while the machine is overloaded (`crate::load`).
     load: Arc<LoadGate>,
+    /// Nor while the Claude usage is over a limit (`crate::usage`).
+    usage: Arc<UsageGate>,
     /// Serialises the decisions of one process: submit, start, finish, drain.
     pub(super) gate: Mutex<()>,
     /// The children this process started, by card.
@@ -76,6 +79,7 @@ impl ReviewService {
         cfg: ReviewConfig,
         att_dir: PathBuf,
         load: Arc<LoadGate>,
+        usage: Arc<UsageGate>,
     ) -> Arc<Self> {
         Arc::new(ReviewService {
             store,
@@ -84,6 +88,7 @@ impl ReviewService {
             cfg,
             att_dir,
             load,
+            usage,
             gate: Mutex::new(()),
             live: Mutex::default(),
             finished: Mutex::default(),
@@ -148,7 +153,11 @@ interactive session must move the card out of Blocked, or a person must click Re
                 .filter(|j| j.running)
                 .count() as i64;
             // The load is read only when the review would start now.
-            if s.automation_paused || running >= s.max_reviewers || self.load.check(&s).is_some() {
+            if s.automation_paused
+                || running >= s.max_reviewers
+                || self.load.check(&s).is_some()
+                || self.usage.hold(&s).is_some()
+            {
                 command_ops::insert_queued(tx, REVIEW_KEY, task_id, REVIEW_RULE, &ctx)?;
                 Ok(Submitted::Queued)
             } else {
@@ -265,7 +274,8 @@ interactive session must move the card out of Blocked, or a person must click Re
     }
 
     /// Start queued jobs, oldest first, while there are free reviewer slots, automation
-    /// is not paused and the machine is not overloaded (`crate::load`).
+    /// is not paused, the machine is not overloaded (`crate::load`) and the Claude usage is under
+    /// its limits (`crate::usage`).
     pub(super) fn drain_locked(&self) {
         loop {
             let next = self.store.write(|tx| {
@@ -278,7 +288,10 @@ interactive session must move the card out of Blocked, or a person must click Re
                 let Some(job) = jobs.into_iter().find(|j| !j.running) else {
                     return Ok(None);
                 };
-                if running >= s.max_reviewers || self.load.check(&s).is_some() {
+                if running >= s.max_reviewers
+                    || self.load.check(&s).is_some()
+                    || self.usage.hold(&s).is_some()
+                {
                     return Ok(None);
                 }
                 command_ops::mark_running(tx, REVIEW_KEY, &job.task_id)?;
@@ -370,3 +383,6 @@ mod load_tests;
 #[cfg(test)]
 #[path = "queue_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "queue_usage_tests.rs"]
+mod usage_tests;

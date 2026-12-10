@@ -436,6 +436,20 @@
           <input type="number" id="s-max-load" min="0" max="1000" step="1" />
           <span class="field__hint">While the machine's 1-minute load average is above this, new workers and queued reviews wait; running ones go on. 0 turns it off. Default: twice the CPU count.</span>
         </div>
+        <div class="field">
+          <label for="s-usage-hold-5h">Hold new work at 5-hour usage (%)</label>
+          <input type="number" id="s-usage-hold-5h" min="0" max="100" step="1" />
+          <span class="field__hint">0 = off</span>
+        </div>
+        <div class="field">
+          <label for="s-usage-hold-week">Hold new work at weekly usage (%)</label>
+          <input type="number" id="s-usage-hold-week" min="0" max="100" step="1" />
+          <span class="field__hint">0 = off</span>
+        </div>
+        <div class="field">
+          <label><input type="checkbox" id="s-usage-pace" /> Slow down when the 5-hour window runs ahead of pace</label>
+          <span class="field__hint" id="s-usage-line"></span>
+        </div>
         <div class="field" id="s-dictation">
           <label for="s-dictation-lang">Dictation language</label>
           <select id="s-dictation-lang"></select>

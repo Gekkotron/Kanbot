@@ -282,8 +282,11 @@ fn a_launch_failure_stops_the_pass() {
 fn the_summary_lists_resumed_and_blocked_workers() {
     let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        summary(&[], &[], &ids(&["T-1"]), &ids(&["T-2"]), 0, None),
+        summary(&[], &[], &ids(&["T-1"]), &ids(&["T-2"]), 0, None, None),
         "resumed T-1 (worker gone); blocked T-2 (worker gone)"
     );
-    assert_eq!(summary(&[], &[], &[], &[], 0, None), "nothing to start");
+    assert_eq!(
+        summary(&[], &[], &[], &[], 0, None, None),
+        "nothing to start"
+    );
 }

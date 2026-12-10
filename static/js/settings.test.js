@@ -41,3 +41,14 @@ test("limitError checks each field's range", () => {
   assert.match(limitError("max_load", NaN), /0 to 1000/);
   assert.match(limitError("max_load", 2.5), /0 to 1000/);
 });
+
+test("usage thresholds accept 0 to 100 whole numbers", () => {
+  for (const k of ["usage_hold_5h", "usage_hold_week"]) {
+    assert.equal(limitError(k, 0), "", "0 turns the hold off");
+    assert.equal(limitError(k, 100), "");
+    assert.match(limitError(k, 101), /0 to 100/);
+    assert.match(limitError(k, -1), /0 to 100/);
+    assert.match(limitError(k, 2.5), /0 to 100/);
+    assert.match(limitError(k, NaN), /0 to 100/);
+  }
+});

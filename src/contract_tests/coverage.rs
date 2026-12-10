@@ -23,6 +23,11 @@ pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[
          such route to record; src/api/tests_update.rs covers it",
     ),
     (
+        "/api/usage",
+        "Kanbot only (docs/BEHAVIOR.md A.1.6): agent-kanban has no such route; \
+         src/api/tests_usage.rs covers it",
+    ),
+    (
         "/api/tasks/{id}/worker/log",
         "Kanbot only (docs/BEHAVIOR.md A.3.4): agent-kanban has no such route to record; \
          src/api/tests_worker_log.rs covers it",

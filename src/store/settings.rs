@@ -65,6 +65,33 @@ mod tests {
     }
 
     #[test]
+    fn usage_keys_are_stored_and_read_back() {
+        let (_dir, store) = temp_store();
+        let s = store.read(|c| get_settings(c, None)).unwrap();
+        assert_eq!(
+            (s.usage_hold_5h, s.usage_hold_week, s.usage_pace),
+            (90, 98, true)
+        );
+        store
+            .write(|tx| {
+                update_settings(
+                    tx,
+                    &[
+                        ("usage_hold_5h", 0),
+                        ("usage_hold_week", 80),
+                        ("usage_pace", 0),
+                    ],
+                )
+            })
+            .unwrap();
+        let s = store.read(|c| get_settings(c, None)).unwrap();
+        assert_eq!(
+            (s.usage_hold_5h, s.usage_hold_week, s.usage_pace),
+            (0, 80, false)
+        );
+    }
+
+    #[test]
     fn unknown_key_writes_nothing() {
         let (_dir, store) = temp_store();
         let err = store

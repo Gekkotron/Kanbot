@@ -2,11 +2,14 @@
 //! B.1.4 and A.1.1).
 
 /// Every key the board reads from `settings`. Rows with other keys are ignored.
-pub const SETTINGS_KEYS: [&str; 6] = [
+pub const SETTINGS_KEYS: [&str; 9] = [
     "max_workers_total",
     "max_workers_per_project",
     "max_reviewers",
     "max_load",
+    "usage_hold_5h",
+    "usage_hold_week",
+    "usage_pace",
     "autopilot_enabled",
     "automation_paused",
 ];
@@ -20,6 +23,12 @@ pub struct Settings {
     /// The 1-minute load average above which no new worker or review starts; 0 is off.
     /// `None` (no row) means the default, twice the CPU count (`crate::load`).
     pub max_load: Option<i64>,
+    /// Hold new work at this 5-hour usage percent; 0 is off (`crate::usage`).
+    pub usage_hold_5h: i64,
+    /// Hold new work at this weekly usage percent; 0 is off.
+    pub usage_hold_week: i64,
+    /// Slow the dispatcher down while the 5-hour window runs ahead of pace.
+    pub usage_pace: bool,
     pub autopilot_enabled: bool,
     pub automation_paused: bool,
 }
@@ -32,8 +41,20 @@ impl Settings {
             max_workers_per_project: 2,
             max_reviewers: review_limit(review_max_concurrent),
             max_load: None,
+            usage_hold_5h: 90,
+            usage_hold_week: 98,
+            usage_pace: true,
             autopilot_enabled: false,
             automation_paused: false,
+        }
+    }
+
+    /// The usage rules these settings ask for.
+    pub fn usage_limits(&self) -> super::usage::Limits {
+        super::usage::Limits {
+            hold_5h: self.usage_hold_5h,
+            hold_week: self.usage_hold_week,
+            pace: self.usage_pace,
         }
     }
 
@@ -47,6 +68,9 @@ impl Settings {
             "max_workers_per_project" => self.max_workers_per_project = n,
             "max_reviewers" => self.max_reviewers = n,
             "max_load" => self.max_load = Some(n),
+            "usage_hold_5h" => self.usage_hold_5h = n,
+            "usage_hold_week" => self.usage_hold_week = n,
+            "usage_pace" => self.usage_pace = n != 0,
             "autopilot_enabled" => self.autopilot_enabled = n != 0,
             "automation_paused" => self.automation_paused = n != 0,
             _ => {}
@@ -74,6 +98,10 @@ mod tests {
         assert_eq!(s.max_workers_per_project, 2);
         assert_eq!(s.max_reviewers, 1);
         assert_eq!(s.max_load, None);
+        assert_eq!(
+            (s.usage_hold_5h, s.usage_hold_week, s.usage_pace),
+            (90, 98, true)
+        );
         assert!(!s.autopilot_enabled);
         assert!(!s.automation_paused);
     }
@@ -85,6 +113,22 @@ mod tests {
         assert_eq!(s.max_load, Some(0));
         s.apply("max_load", "24");
         assert_eq!(s.max_load, Some(24));
+    }
+
+    #[test]
+    fn usage_rows_override_the_defaults() {
+        let mut s = Settings::defaults(None);
+        s.apply("usage_hold_5h", "0");
+        s.apply("usage_hold_week", "75");
+        s.apply("usage_pace", "0");
+        assert_eq!(
+            s.usage_limits(),
+            crate::domain::usage::Limits {
+                hold_5h: 0,
+                hold_week: 75,
+                pace: false
+            }
+        );
     }
 
     #[test]

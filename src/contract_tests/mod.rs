@@ -30,6 +30,9 @@ const REDUCED: &str = "Kanbot's automation status is the pause flag and the vers
 /// T-517: new work waits while the machine is overloaded.
 const LOAD: &str = "Kanbot holds new workers and reviews above a load limit and says so";
 
+/// T-523: new work waits while the Claude usage is over a limit.
+const USAGE: &str = "Kanbot reads the Claude usage, shows it and holds or slows new work on it";
+
 /// The Python note named its LLM main agent; Kanbot's workers come from the autopilot.
 const STATS_NOTE: &str = "the worker note names the autopilot instead of kanban-main";
 
@@ -113,6 +116,26 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/agents.json",
         path: "$.body.hold",
         reason: LOAD,
+    },
+    Allow {
+        fixture: "rest/agents.json",
+        path: "$.body.usage",
+        reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.usage_hold_5h",
+        reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.usage_hold_week",
+        reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.usage_pace",
+        reason: USAGE,
     },
     Allow {
         fixture: "rest/agents.json",

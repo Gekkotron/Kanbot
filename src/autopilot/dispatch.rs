@@ -68,7 +68,7 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
 }
 
 /// What a run did, as the status line. `held`: why cards wait for the load to drop, and
-/// how many.
+/// how many. `paced`: why the worker total is below the setting (the usage pace).
 fn summary(
     started: &[String],
     cancelled: &[String],
@@ -76,6 +76,7 @@ fn summary(
     blocked: &[String],
     skipped: usize,
     held: Option<(String, usize)>,
+    paced: Option<&str>,
 ) -> String {
     let mut parts = Vec::new();
     if !started.is_empty() {
@@ -96,6 +97,9 @@ fn summary(
     if let Some((why, n)) = held.filter(|(_, n)| *n > 0) {
         parts.push(format!("{why} ({n} card(s) waiting)"));
     }
+    if let Some(text) = paced.filter(|_| !parts.is_empty()) {
+        parts.push(format!("usage: {text}"));
+    }
     if parts.is_empty() {
         "nothing to start".into()
     } else {
@@ -106,7 +110,7 @@ fn summary(
 /// One dispatcher run. Never fails: problems become the result text, and the first start
 /// that failed becomes the `error`.
 pub fn run_dispatch(ctx: &Ctx) -> PassResult {
-    let (settings, caps) = read_settings(ctx);
+    let (settings, mut caps) = read_settings(ctx);
     if !settings.autopilot_enabled {
         return PassResult::ok("skip: the autopilot is off");
     }
@@ -139,7 +143,20 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     });
     let high = high_candidates(&projects);
     // While the machine is overloaded only forced starts go (crate::load).
-    let hold = ctx.load.check(&settings).map(|h| h.text());
+    // The same for the Claude usage (crate::usage), whose pace also lowers the total cap.
+    let hold = ctx
+        .load
+        .check(&settings)
+        .map(|h| h.text())
+        .or_else(|| ctx.usage.hold(&settings));
+    // A hold starts nothing, so a lower cap would only add noise to its line.
+    let pace = ctx
+        .usage
+        .cap(&settings, caps.total)
+        .filter(|_| hold.is_none());
+    if let Some(p) = &pace {
+        caps.total = p.cap;
+    }
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
@@ -213,6 +230,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
             &blocked,
             skipped,
             hold.map(|h| (h, held)),
+            pace.as_ref().map(|p| p.text.as_str()),
         ),
         error,
     }
@@ -230,3 +248,6 @@ mod load_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "dispatch_usage_tests.rs"]
+mod usage_tests;
