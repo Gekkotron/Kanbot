@@ -110,14 +110,53 @@ fn commit_all_commits_only_when_something_changed() {
     assert_eq!(
         fake.calls(),
         [
+            "git -C /wt diff --name-only --diff-filter=U",
             "git -C /wt add -A",
             "git -C /wt status --porcelain",
             "git -C /wt commit -m msg",
+            "git -C /wt diff --name-only --diff-filter=U",
             "git -C /wt add -A",
             "git -C /wt status --porcelain",
             "git -C /wt rev-parse -q --verify MERGE_HEAD",
         ]
     );
+}
+
+#[test]
+fn commit_all_refuses_conflict_markers_left_in_unmerged_files() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /wt diff --name-only",
+        CmdOutput::ok("src/a.rs\nb.md\n"),
+    );
+    fake.once(
+        "git -C /wt diff --no-color --check",
+        CmdOutput::fail(2, "src/a.rs:2: leftover conflict marker\nsrc/a.rs:4: leftover conflict marker\nsrc/a.rs:6: leftover conflict marker\n"),
+    );
+    fake.on("git -C", CmdOutput::ok(""));
+    let err = git(&fake).commit_all(Path::new("/wt"), "msg").unwrap_err();
+    assert_eq!(err, "unresolved merge conflicts left in: src/a.rs");
+    assert_eq!(
+        fake.calls(),
+        [
+            "git -C /wt diff --name-only --diff-filter=U",
+            "git -C /wt diff --no-color --check -- src/a.rs b.md",
+        ]
+    );
+}
+
+#[test]
+fn commit_all_concludes_a_merge_whose_conflicts_were_resolved() {
+    let fake = FakeCmd::new();
+    fake.once("git -C /wt diff --name-only", CmdOutput::ok("a.rs\n"));
+    // Whitespace errors are not conflicts.
+    fake.once(
+        "git -C /wt diff --no-color --check",
+        CmdOutput::fail(2, "a.rs:3: trailing whitespace.\n+x \n"),
+    );
+    fake.on("git -C", CmdOutput::ok(""));
+    assert!(git(&fake).commit_all(Path::new("/wt"), "msg").unwrap());
+    assert_eq!(fake.calls().last().unwrap(), "git -C /wt commit -m msg");
 }
 
 #[test]

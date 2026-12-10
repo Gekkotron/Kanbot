@@ -227,14 +227,44 @@ impl<'a> ReviewGit<'a> {
 
     /// Commit whatever the agent left in the working tree: `git add -A`, then a commit when
     /// `git status --porcelain` shows anything or a merge is in progress (conflicts resolved
-    /// to the current tree still conclude it). True when it committed.
+    /// to the current tree still conclude it). True when it committed. An unmerged file that
+    /// still holds conflict markers is an error before anything is staged: `add -A` would
+    /// mark it resolved, markers and all.
     pub fn commit_all(&self, wt: &Path, message: &str) -> Result<bool, String> {
+        self.check_conflicts_resolved(wt)?;
         self.must(wt, &["add", "-A"])?;
         if self.must(wt, &["status", "--porcelain"])?.trim().is_empty() && !self.merging(wt) {
             return Ok(false);
         }
         self.must(wt, &["commit", "-m", message])?;
         Ok(true)
+    }
+
+    /// The unmerged paths (`git diff --diff-filter=U`) are all still unmerged after a fixer
+    /// that cannot run git, resolved or not; `git diff --check` on them tells the resolved
+    /// ones apart by their leftover conflict markers. Its whitespace errors are ignored.
+    fn check_conflicts_resolved(&self, wt: &Path) -> Result<(), String> {
+        let listed = self.must(wt, &["diff", "--name-only", "--diff-filter=U"])?;
+        let unmerged: Vec<&str> = listed.lines().filter(|l| !l.trim().is_empty()).collect();
+        if unmerged.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["diff", "--no-color", "--check", "--"];
+        args.extend(&unmerged);
+        let (_, text) = self.git(wt, &args);
+        let mut left: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_suffix(": leftover conflict marker"))
+            .filter_map(|l| l.rsplit_once(':').map(|(path, _line)| path))
+            .collect();
+        left.dedup();
+        if left.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "unresolved merge conflicts left in: {}",
+            head(&left.join(", "), ERROR_CHARS)
+        ))
     }
 
     /// Remove the worktree and prune; best effort.

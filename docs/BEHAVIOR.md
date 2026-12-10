@@ -1155,7 +1155,11 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   - cwd = the checkout. A non-zero exit with no reply: `result` = last 300 chars of stderr.
 - Fixer Codex or Gemini: the fix prompt is A.2.4's with `Do not commit: leave your changes in
   the working tree; the runner commits them.` in place of the commit instruction. After the call
-  the runner runs `git add -A` and, when `git status --porcelain` shows anything or a merge is in
+  the runner first lists the unmerged paths (`git diff --name-only --diff-filter=U`); when `git
+  diff --no-color --check -- <those paths>` reports a `leftover conflict marker` in any of them
+  (its whitespace errors do not count), nothing is staged and the run ends like other git
+  failures (`review: runner crashed: unresolved merge conflicts left in: <paths>`). Then it runs
+  `git add -A` and, when `git status --porcelain` shows anything or a merge is in
   progress (`git rev-parse -q --verify MERGE_HEAD`), commits (message below; the git identity is
   already set); an unchanged HEAD is the usual `review: fix round <n> produced no commit`.
   Their sandbox cannot write the worktree's git dir, so in a merge round (A.2.3 loop step 2) the
