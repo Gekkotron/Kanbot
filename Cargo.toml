@@ -44,6 +44,9 @@ tokio-tungstenite = "0.30.0"
 tower = "0.5.3"
 
 [profile.release]
+# Optimised for size: every process maps the same binary, and the code pages a short-lived
+# `kanbot mcp` touches are most of its resident memory (docs/ARCHITECTURE.md, goal 6).
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true

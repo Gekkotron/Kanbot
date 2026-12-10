@@ -307,6 +307,10 @@ Main dependencies (versions and minor choices are up to the implementation):
     not compiled in (`src/domain/zone.rs`).
   - `build.rs` packs relative relocations (DT_RELR) for native glibc builds on glibc
     2.36 or later.
+  - The release profile is built with `opt-level = "s"`. The code pages a process
+    touches are most of the resident memory of `kanbot mcp`, and a smaller binary has
+    fewer of them. Of the three settings measured (`3`, `"s"`, `"z"`), `"s"` uses the
+    least resident memory, for the board as well.
 
 ### Conventions
 
