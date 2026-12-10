@@ -134,7 +134,8 @@ impl ReviewService {
             if runs >= REVIEW_MAX_RUNS {
                 let note = format!(
                     "'{REVIEW_RULE}' already ran {runs} times for this task \
-(max_runs={REVIEW_MAX_RUNS}); not launching again. Move the card out of Blocked to allow new runs."
+(max_runs={REVIEW_MAX_RUNS}); not launching again. To allow new runs, a person or an \
+interactive session must move the card out of Blocked, or a person must click Review & merge."
                 );
                 task_ops::move_to(tx, task_id, "blocked", QUEUE_ACTOR, Some(&note), None, None)?;
                 return Ok(Submitted::MaxRuns(runs));

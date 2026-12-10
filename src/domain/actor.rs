@@ -22,14 +22,25 @@ pub const MACHINE_ACTORS: [&str; 7] = [
     "autopilot",
 ];
 
-/// Whether `actor` is software. Moving a card out of Blocked resets the review's run
-/// budget only when a person does it, and stats count people and machines apart.
+/// Whether `actor` is software. Stats count people and machines apart; see
+/// [`resets_review_budget`] for who may reset the review's run budget.
 pub fn is_machine_actor(actor: Option<&str>) -> bool {
     let a = actor.unwrap_or("").trim().to_lowercase();
     MACHINE_ACTORS.contains(&a.as_str())
         || a.starts_with("agent:")
         || a.starts_with("claude")
         || a.starts_with("codex")
+}
+
+/// An interactive agent session (the MCP default actor): it acts on a person's request.
+pub const INTERACTIVE_ACTOR: &str = "claude";
+
+/// Whether a move out of Blocked by `actor` gives the review a fresh run budget: a person's
+/// move, or an interactive session's, which a person asked for. Workers (`claude:T-…`),
+/// `agent:*` and the other machine actors never reset it, so no automatic loop can.
+pub fn resets_review_budget(actor: Option<&str>) -> bool {
+    let a = actor.unwrap_or("").trim();
+    !is_machine_actor(actor) || a.eq_ignore_ascii_case(INTERACTIVE_ACTOR)
 }
 
 /// The actor written to history: the given one, or `"user"` when empty.
@@ -61,6 +72,37 @@ mod tests {
         assert!(!is_machine_actor(Some("alice")));
         assert!(!is_machine_actor(Some("")));
         assert!(!is_machine_actor(None));
+    }
+
+    #[test]
+    fn people_and_interactive_sessions_reset_the_review_budget() {
+        for a in [
+            Some("user"),
+            Some("alice"),
+            Some(""),
+            None,
+            Some("claude"),
+            Some(" Claude "),
+        ] {
+            assert!(resets_review_budget(a), "{a:?}");
+        }
+    }
+
+    #[test]
+    fn workers_agents_and_automation_keep_the_review_budget() {
+        for a in [
+            "claude:T-215",
+            "claude-1",
+            "codex",
+            "codex:T-3",
+            "agent:review",
+            "agent:mcp-http",
+            "automation",
+            "autopilot",
+            "maintenance",
+        ] {
+            assert!(!resets_review_budget(Some(a)), "{a}");
+        }
     }
 
     #[test]

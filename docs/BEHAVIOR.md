@@ -500,7 +500,9 @@ parts come from variables, not constants:
   is this request, unchanged. Kanbot: when the actor (`resolve_actor`) is not a machine actor,
   the click is a person's "try again" and gets a fresh run budget (A.2.2), so it starts or queues
   a review and never moves the card to Blocked; an agent calling the route stays capped
-  (agent-kanban counted every click). Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
+  (agent-kanban counted every click). Kanbot: who resets the budget by moving a card out of
+  Blocked is decided in A.2.2: a person or an interactive agent session (actor exactly
+  `claude`), never a worker (`claude:T-…`), an `agent:*` actor or automation. Response `{"ok":true,"result":str,"queued":{rule,position,...}|null}`;
   if queued: result text `"Review queued: waiting for a free reviewer slot (N ahead of it)"` or
   `"(next in line)"`.
 - `review_refusal(task)`: archived -> "card is archived"; status != testing -> "card must be in
@@ -547,7 +549,9 @@ parts come from variables, not constants:
 - Key `(rule_key, task_id)`. Submit: already running -> "already running"; already queued ->
   "already queued"; `max_runs` check via `command_runs.runs >= max_runs` -> move the card to
   `blocked` with actor `automation` and comment `"'review' already ran N times for this task
-  (max_runs=3); not launching again. Move the card out of Blocked to allow new runs."`. Else
+  (max_runs=3); not launching again. To allow new runs, a person or an interactive session must
+  move the card out of Blocked, or a person must click Review & merge."` (Kanbot; agent-kanban
+  ended with `Move the card out of Blocked to allow new runs.`). Else
   queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent;
   else start.
 - Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
@@ -566,8 +570,13 @@ parts come from variables, not constants:
   Testing, is deleted. Queued rows are resubmitted in order (card deleted/archived => row
   dropped; rows older than ORPHAN_TTL of 7 days are dropped).
 - `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
-  non-machine actor, and (Kanbot) when a person clicks Review & merge on a card with no job
-  queued or running: in the submit transaction, before the `max_runs` check.
+  non-machine actor or (Kanbot) by an interactive agent session, actor exactly `claude` (the MCP
+  default when `KANBAN_ACTOR` is unset): such a session acts on a person's request, as when an
+  owner asks Claude to fix and unblock a card. Workers (`claude:T-…`, `codex*`), `agent:*` and
+  the other machine actors never reset it, so nothing automatic can loop the review. Kanbot
+  `resets_review_budget`; agent-kanban reset only for non-machine actors. Also reset (Kanbot)
+  when a person clicks Review & merge on a card with no job queued or running: in the submit
+  transaction, before the `max_runs` check.
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
@@ -1126,6 +1135,7 @@ counter is global across projects.
   defaults; update is an upsert.
 - MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
   `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
+  Kanbot `resets_review_budget` = not a machine actor OR lowercase-trim equals `claude` (A.2.2).
 
 ### B.1.5 Transition rules (there are NO enforced transition rules in the store)
 - Any status may be moved to any status by any actor. The only guards: (a) agent-side human-only
@@ -1138,7 +1148,8 @@ counter is global across projects.
     history row action=comment (from/to NULL). `moved_at` untouched, no move row.
   - else: `UPDATE status, moved_at=now`; if column_order is None → column_order = max(column_order
     of that project+status excluding self, -1)+1; else `_place_in_column`. Insert history
-    action=move with from/to/comment. If from=='blocked' and the actor is not a machine actor →
+    action=move with from/to/comment. If from=='blocked' and the actor resets the review budget
+    (a non-machine actor, or (Kanbot) exactly `claude`, A.2.2) →
     `DELETE FROM command_runs WHERE task_id` (resets the max_runs budget).
   - Returns the task with history_limit=0.
 - `_place_in_column(task, project, status, index)`: select other tasks of the same project+status
