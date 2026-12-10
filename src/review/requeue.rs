@@ -1,15 +1,20 @@
 //! A review lost at a restart (docs/BEHAVIOR.md, A.2.2): its process is gone, but the card
 //! still waits in Testing, so the job goes back in the queue once instead of being dropped.
+//! Also the queue's whole restore after a restart.
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::REVIEW_KEY;
+use super::queue::{ReviewService, lock};
 use crate::domain::actor::REVIEW_ACTOR;
-use crate::domain::time::now_iso;
+use crate::domain::time::{now_iso, parse_iso};
 use crate::store::command_ops::{self, JobRow};
 use crate::store::{Result, Store, task_ops, tasks};
+
+/// A queued job older than this is dropped when the server restarts.
+const ORPHAN_TTL_SECS: i64 = 7 * 24 * 3600;
 
 /// The comment left on a card whose review is queued again.
 pub const REQUEUED_COMMENT: &str =
@@ -54,6 +59,47 @@ fn try_requeue(store: &Store, att_dir: &Path, row: &JobRow) -> Result<bool> {
         task_ops::comment(tx, &row.task_id, REQUEUED_COMMENT, REVIEW_ACTOR)?;
         Ok(true)
     })
+}
+
+impl ReviewService {
+    /// After a restart: running jobs are kept only when their pid is alive and started at
+    /// the recorded time (the next tick follows them); a lost one of a Testing card is
+    /// queued again once ([`requeue_lost`]); queued jobs of a deleted or archived card, or older
+    /// than seven days, are dropped; then the queue is drained.
+    pub fn restore(&self) {
+        let _gate = lock(&self.gate);
+        let rows = self
+            .store
+            .read(|c| command_ops::list_jobs(c, REVIEW_KEY))
+            .unwrap_or_default();
+        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(ORPHAN_TTL_SECS);
+        for row in rows {
+            let keep = if row.running {
+                self.same_process(row.pid, row.proc_start.as_deref())
+                    || requeue_lost(&self.store, &self.att_dir, &row)
+            } else {
+                self.queued_job_is_live(&row, cutoff)
+            };
+            if !keep {
+                let dropped = self
+                    .store
+                    .write(|tx| command_ops::delete_job(tx, REVIEW_KEY, &row.task_id));
+                if let Err(e) = dropped {
+                    tracing::warn!("review: could not drop the job of {}: {e}", row.task_id);
+                }
+                self.publish_jobs(&row.task_id);
+            }
+        }
+        self.drain_locked();
+    }
+
+    fn queued_job_is_live(&self, row: &JobRow, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
+        let fresh = parse_iso(&row.queued_at).is_some_and(|t| t >= cutoff);
+        let card = self
+            .store
+            .read(|c| tasks::get(c, &self.att_dir, &row.task_id, Some(0)));
+        fresh && matches!(card, Ok(Some(t)) if t.archived_at.is_none())
+    }
 }
 
 #[cfg(test)]

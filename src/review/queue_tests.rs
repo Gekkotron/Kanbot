@@ -4,6 +4,7 @@ use super::*;
 use crate::ext::FakeCmd;
 use crate::ext::cmd::CmdOutput;
 use crate::review::fixture::{Fx, STARTED};
+use crate::store::tasks;
 
 fn spawn_env(fx: &Fx, n: usize) -> Vec<(String, String)> {
     fx.fake

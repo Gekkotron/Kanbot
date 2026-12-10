@@ -255,6 +255,7 @@ async fn settings_get_and_patch() {
             "max_workers_total",
             "max_workers_per_project",
             "max_reviewers",
+            "max_load",
             "autopilot_enabled"
         ]
     );

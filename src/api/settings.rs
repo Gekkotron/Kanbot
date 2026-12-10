@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::errors::{ApiError, ApiJson, ApiResult, check_range};
 use crate::domain::settings::Settings;
+use crate::load::LoadGate;
 use crate::store::settings as store_settings;
 
 pub fn routes() -> Router<AppState> {
@@ -18,11 +19,16 @@ pub fn routes() -> Router<AppState> {
         .route("/api/automation/pause", post(automation_pause))
 }
 
-pub fn settings_public(s: &Settings) -> Value {
+/// The highest `max_load` accepted (`0` turns the load hold off).
+pub const MAX_LOAD_LIMIT: i64 = 1000;
+
+/// The settings as the API shows them; `max_load` is the limit in force (`load`).
+pub fn settings_public(s: &Settings, load: &LoadGate) -> Value {
     json!({
         "max_workers_total": s.max_workers_total,
         "max_workers_per_project": s.max_workers_per_project,
         "max_reviewers": s.max_reviewers,
+        "max_load": load.max_load(s),
         "autopilot_enabled": s.autopilot_enabled,
     })
 }
@@ -32,7 +38,7 @@ pub async fn get_settings(State(state): State<AppState>) -> ApiResult<Json<Value
     state
         .blocking(|st| {
             let s = st.store.read(store_settings::current)?;
-            Ok(Json(settings_public(&s)))
+            Ok(Json(settings_public(&s, &st.load)))
         })
         .await
 }
@@ -43,6 +49,7 @@ struct SettingsUpdate {
     max_workers_total: Option<i64>,
     max_workers_per_project: Option<i64>,
     max_reviewers: Option<i64>,
+    max_load: Option<i64>,
     autopilot_enabled: Option<bool>,
 }
 
@@ -61,6 +68,9 @@ pub async fn patch_settings(
             check_range("body", name, v, 1, 20)?;
         }
     }
+    if let Some(v) = req.max_load {
+        check_range("body", "max_load", v, 0, MAX_LOAD_LIMIT)?;
+    }
     state
         .blocking(move |st| {
             let before = st.store.read(store_settings::current)?;
@@ -71,6 +81,9 @@ pub async fn patch_settings(
             if let Some(on) = req.autopilot_enabled {
                 values.push(("autopilot_enabled", i64::from(on)));
             }
+            if let Some(n) = req.max_load {
+                values.push(("max_load", n));
+            }
             let after = st.store.write(|tx| {
                 store_settings::update_settings(tx, &values)?;
                 store_settings::current(tx)
@@ -79,8 +92,14 @@ pub async fn patch_settings(
                 st.hooks.apply_review_limit(n);
             }
             let turned_on = req.autopilot_enabled == Some(true) && !before.autopilot_enabled;
+            let load_changed = after.max_load != before.max_load;
+            if load_changed {
+                // A new limit holds or releases at once; the review tick drains the queue.
+                st.load.check(&after);
+            }
             let caps_changed = after.max_workers_total != before.max_workers_total
-                || after.max_workers_per_project != before.max_workers_per_project;
+                || after.max_workers_per_project != before.max_workers_per_project
+                || load_changed;
             if turned_on || caps_changed {
                 st.hooks.wake_dispatcher();
             }
@@ -90,7 +109,7 @@ pub async fn patch_settings(
             {
                 st.publish(json!({"type": "autopilot"}));
             }
-            Ok(Json(settings_public(&after)))
+            Ok(Json(settings_public(&after, &st.load)))
         })
         .await
 }

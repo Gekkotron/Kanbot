@@ -7,7 +7,20 @@ export const SETTINGS_FIELDS = {
   max_workers_total: "#s-max-total",
   max_workers_per_project: "#s-max-per-project",
   max_reviewers: "#s-max-reviewers",
+  max_load: "#s-max-load",
 };
+
+// The range each field accepts (PATCH /api/settings); max_load 0 turns the hold off.
+const FIELD_RANGE = { max_load: [0, 1000] };
+
+// "" when `v` fits field `k`, else the message to show.
+export function limitError(k, v) {
+  const [lo, hi] = FIELD_RANGE[k] || [1, 20];
+  if (Number.isInteger(v) && v >= lo && v <= hi) return "";
+  return k === "max_load"
+    ? "The load limit must be a whole number from 0 to 1000"
+    : "Limits must be whole numbers from 1 to 20";
+}
 let loadedSettings = null;
 
 export async function fetchSettings() {
@@ -126,7 +139,8 @@ export async function saveSettings() {
   for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) {
     const raw = $(sel).value.trim();
     const v = raw === "" ? NaN : Number(raw);
-    if (!Number.isInteger(v)) { toast("Limits must be whole numbers from 1 to 20", "err"); return; }
+    const err = limitError(k, v);
+    if (err) { toast(err, "err"); return; }
     if (!loadedSettings || v !== loadedSettings[k]) body[k] = v;
   }
   if (Object.keys(body).length === 0) { closeSettings(); return; }

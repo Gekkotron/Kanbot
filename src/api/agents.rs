@@ -1,5 +1,5 @@
-//! `GET /api/agents`: workers in their slots and the board's own jobs (docs/BEHAVIOR.md,
-//! A.3.1). Read-only, no subprocess.
+//! `GET /api/agents`: workers in their slots, the board's own jobs, and why new work waits
+//! for the load to drop (docs/BEHAVIOR.md, A.3.1). Read-only, no subprocess.
 
 use std::collections::BTreeMap;
 
@@ -98,6 +98,7 @@ pub async fn get_agents(State(state): State<AppState>) -> ApiResult<Json<Value>>
                             "jobs_queued": job_rows.len() - running,
                             "needs_me": workers.iter().filter(|(me, _)| *me).count(),
                         },
+                        "hold": st.load.shown().map(|h| h.public()),
                     }))
                 })
                 .map_err(ApiError::from)?;

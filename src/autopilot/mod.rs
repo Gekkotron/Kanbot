@@ -99,6 +99,8 @@ pub struct Ctx {
     pub forced: Arc<forced::Forced>,
     /// The sleep assertion held while workers run.
     pub awake: Arc<awake::Awake>,
+    /// No new worker while the machine is overloaded (shared with the review queue).
+    pub load: Arc<crate::load::LoadGate>,
 }
 
 impl Ctx {

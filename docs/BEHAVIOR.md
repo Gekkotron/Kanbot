@@ -69,7 +69,8 @@ Kanbot-specific behavior in one place:
 - Board URL: `http://${KANBAN_HOST:-127.0.0.1}:${KANBAN_PORT:-7777}`.
 - Settings table keys (ints stored as text, `PATCH /api/settings`): `max_workers_total` (default 4),
   `max_workers_per_project` (default 2), `max_reviewers` (default from env
-  `KANBAN_REVIEW_MAX_CONCURRENT` clamped 1..20, junk -> 1), `autopilot_enabled` (0/1),
+  `KANBAN_REVIEW_MAX_CONCURRENT` clamped 1..20, junk -> 1), `max_load` (Kanbot, 0..1000,
+  0 = off; no row = twice the CPU count; the load hold of A.1.6), `autopilot_enabled` (0/1),
   `automation_paused` (0/1, set only through `POST /api/automation/pause`). Per-project:
   `projects.max_workers` (nullable int override), `projects.priority` (high|normal|low; anything
   else = normal), `projects.auto_merge` (0/1), `projects.path`, `description`, `goal`.
@@ -294,6 +295,17 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   -> refuse ("held for high-priority project(s)"). Never stop running workers. Success inserts
   `{"label": card, "started": now, "state":"running"}`. `high_candidates` is computed before
   the transaction (board/se I/O); `held_slots` is pure inside it.
+- Load hold (Kanbot, T-517; `src/load.rs`, the load read through `src/ext/load.rs`): one gate
+  shared by the dispatcher and the review queue. It reads the 1-minute load average
+  (`getloadavg`) and holds while it is above `max_load` (default twice the logical CPU count,
+  `0` = off). A hold ends only once the load is under 80 % of `max_load` (hysteresis: with
+  `max_load` 20 it holds above 20 and resumes under 16). A load that cannot be read holds
+  nothing. While held the dispatcher claims no card (forced starts still go, as with the caps)
+  and the review queue starts no review (A.2.2); running workers and reviews are never
+  stopped, and the sync, reconcile and resume of gone workers go on. The dispatcher's
+  `last_result` then ends `held: load 75.0 > 20 (N card(s) waiting)` (between the two
+  thresholds: `held: load 18.0, resumes below 16.0`). Each change of the gate is logged and
+  publishes live `{"type":"autopilot"}`; `GET /api/agents` shows it as `hold` (A.3.1).
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
   `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a
@@ -381,7 +393,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
 2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
    as `cancelled`.
 3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
-   allow; otherwise skip the rest of that project, or stop at the total cap. Forced cards
+   allow; otherwise skip the rest of that project, or stop at the total cap. While the load
+   hold is on (A.1.6) no card is claimed. Forced cards
    (below) come first, in pick order, and their claim skips the caps, the hold rule and the
    back-off window.
 4. **Start one card.**
@@ -606,8 +619,9 @@ parts come from variables, not constants:
   (max_runs=3); not launching again. To allow new runs, a person or an interactive session must
   move the card out of Blocked, or a person must click Review & merge."` (Kanbot; agent-kanban
   ended with `Move the card out of Blocked to allow new runs.`). Else
-  queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent;
-  else start.
+  queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent,
+  or (Kanbot) the load hold of A.1.6 is on; else start. The drain (every 2 s tick, after a
+  finish, a limit change) also starts nothing while the load hold is on.
 - Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
   (survives a server restart), stdin devnull, stdout+stderr appended to the log file, env =
   server env + LANG fallback `en_US.UTF-8` + job env. Persist the `command_jobs` row state=running
@@ -963,8 +977,9 @@ The card dialog's split button "Review & merge ▾" offers Review & merge, **Rev
 Read-only, no subprocess. Reads the `workers` table, the store and the job queue.
 - `running_slots`: task id -> `{project_id,title,label,branch,worktree(basename),started}` for
   running workers whose card exists in THAT project and status not in {done, uat, cancelled}.
-- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}}`.
-  There is no `main` field.
+- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null}`.
+  There is no `main` field. `hold` (Kanbot) is the load hold of A.1.6 as last seen, shown only
+  when it was looked at in the last 150 s; `text` is the dispatcher's wording (`held: load 75.0 > 20`).
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
     state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
     error), and not stale. Workers sorted needs-me first, then `started`.
@@ -1212,7 +1227,8 @@ counter is global across projects.
   success, failure. AGENT_DETAIL_MAX 2000. NEEDS_ME_STALE_SECONDS 300.
 - ATTACHMENT_MAX_BYTES 10 MiB; ATTACHMENT_MAX_PER_TASK 20.
 - SETTINGS_KEYS and defaults: max_workers_total=4, max_workers_per_project=2, max_reviewers=env
-  KANBAN_REVIEW_MAX_CONCURRENT (junk→1, clamped 1..20, default 1), autopilot_enabled=0, plus
+  KANBAN_REVIEW_MAX_CONCURRENT (junk→1, clamped 1..20, default 1), max_load=twice the CPU count
+  (Kanbot), autopilot_enabled=0, plus
   `automation_paused`=0 (A.1.1). Stored as text ints; rows not in the table fall back to the
   defaults; update is an upsert.
 - MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
@@ -1428,8 +1444,8 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/projects/{id}/source/plan-new | none | 201 `{ok,plan_md,claude_md,source}` | 404; 400 no path; 400 dir missing. Creates `PLAN.md` (template, not overwritten if it exists) in the project dir; writes the CLAUDE.md block (plan_files ["PLAN.md"]; alias = detected or "agent-kanban"); source=plan_md `{file:"PLAN.md",absolute}` |
 | POST /api/projects/{id}/source/plan-local | `{files:[rel...], file?:rel}` | 201 `{ok,imported:{created,skipped},per_file:[{file,created,skipped}],source}` | 404; 400 no path; 400 "specify at least one file in `files`"; 400 file name is claude.md/agents.md (case-insens) `{rel} holds agent instructions, not a plan — pick a plan/backlog file`; 400 outside the project dir `file must be inside project directory: {rel}`; 400 not exists `plan file does not exist: {rel}`. Leading `/` stripped. Imports tasks with actor `plan-import` (quiet actor), updates the CLAUDE.md block listing files, source=plan_md `{files,absolute:[...]}`, sets last_sync_at |
 | POST /api/projects/{id}/connect | `{alias?,actor?}` | connect result (B.3.5): `{mcp_json,alias,db,project_id,dry_run:false,claude_md:[paths]}` | 404; 400 no path; 400 on a bad value or bad JSON (e.g. not a directory, unknown project) |
-| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,autopilot_enabled(bool)}` | |
-| PATCH /api/settings | any of those, ints 1..20 strict, autopilot_enabled strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on → run the dispatcher (publishes `autopilot`); another toggle publishes `autopilot` |
+| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,autopilot_enabled(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored | |
+| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off), autopilot_enabled strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap or `max_load` changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle publishes `autopilot` |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
 | GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
 | GET /api/tasks/{id}/worker/log | q: limit (1..1000, default 200) | worker log (A.3.4) | 404 card, 404 no worker; 422 limit; read-only |
@@ -1636,8 +1652,8 @@ immediately).
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |
-| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card | GET /api/agents |
+| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …` | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause |
 | Live | WebSocket /ws (B.2.5) | GET /ws |
@@ -1673,6 +1689,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    `review-menu.js`: its pure helpers (which actions are enabled, the request body, the fix
    brief pre-fill).
    `blocked.js`: the blocked reason line of a card and the Blocked column's Recheck button.
+   `hold.js`: the load hold's texts (Agents button title, drawer notice, queued review hint).
    `next-step.js`: the `👉 Next: …` line of a card that waits on a person (pure helpers).
 8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
 9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).

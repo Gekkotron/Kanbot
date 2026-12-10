@@ -14,17 +14,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::requeue;
 use super::{Mode, REVIEW_KEY, REVIEW_MAX_RUNS, REVIEW_RULE, ReviewConfig};
-use crate::domain::time::{now_iso, parse_iso};
+use crate::domain::time::now_iso;
 use crate::ext::Cmd;
 use crate::ext::cmd::{CmdSpec, Detached};
 use crate::live::ws::Hub;
+use crate::load::LoadGate;
 use crate::store::command_ops::{self, JobRow};
-use crate::store::{Result, Store, settings, task_ops, tasks};
+use crate::store::{Result, Store, settings, task_ops};
 
-/// A queued job older than this is dropped when the server restarts.
-const ORPHAN_TTL_SECS: i64 = 7 * 24 * 3600;
 /// How many finished jobs are remembered.
 const HISTORY_KEPT: usize = 20;
 /// Actor of the move to Blocked when the run budget is spent.
@@ -57,6 +55,8 @@ pub struct ReviewService {
     pub(super) hub: Hub,
     pub cfg: ReviewConfig,
     pub(super) att_dir: PathBuf,
+    /// No queued review starts while the machine is overloaded (`crate::load`).
+    load: Arc<LoadGate>,
     /// Serialises the decisions of one process: submit, start, finish, drain.
     pub(super) gate: Mutex<()>,
     /// The children this process started, by card.
@@ -75,6 +75,7 @@ impl ReviewService {
         hub: Hub,
         cfg: ReviewConfig,
         att_dir: PathBuf,
+        load: Arc<LoadGate>,
     ) -> Arc<Self> {
         Arc::new(ReviewService {
             store,
@@ -82,6 +83,7 @@ impl ReviewService {
             hub,
             cfg,
             att_dir,
+            load,
             gate: Mutex::new(()),
             live: Mutex::default(),
             finished: Mutex::default(),
@@ -145,7 +147,8 @@ interactive session must move the card out of Blocked, or a person must click Re
                 .iter()
                 .filter(|j| j.running)
                 .count() as i64;
-            if s.automation_paused || running >= s.max_reviewers {
+            // The load is read only when the review would start now.
+            if s.automation_paused || running >= s.max_reviewers || self.load.check(&s).is_some() {
                 command_ops::insert_queued(tx, REVIEW_KEY, task_id, REVIEW_RULE, &ctx)?;
                 Ok(Submitted::Queued)
             } else {
@@ -261,9 +264,9 @@ interactive session must move the card out of Blocked, or a person must click Re
         self.publish_jobs(task_id);
     }
 
-    /// Start queued jobs, oldest first, while there are free reviewer slots and automation
-    /// is not paused.
-    fn drain_locked(&self) {
+    /// Start queued jobs, oldest first, while there are free reviewer slots, automation
+    /// is not paused and the machine is not overloaded (`crate::load`).
+    pub(super) fn drain_locked(&self) {
         loop {
             let next = self.store.write(|tx| {
                 let s = settings::current(tx)?;
@@ -275,7 +278,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                 let Some(job) = jobs.into_iter().find(|j| !j.running) else {
                     return Ok(None);
                 };
-                if running >= s.max_reviewers {
+                if running >= s.max_reviewers || self.load.check(&s).is_some() {
                     return Ok(None);
                 }
                 command_ops::mark_running(tx, REVIEW_KEY, &job.task_id)?;
@@ -331,45 +334,6 @@ interactive session must move the card out of Blocked, or a person must click Re
         self.drain_locked();
     }
 
-    /// After a restart: running jobs are kept only when their pid is alive and started at
-    /// the recorded time (the next tick follows them); a lost one of a Testing card is
-    /// queued again once ([`requeue`]); queued jobs of a deleted or archived card, or older
-    /// than seven days, are dropped; then the queue is drained.
-    pub fn restore(&self) {
-        let _gate = lock(&self.gate);
-        let rows = self
-            .store
-            .read(|c| command_ops::list_jobs(c, REVIEW_KEY))
-            .unwrap_or_default();
-        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(ORPHAN_TTL_SECS);
-        for row in rows {
-            let keep = if row.running {
-                self.same_process(row.pid, row.proc_start.as_deref())
-                    || requeue::requeue_lost(&self.store, &self.att_dir, &row)
-            } else {
-                self.queued_job_is_live(&row, cutoff)
-            };
-            if !keep {
-                let dropped = self
-                    .store
-                    .write(|tx| command_ops::delete_job(tx, REVIEW_KEY, &row.task_id));
-                if let Err(e) = dropped {
-                    tracing::warn!("review: could not drop the job of {}: {e}", row.task_id);
-                }
-                self.publish_jobs(&row.task_id);
-            }
-        }
-        self.drain_locked();
-    }
-
-    fn queued_job_is_live(&self, row: &JobRow, cutoff: chrono::DateTime<chrono::Utc>) -> bool {
-        let fresh = parse_iso(&row.queued_at).is_some_and(|t| t >= cutoff);
-        let card = self
-            .store
-            .read(|c| tasks::get(c, &self.att_dir, &row.task_id, Some(0)));
-        fresh && matches!(card, Ok(Some(t)) if t.archived_at.is_none())
-    }
-
     /// The queue as `commands` reports it: running, queued and the last finished jobs.
     pub fn status(&self) -> Value {
         let rows = self
@@ -400,6 +364,9 @@ fn mode_of(job: &JobRow) -> Option<Mode> {
     Mode::parse(ctx.get("mode")?.as_str()?)
 }
 
+#[cfg(test)]
+#[path = "queue_load_tests.rs"]
+mod load_tests;
 #[cfg(test)]
 #[path = "queue_tests.rs"]
 mod tests;

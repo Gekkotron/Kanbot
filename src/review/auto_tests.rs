@@ -93,6 +93,7 @@ fn a_missing_github_user_refuses_with_its_reason() {
         fx.hub.clone(),
         cfg,
         fx.svc.att_dir.clone(),
+        crate::load::LoadGate::idle(),
     );
     let t = task(&fx, &id);
     let reason = fx.store.read(|c| svc.refusal(c, &t)).unwrap();

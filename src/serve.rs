@@ -86,6 +86,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         state.hub.clone(),
         review_cfg,
         config.attachments_dir.clone(),
+        state.load.clone(),
     );
     let review_hooks: Arc<dyn Hooks> = Arc::new(ReviewHooks::new(Arc::clone(&review)));
     let runner = Runner::standard(Ctx {
@@ -100,6 +101,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         cleanup_retry: Arc::default(),
         forced: Arc::default(),
         awake: Arc::default(),
+        load: state.load.clone(),
     });
     let hooks = Combined {
         review: review_hooks,
