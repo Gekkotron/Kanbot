@@ -121,6 +121,57 @@ fn checks_are_read_even_on_a_failing_exit_code() {
 }
 
 #[test]
+fn a_pending_check_github_left_in_progress_takes_its_rollup_conclusion() {
+    let fake = FakeCmd::new();
+    let link = "https://github.com/o/r/actions/runs/5/job/6";
+    let checks = format!(
+        r#"[{{"name":"browser","state":"IN_PROGRESS","bucket":"pending","link":"{link}"}},
+            {{"name":"live","state":"IN_PROGRESS","bucket":"pending","link":"l2"}}]"#
+    );
+    fake.on(
+        "gh pr checks",
+        CmdOutput {
+            code: Some(8),
+            stdout: checks,
+            ..Default::default()
+        },
+    );
+    let rollup = format!(
+        r#"{{"statusCheckRollup":[
+            {{"name":"browser","status":"IN_PROGRESS","conclusion":"SUCCESS","completedAt":"2026-12-10T08:46:38Z","detailsUrl":"{link}"}},
+            {{"name":"live","status":"IN_PROGRESS","conclusion":"","completedAt":"0001-01-01T00:00:00Z","detailsUrl":"l2"}}]}}"#
+    );
+    fake.on("gh pr view", CmdOutput::ok(&rollup));
+    let got = gh(&fake).checks(URL).unwrap();
+    assert_eq!(got[0]["bucket"], "pass");
+    assert_eq!(got[1]["bucket"], "pending");
+    assert_eq!(
+        fake.calls()[1],
+        format!("gh pr view {URL} --json statusCheckRollup")
+    );
+}
+
+#[test]
+fn the_rollup_is_read_only_for_pending_checks_and_its_failure_is_ignored() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "gh pr checks",
+        CmdOutput::ok(r#"[{"name":"ci","state":"SUCCESS","bucket":"pass"}]"#),
+    );
+    fake.on(
+        "gh pr checks",
+        CmdOutput::ok(r#"[{"name":"ci","state":"PENDING","bucket":"pending"}]"#),
+    );
+    fake.once("gh pr view", CmdOutput::fail(1, "HTTP 500"));
+    fake.on("gh pr view", CmdOutput::ok("not json"));
+    let g = gh(&fake);
+    g.checks(URL).unwrap();
+    assert_eq!(fake.calls().len(), 1);
+    assert_eq!(g.checks(URL).unwrap()[0]["bucket"], "pending");
+    assert_eq!(g.checks(URL).unwrap()[0]["bucket"], "pending");
+}
+
+#[test]
 fn a_job_is_read_from_the_actions_api_of_the_pr_repo() {
     let fake = FakeCmd::new();
     fake.on(
@@ -321,7 +372,8 @@ fn other_failures_and_pending_checks_are_not_tried_again() {
     let g = quick(&fake);
     assert!(g.pr(URL).is_err());
     assert_eq!(g.checks(URL).unwrap().len(), 1);
-    assert_eq!(fake.calls().len(), 2);
+    // the pending check reads the rollup once, which fails the same way
+    assert_eq!(fake.calls().len(), 3);
 }
 
 #[test]

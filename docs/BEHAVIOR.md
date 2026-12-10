@@ -732,6 +732,14 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    merge to retry`, exit 75.
    - CI green = `core.ci_state`: [] -> `none`; any bucket in {fail, cancel} -> `failure`; all
      buckets subset of {pass, skipping} -> `success`; else `pending` (fail closed).
+   - Kanbot (T-520): when any bucket is `pending`, `gh pr view <url> --json statusCheckRollup`
+     (best effort: a failure changes nothing). A pending check whose rollup entry (same
+     `detailsUrl` as its `link`, or same name when it has no link) has a conclusion and a real
+     `completedAt` at least `STALE_CHECK_GRACE_SEC=180` s ago takes that conclusion's bucket:
+     SUCCESS -> pass; SKIPPED, NEUTRAL -> skipping; CANCELLED -> cancel; FAILURE, TIMED_OUT,
+     ERROR, STARTUP_FAILURE, ACTION_REQUIRED -> fail. GitHub sometimes leaves a finished check
+     run `IN_PROGRESS`; a check still running has no conclusion and stays pending. This applies
+     to every `gh pr checks` read (wait, pre-merge check, red-CI sweep).
 4. Failure: fix round with brief `CI is failing on this PR. Fix the failures below.\n\n<Failing
    checks: names (buckets fail/cancel)\n<gh run view <id> --log-failed -R <o/r> last 1500 chars
    each>>` (text capped 3000).
@@ -1072,7 +1080,8 @@ Read-only, no subprocess, no stored state.
 - `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --prompt "<brief text>" --output json` (starts the agent in an existing worktree).
 - gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
   number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
-  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket,link`; `gh run
+  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket,link`; `gh pr view <url> --json
+  statusCheckRollup` (review, pending checks only); `gh run
   list/rerun/view --log-failed`; `gh api repos/<o/r>`; `gh api repos/<o/r>/actions/jobs/<id>`; `gh pr merge <url> --merge|--squash
   --match-head-commit <sha>`; `gh pr diff <n>` (inside claude).
 - git: `symbolic-ref --short refs/remotes/origin/HEAD`, `fetch origin

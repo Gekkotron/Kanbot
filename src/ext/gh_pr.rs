@@ -5,12 +5,14 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use chrono::Utc;
 use regex::Regex;
 use serde_json::Value;
 
 use super::cmd::{CmdOutput, CmdSpec};
 use super::gh::Gh;
 use super::gh_net::is_network_error;
+use crate::domain::ci;
 
 const REVIEW_GH_TIMEOUT: Duration = Duration::from_secs(120);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -191,10 +193,12 @@ impl Gh<'_> {
 
     /// `gh pr checks <url> --json name,state,bucket,link`. The exit code is nonzero while checks
     /// are pending or failing, so stdout is read whatever it is; "no checks reported" is an
-    /// empty list.
+    /// empty list. Pending checks GitHub left in progress after their run concluded are
+    /// settled from the rollup ([`ci::settle_stale`]).
     pub fn checks(&self, url: &str) -> Result<Vec<Value>, String> {
         let out = self.run(&["pr", "checks", url, "--json", "name,state,bucket,link"])?;
-        if let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&out.stdout) {
+        if let Ok(Value::Array(mut list)) = serde_json::from_str::<Value>(&out.stdout) {
+            self.settle_stale(url, &mut list);
             return Ok(list);
         }
         if no_checks().is_match(&format!("{}{}", out.stdout, out.stderr)) {
@@ -210,6 +214,38 @@ impl Gh<'_> {
             out.code.map_or("signal".to_string(), |c| c.to_string()),
             first_chars(text, 300)
         ))
+    }
+
+    /// When a check is pending, `gh pr view <url> --json statusCheckRollup` and settle the
+    /// checks whose run already has a conclusion (T-520). Best effort: a failed read leaves
+    /// them pending.
+    fn settle_stale(&self, url: &str, checks: &mut [Value]) {
+        if !checks
+            .iter()
+            .any(|c| c.get("bucket").and_then(Value::as_str) == Some("pending"))
+        {
+            return;
+        }
+        let rollup = match self.must(&["pr", "view", url, "--json", "statusCheckRollup"]) {
+            Ok(text) => serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.get("statusCheckRollup")
+                        .and_then(Value::as_array)
+                        .cloned()
+                })
+                .unwrap_or_default(),
+            Err(e) => {
+                tracing::debug!("statusCheckRollup of {url} not read: {e}");
+                return;
+            }
+        };
+        let settled = ci::settle_stale(checks, &rollup, Utc::now());
+        if settled > 0 {
+            tracing::warn!(
+                "{url}: {settled} check(s) GitHub left in progress already concluded, counted as concluded"
+            );
+        }
     }
 
     /// The workflow runs on the PR's head commit: only the bad ones when `only_bad`.
