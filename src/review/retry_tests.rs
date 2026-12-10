@@ -93,6 +93,81 @@ fn the_checkout_failure_reason_keeps_its_detail() {
 }
 
 #[test]
+fn a_branch_missing_on_the_remote_is_not_retried() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    block(
+        &fx,
+        &id,
+        REVIEW_ACTOR,
+        "review: the PR branch feat/x is missing on the remote: check the PR (closed with its \
+branch deleted, or the wrong PR linked), re-link it, then move the card to Testing",
+    );
+    assert!(
+        fx.svc
+            .retry_transient_blocks_at(after_block(&fx, &id, 120))
+            .is_empty()
+    );
+    assert_eq!(status(&fx, &id), "blocked");
+    assert!(give_ups(&fx, &id).is_empty());
+}
+
+#[test]
+fn an_older_missing_remote_ref_block_is_not_retried_either() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    block(
+        &fx,
+        &id,
+        REVIEW_ACTOR,
+        "review: could not check out the PR branch: git fetch failed: fatal: couldn't find \
+remote ref refs/heads/fix/x",
+    );
+    assert!(
+        fx.svc
+            .retry_transient_blocks_at(after_block(&fx, &id, 120))
+            .is_empty()
+    );
+    assert_eq!(status(&fx, &id), "blocked");
+}
+
+#[test]
+fn network_and_auth_fetch_failures_stay_transient() {
+    for detail in [
+        "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
+        "fatal: Authentication failed for 'https://github.com/o/r/'",
+    ] {
+        let fx = Fx::new();
+        let id = fx.pr_card("testing");
+        let comment =
+            format!("review: could not check out the PR branch: git fetch failed: {detail}");
+        block(&fx, &id, REVIEW_ACTOR, &comment);
+        let moved = fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
+        assert_eq!(moved, std::slice::from_ref(&id), "{detail}");
+    }
+}
+
+#[test]
+fn a_runner_outage_block_is_retried_too() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    block(
+        &fx,
+        &id,
+        REVIEW_ACTOR,
+        "review: CI never got a GitHub runner (runner outage) after 2 re-runs: memory",
+    );
+    fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
+    assert_eq!(
+        retry_comments(&fx, &id),
+        [
+            "review: retrying after a transient failure (CI never got a GitHub runner (runner outage) after 2 re-runs: memory), attempt 1 of 5"
+        ]
+    );
+    assert_eq!(status(&fx, &id), "testing");
+}
+
+#[test]
 fn the_second_attempt_waits_ten_minutes() {
     let fx = Fx::new();
     let id = blocked_card(&fx);

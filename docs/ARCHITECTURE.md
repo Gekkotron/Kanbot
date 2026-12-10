@@ -94,6 +94,11 @@ src/
   config.rs               env + defaults + data dir
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
+  logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
+    mod.rs                install the logger for `serve` or `review <card>`
+    line.rs               line format: time, level or card, per-line prefix, token masking
+    subscriber.rs         the `tracing` subscriber: one line per event
+    rotate.rs             copy to `.1` and empty a log over 5 MiB
   stats.rs                pure computation; store/stats_rows.rs reads the facts
   maintenance.rs          doctor, vacuum
   maintenance_stale.rs    doctor: stale autopilot and review state
@@ -105,7 +110,7 @@ src/
     actor.rs              people versus software (`is_machine_actor`)
     agent.rs              worker agent status constants
     links.rs              card links `[{"type", "value"}]`
-    ci.rs                 `ci_state` from both inputs
+    ci.rs                 `ci_state` from both inputs, jobs that never got a runner
     glob.rs               sensitive-file globs of the auto-merge gate
     policy.rs             guard rails for AI agents, whatever the transport
     question.rs           QUESTION FOR HUMAN and the relayed answer
@@ -180,6 +185,7 @@ src/
   autopilot/              the 60 s sync, cleanup and the dispatcher
     mod.rs                shared context (`Ctx`, `SeCache`), path helpers
     runner.rs             loops, hooks
+    pass_log.rs           a pass's log line, only when its outcome changed
     config.rs             settings from the environment
     sync.rs               the sync pass
     plan.rs               pure core of the sync: worker state, plan per card
@@ -207,6 +213,7 @@ src/
     serve.rs              queue loop, CI sweep
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
+    red_ci.rs             a Testing card whose PR CI stays red says so, once per head
     requeue.rs            a review lost at a restart
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
@@ -215,7 +222,7 @@ src/
     cli.rs                `kanbot review <card> <button|auto>`
     core.rs               pure: prompts, verdict, comment texts
     flow.rs               green CI, review, fix rounds, merge or block
-    ci.rs                 waiting for CI
+    ci.rs                 waiting for CI, re-running jobs that never got a runner
     fix.rs                fix rounds
     merge.rs              merge step and auto-merge gate
     deps.rs               dependency install in the PR checkout
@@ -452,6 +459,11 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   review block is retried at once instead of after its delay, and the rest stay blocked. The
   board shows each blocked card's reason (its latest move into Blocked).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
+- **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
+  CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.
+  The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
+  for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
+  `builtin:review-ci-red-comment`, anchor = head sha).
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 

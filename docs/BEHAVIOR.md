@@ -20,12 +20,15 @@ Kanbot-specific behavior in one place:
 |---|---|
 | Worker state | `workers` and `worker_sync` tables (schema v14). JSON worker files from an existing install are imported once (A.1.5) |
 | Pause flag | `settings.automation_paused` (0/1), set by `POST /api/automation/pause` |
+| Conflict at merge | a reviewed PR that conflicts when it is merged goes back through the conflict step instead of Blocked (A.2.3 `_merge`) |
 | Autopilot pass | `POST /api/autopilot/run` runs one sync + dispatch pass |
 | Worker start | the dispatcher starts workers itself (A.1.8) |
 | Forced start | `POST /api/tasks/{id}/start` starts one Approved card next, regardless of the caps (A.1.8) |
 | `/mcp` | streamable HTTP serving the 16 `kanban_*` tools; no `/sse` |
 | Identity | `KANBAN_GH_USER`, `KANBAN_GIT_NAME`, `KANBAN_GIT_EMAIL` have no default (A.1.1) |
+| Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
+| Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
 ---
 
@@ -520,12 +523,23 @@ parts come from variables, not constants:
   moved_at. `github_ci_states(urls)`: `core.ci_state(gh.checks(url))`, per-url failure => `none`
   (fail closed; no gh client => all `none`). Then `maybe_auto_review(..., github_ci=(url, state))`
   per card.
+- Kanbot: red CI watch (`review/red_ci.rs`). A swept card whose review did not start: on state
+  `failure` the sweep reads the PR head (`gh pr view --json headRefOid`; an error says nothing)
+  and records when it first saw that head red (`rule_firings` key `builtin:review-ci-red`,
+  anchor = head sha; an earlier head's row is dropped). Once the same head has read red for 600 s
+  it comments (actor `agent:review`) `review: waiting, CI is failing: <failing check names, ", "
+  joined> (push a fix, or click Review & merge to let the review try one)` and records key
+  `builtin:review-ci-red-comment` with anchor = head sha: once per head, so a push that stays
+  red gets its own comment after its own 600 s. State `pending` or `success` clears the
+  `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
+  or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
+  commented on.
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
   survives a migration.
 - The review job runs `kanbot review <task_id> <mode>` with `env={"KANBAN_URL": board_url}`,
-  `log_file=<log dir>/review.log` (`KANBAN_LOG_DIR` or `<data dir>/logs`),
+  `log_file=<log dir>/review.log` (`KANBAN_LOG_DIR` or `<data dir>/logs`; line format A.5),
   `max_concurrent=settings.max_reviewers`, `max_runs=REVIEW_MAX_RUNS=3`.
 
 ### A.2.2 Job queue semantics (CommandRunner)
@@ -556,7 +570,8 @@ parts come from variables, not constants:
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
-  fired_at, PK(rule_key,task_id,anchor))` (used only by review-auto, with anchor=moved_at). All
+  fired_at, PK(rule_key,task_id,anchor))` (review-auto with anchor=moved_at; Kanbot: the red CI
+  watch of A.2.1 with anchor=PR head sha). All
   cascade on task delete.
 - `GET /api/agents` includes `commands.running/queued`: `{running:[{rule,task_id,pid,started_at}],
   queued:[{rule,task_id,queued_at}],orphaned,finished}`.
@@ -566,7 +581,7 @@ The `review` and `fix` modes (Kanbot) take the same `start()` with the differenc
 A.2.10, then stop after one step.
 
 Constants: `POLL_SEC=30`, `CI_DEADLINE_SEC=1800`, `RERUN_GRACE_SEC=120`, `RUN_DEADLINE_SEC=7200`,
-`MAX_FIX_ROUNDS=2`, `STALE_POLLS=6`, `PUSH_OUTPUT_CHARS=1500`, `CLAUDE_TIMEOUT_SEC=1800`,
+`MAX_FIX_ROUNDS=2`, `MAX_MERGE_ROUNDS=3` (Kanbot), `STALE_POLLS=6`, `PUSH_OUTPUT_CHARS=1500`, `CLAUDE_TIMEOUT_SEC=1800`,
 `DEPS_TIMEOUT_SEC=900`. Exit codes: 0 normal/handled, 75 retry-later (not counted as a run), 1
 crash/usage. Run dir: `$KANBAN_RUNS_DIR` or `<data dir>/runs` + `/<task_id>/review-<UTC
 yyyymmddThhmmssZ>/` (holds `runner.log`, `review-N.json/.log`, `fix-N.json/.log`, `wt/`).
@@ -603,7 +618,10 @@ start():
    rebase merges, and the review never rebases`; API error -> preferred or `merge`.
 7. Checkout: `git -C <repo> fetch origin +refs/heads/<head>:refs/remotes/origin/<head>`; `git -C
    <repo> worktree add --detach <run_dir>/wt origin/<head>`. Failure -> Block `review: could not
-   check out the PR branch: ...`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
+   check out the PR branch: ...` (the error capped at 300 chars). (Kanbot) An error containing
+   `couldn't find remote ref` (the branch is gone from the remote) -> Block `review: the PR
+   branch <head> is missing on the remote: check the PR (closed with its branch deleted, or the
+   wrong PR linked), re-link it, then move the card to Testing`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
    `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
@@ -617,9 +635,18 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    never a rebase) and resolve them.`
 3. `_wait_ci`: loop {2 h check; fresh PR; local sha = `git rev-parse HEAD`; if PR `headRefOid` !=
    sha: `git fetch` + `git checkout --detach origin/<head>`, state pending; else `gh pr checks
-   <url> --json name,state,bucket` (read stdout even on nonzero exit; "no checks reported" => [];
-   other failure raises), `core.ci_state`; once any checks seen, a later empty list counts as
-   pending}. On `failure`: first time per sha -> `gh run list -R <o/r> --branch <head> --json
+   <url> --json name,state,bucket,link` (read stdout even on nonzero exit; "no checks reported" =>
+   []; other failure raises), `core.ci_state`; once any checks seen, a later empty list counts as
+   pending}. On `failure`, within 120 s of a rerun -> keep polling. Kanbot: when every failing
+   check (bucket fail/cancel) links an Actions job (`.../actions/runs/<run>/job/<job>`) and `gh api
+   repos/<o/r>/actions/jobs/<job>` shows no `runner_name` and no `steps`, the jobs never ran (a
+   GitHub runner outage, not a code failure): no fix round. Up to `MAX_RUNNER_RERUNS=2` times per
+   run: `gh run rerun <run> --failed -R <o/r>` for each of their runs, comment `review: <names
+   joined ", "> never got a GitHub runner (no steps ran), re-running it|them (N of 2)`, restart
+   the 30-min CI deadline and keep polling. The third time -> Block `review: CI never got a GitHub
+   runner (runner outage) after 2 re-runs: <names>` (a transient block, A.2.8). A check with no
+   Actions job link, a job lookup error, or a job with a runner or steps is a real failure: first
+   time per sha -> `gh run list -R <o/r> --branch <head> --json
    databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
    `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
    RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
@@ -637,18 +664,27 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
 6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
    file:line — summary lines>`. Nits never block. Else `_merge`.
 
-_fix_round(brief): `rounds >= 2` -> Block `review: still not clean after 2 fix rounds:\n<remaining>`;
-rounds++; deps install (A.2.5); old=HEAD; run claude fix; usage-limit check; if HEAD unchanged ->
-Block `review: fix round N produced no commit: <result, last 300 chars>` (the agent's result says
-why, e.g. nothing to fix; bare line when the result is empty; kanbot addition, the Python runner
-gave the bare line only); claude rc!=0 or is_error -> Block `review: fix
+_fix_round(budget, brief): the conflict brief (step 2) takes a round from the merge budget
+(`MAX_MERGE_ROUNDS`); CI (step 4), review findings (step 6) and an on-demand `fix` brief take
+one from the code budget (`MAX_FIX_ROUNDS`). Budget used up -> Block, code:
+`review: still not clean after 2 code-fix rounds (CI and review findings):\n<remaining>`;
+merge:
+`review: still not clean after 3 merge rounds (conflicts with the base branch):\n<remaining>`.
+rounds++ (merge rounds++ too for a merge round); deps install (A.2.5); old=HEAD; run claude
+fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit:
+<result, last 300 chars>` (the agent's result says why, e.g. nothing to fix; bare line when the
+result is empty; kanbot addition, the Python runner gave the bare line only); claude rc!=0 or
+is_error -> Block `review: fix
 round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
 HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
 race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
 refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
-Block `review: push failed: <tail>`. Note the rounds count includes conflict, CI and review fixes
-together (max 2 total).
+Block `review: push failed: <tail>`. Rounds are numbered across both budgets (`🔧 fix round 3`,
+`fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
+counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
+after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
+later review finding was never fixed. Kanbot gives merge-only rounds their own budget of 3.
 
 _merge(reviewed, method): fresh PR; if head != reviewed -> `_head_moved` (first time refresh the
 checkout and loop; second -> Block `review: PR head kept moving while merging, not merging`).
@@ -661,7 +697,22 @@ finish with NO merge (card stays Testing). Auto and project.auto_merge now off -
 `review: auto-merge was turned off, not merging`. Card not Testing -> comment `review: card left
 Testing, not merging`. Merge: `gh pr merge <url> --<merge|squash> --match-head-commit <reviewed
 sha>`; failure text matching `head branch was modified|head commit` (case-insens.) => head_moved
-path, else Block `review: merge refused: <text[:400]>`. Success: `POST /api/tasks/{id}/move
+path; failure text containing `merge commit cannot be cleanly created` (case-insens.) => conflict
+detour (below); else Block `review: merge refused: <text[:400]>` (branch protection, required
+reviews, ...).
+
+Conflict detour (**Kanbot change from the Python runner**, which blocked with `review: merge
+refused: ...` when another PR merged between the review and the merge): taken when the fresh PR
+of `_merge` (after the head check, before the checks) has `mergeable == CONFLICTING`, or on the
+refusal above. Keep the PR's own diff at the reviewed head (`git -C <wt> fetch origin
++refs/heads/<base>:refs/remotes/origin/<base>`, then `git -C <wt> diff --no-color --no-ext-diff
+origin/<base>...HEAD` without `index` lines and with each `@@ ... @@` line reduced to `@@`;
+unreadable = none), comment `review: PR #N conflicts with <base> since the review (another PR
+merged first); merging <base> again` and loop. The next pass takes step 2 (the conflict brief fix
+round, same round budget) even when `mergeable` no longer says CONFLICTING, then waits for CI.
+Before step 5's review, a kept diff is compared with the PR's diff now: equal -> comment `review:
+merging <base> left the PR's changes as reviewed, not reviewing again` and `_merge` the current
+head without a review; else review as usual. The kept diff is used once. Success: `POST /api/tasks/{id}/move
 {"to_status":"done","comment":"✅ merged #N at <sha7>","expected_from":"testing"}`; if the move is
 refused: plain comment; on a move error comment `<msg> (could not move the card: e)`. (Stats
 counts `✅ merged #%` comments.)
@@ -730,7 +781,8 @@ if no checks ever seen).
 ### A.2.7 Card moves and comments summary (actor `agent:review`)
 - Moves: testing->done (merge or already-merged), testing->blocked (any Block),
   blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
-  plus the `automation` actor move to blocked on max_runs.
+  plus the `automation` actor move to blocked on max_runs, and the server's red CI comment
+  `review: waiting, CI is failing: ...` (A.2.1).
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
   Modes `review` and `fix` never move the card (A.2.10).
 
@@ -738,7 +790,11 @@ if no checks ever seen).
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
   `agent:review` with the comment `review: claude timed out` or a comment starting with
-  `review: could not check out the PR branch`. The reason is that comment without `review: `.
+  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`.
+  The reason is that comment without `review: `. (Kanbot) A checkout block whose comment
+  contains `couldn't find remote ref` is not transient (the branch is gone from the remote and
+  waiting won't bring it back), nor is `review: the PR branch <head> is missing on the remote`
+  (A.2.3 step 7): neither is retried. Other fetch failures (network, auth) stay transient.
 - Retries of the episode: moves `blocked -> testing` by `agent:review` whose comment starts with
   `review: retrying after a transient failure`, after the latest move into `testing` by any
   other actor (a person or worker sending the card to Testing starts a new episode).
@@ -894,8 +950,8 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
 - `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --prompt "<brief text>" --output json` (starts the agent in an existing worktree).
 - gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
   number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
-  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket`; `gh run
-  list/rerun/view --log-failed`; `gh api repos/<o/r>`; `gh pr merge <url> --merge|--squash
+  --json url --limit 1`; `gh pr checks <url> --json name,state,bucket,link`; `gh run
+  list/rerun/view --log-failed`; `gh api repos/<o/r>`; `gh api repos/<o/r>/actions/jobs/<id>`; `gh pr merge <url> --merge|--squash
   --match-head-commit <sha>`; `gh pr diff <n>` (inside claude).
 - git: `symbolic-ref --short refs/remotes/origin/HEAD`, `fetch origin
   +refs/heads/H:refs/remotes/origin/H`, `worktree add --detach`, `rev-parse HEAD`, `rev-parse
@@ -911,6 +967,41 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   /api/tasks/{id}/agent-status`; `POST /api/tasks/{id}/comment|move|links`. Move body
   `{to_status, comment, expected_from}` (optimistic, 4xx if the card is not in the expected
   status).
+
+## A.5 Logs
+
+The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
+
+- **`kanbot.log`** is the stderr of `kanbot serve`. The service file sends stdout and stderr
+  there (`StandardErrorPath` on launchd, `StandardError=append:` on systemd); run by hand, the
+  same lines go to the terminal. One line per event:
+  `<yyyy-mm-ddThh:mm:ssZ> <LEVEL> <message>`, with LEVEL one of `ERROR`, `WARN`, `INFO`, for
+  example `2026-12-09T08:05:03Z INFO dispatch: T-12: claimed (approved -> analyst)`. Kanbot's
+  own events are logged from INFO up, other crates' from WARN up. What is logged:
+  - startup (`kanbot: board at http://<addr> (database <path>)`) and errors that stop it;
+  - the dispatcher: `dispatch: <card>: claimed (approved -> analyst)`,
+    `dispatch: <card>: worker started in worktree <name>`, skips, refusals, failed starts;
+  - each autopilot pass's summary (`autopilot dispatch: ...`, `autopilot sync: ...`), only
+    when it differs from the previous pass of the same kind;
+  - sync: worker found or re-opened, worktree cleanup (`sync: <card>: worktree <name>
+    <result>`), PR lookup failures;
+  - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
+    `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
+    `review retry: <card>: back to Testing, review submitted`;
+  - log rotation and every warning or error of the loops.
+- **`review.log`** is the stdout and stderr of every `kanbot review <card> <mode>` job,
+  appended. Each line is `<yyyy-mm-ddThh:mm:ssZ> <card> <message>`; a run starts with
+  `review: <mode> run started` and ends with `review: run ended (exit <code>)`. The run's own
+  `runs/<card>/review-<stamp>/runner.log` keeps the bare messages.
+- A message of several lines (a command's stderr, hook output) gets the prefix on every line.
+- No secrets: before a line is written, GitHub tokens (`ghp_` `gho_` `ghu_` `ghs_` `ghr_`
+  `github_pat_`), Anthropic keys (`sk-ant-`), bearer tokens and the credentials of a URL
+  (`https://user:secret@host`) are replaced by `***`.
+- **Size:** `kanbot serve` checks every `*.log` file of the log dir at start and every 60 s.
+  A file over 5 MiB is copied to `<name>.1` (replacing the previous copy) and emptied in
+  place, so each log takes at most about 10 MiB with its copy. Emptying in place keeps the
+  writers that hold the file open in append mode (launchd, systemd, review jobs) writing to
+  it. Other files of the dir, such as `*.log.1`, are left alone.
 
 ---
 
@@ -950,7 +1041,7 @@ to_status, comment); index (task_id, ts).
 `project_sources`(project_id PK FK CASCADE, type 'plan_md', config TEXT JSON, last_sync_at NULL,
 created_at). Rows of another type left by an existing database are ignored.
 `rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
-by the review auto-merge dedupe (A.2.1).
+by the review auto-merge dedupe and (Kanbot) the red CI watch (A.2.1).
 `command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id)).
 `command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
 (`ps -o lstart=`), queued_at, started_at, PK(rule_key,task_id)). Both are used by the review job

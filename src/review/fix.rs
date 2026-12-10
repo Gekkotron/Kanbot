@@ -1,11 +1,48 @@
 //! Fix rounds of the review runner (docs/BEHAVIOR.md, A.2.3, `_fix_round`): one claude call
-//! that edits and commits, then a push.
+//! that edits and commits, then a push. Merging the base branch to clear conflicts and fixing
+//! code (CI, review findings) have separate budgets: on a busy repo, merges alone must not use
+//! up the rounds a finding needs.
 
 use std::sync::OnceLock;
 
 use regex::Regex;
 
-use super::flow::{Flow, MAX_FIX_ROUNDS, Run, Stop};
+use super::flow::{Flow, Run, Stop};
+
+/// Code-fix rounds of one run: CI failures and blocking review findings.
+pub const MAX_FIX_ROUNDS: u32 = 2;
+/// Rounds of one run whose only job is merging the base branch to clear conflicts.
+pub const MAX_MERGE_ROUNDS: u32 = 3;
+
+/// Which budget a fix round is taken from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Budget {
+    /// Merge the base branch to clear conflicts (conflict brief only).
+    Merge,
+    /// Fix the code: CI failures, review findings, a person's brief.
+    Code,
+}
+
+impl Budget {
+    fn limit(self) -> u32 {
+        match self {
+            Budget::Merge => MAX_MERGE_ROUNDS,
+            Budget::Code => MAX_FIX_ROUNDS,
+        }
+    }
+
+    /// The block reason once this budget ran out.
+    fn exhausted(self, remaining: &str) -> String {
+        let (n, what) = match self {
+            Budget::Merge => (
+                MAX_MERGE_ROUNDS,
+                "merge rounds (conflicts with the base branch)",
+            ),
+            Budget::Code => (MAX_FIX_ROUNDS, "code-fix rounds (CI and review findings)"),
+        };
+        format!("review: still not clean after {n} {what}:\n{remaining}")
+    }
+}
 
 const PUSH_OUTPUT_CHARS: usize = 1500;
 const DEPS_OUTPUT_CHARS: usize = 600;
@@ -54,15 +91,21 @@ impl Run<'_> {
         }
     }
 
-    /// One fix round for `brief`; `remaining` is what is still wrong when the rounds run out.
-    pub(super) fn fix_round(&mut self, brief: &str, remaining: &str) -> Flow<()> {
+    /// One fix round for `brief`, taken from `budget`; `remaining` is what is still wrong
+    /// when that budget runs out. Rounds are numbered across both budgets.
+    pub(super) fn fix_round(&mut self, budget: Budget, brief: &str, remaining: &str) -> Flow<()> {
         self.check_deadline()?;
-        if self.rounds >= MAX_FIX_ROUNDS {
-            return Err(Stop::Block(format!(
-                "review: still not clean after {MAX_FIX_ROUNDS} fix rounds:\n{remaining}"
-            )));
+        let used = match budget {
+            Budget::Merge => self.merge_rounds,
+            Budget::Code => self.rounds - self.merge_rounds,
+        };
+        if used >= budget.limit() {
+            return Err(Stop::Block(budget.exhausted(remaining)));
         }
         self.rounds += 1;
+        if budget == Budget::Merge {
+            self.merge_rounds += 1;
+        }
         let n = self.rounds;
         self.deps();
         let old = self.head_sha()?;

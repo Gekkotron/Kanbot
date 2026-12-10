@@ -31,6 +31,10 @@ fn claude_args(h: &Harness, n: usize) -> Vec<String> {
 }
 
 const BOOM: &str = "[important] a.rs:3 — boom";
+const CODE_LIMIT: &str =
+    "review: still not clean after 2 code-fix rounds (CI and review findings):";
+const MERGE_LIMIT: &str =
+    "review: still not clean after 3 merge rounds (conflicts with the base branch):";
 
 #[test]
 fn an_important_finding_gets_a_fix_round_then_a_second_review() {
@@ -73,10 +77,7 @@ fn two_fix_rounds_are_the_limit() {
     let h = Harness::new();
     h.world().reviews = [important()].into();
     assert_eq!(h.run(Mode::Button), 0);
-    blocked(
-        &h,
-        &format!("review: still not clean after 2 fix rounds:\n{BOOM}"),
-    );
+    blocked(&h, &format!("{CODE_LIMIT}\n{BOOM}"));
     assert_eq!(h.called("push origin"), 2);
 }
 
@@ -264,7 +265,7 @@ fn ci_still_failing_after_two_fix_rounds_blocks() {
     assert!(
         h.moves()[0]
             .1
-            .starts_with("review: still not clean after 2 fix rounds:\nFailing checks: ci")
+            .starts_with(&format!("{CODE_LIMIT}\nFailing checks: ci"))
     );
 }
 
@@ -284,6 +285,37 @@ checkout (git fetch origin main; a merge commit, never a rebase) and resolve the
 }
 
 #[test]
+fn merging_the_base_branch_does_not_use_up_the_code_fix_rounds() {
+    let h = Harness::new();
+    // start, then two conflicts in a row (other PRs merged meanwhile), then mergeable.
+    h.world().mergeable = ["MERGEABLE", "CONFLICTING", "CONFLICTING", "MERGEABLE"]
+        .map(String::from)
+        .into();
+    h.world().reviews = [important(), CLEAN.to_string()].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    assert!(claude_args(&h, 0)[1].starts_with("This PR conflicts with main."));
+    assert!(claude_args(&h, 1)[1].starts_with("This PR conflicts with main."));
+    assert!(claude_args(&h, 3)[1].starts_with(&format!(
+        "Fix these blocking review findings on this PR:\n{BOOM}"
+    )));
+    assert!(
+        h.comments()
+            .contains(&"🔧 fix round 3:\nfix: the thing".to_string())
+    );
+    assert_eq!(h.called("push origin"), 3);
+    assert_eq!(h.moves()[0].0, "done");
+}
+
+#[test]
+fn merge_rounds_have_their_own_limit() {
+    let h = Harness::new();
+    h.world().mergeable = ["MERGEABLE", "CONFLICTING"].map(String::from).into();
+    assert_eq!(h.run(Mode::Button), 0);
+    blocked(&h, &format!("{MERGE_LIMIT}\nmerge conflicts with main"));
+    assert_eq!(h.called("push origin"), 3);
+}
+
+#[test]
 fn stale_mergeability_is_polled_then_the_checkout_is_resynced() {
     let h = Harness::new();
     h.world().mergeable = ["CONFLICTING".to_string()].into();
@@ -294,7 +326,7 @@ fn stale_mergeability_is_polled_then_the_checkout_is_resynced() {
     assert!(
         h.moves()[0]
             .1
-            .starts_with("review: still not clean after 2 fix rounds:\nmerge conflicts with main")
+            .starts_with(&format!("{MERGE_LIMIT}\nmerge conflicts with main"))
     );
 }
 
