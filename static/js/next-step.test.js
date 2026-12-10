@@ -33,12 +33,25 @@ test("failing CI asks for a fix, even with Auto-merge on", () => {
 
 test("no line while the board is on it", () => {
   assert.equal(nextStep(testing({ agent: pr("pending") }), false), null, "CI still running");
-  assert.equal(nextStep(testing({ agent: pr("success") }), true), null, "Auto-merge will review it");
+  assert.equal(nextStep(testing({ agent: pr("success"), auto_review: true }), true), null, "Auto-merge will review it");
   assert.equal(nextStep(testing({ agent: pr("success"), running: ["review"] }), false), null, "review running");
   assert.equal(nextStep(testing({ agent: pr("success"), queued: [{ rule: "review", position: 1 }] }), false), null, "review queued");
   const working = { ...pr("success"), state: "working" };
   assert.equal(nextStep(testing({ agent: working, worker: { started: now() } }), false), null, "worker still working");
   assert.equal(nextStep(testing({ agent: pr("success"), archived_at: now() }), false), null, "archived");
+});
+
+test("Auto-merge on: the merge line shows when no automatic review will start", () => {
+  const none = nextStep(testing({ agent: pr("none"), auto_review: true }), true);
+  assert.equal(none.kind, "merge", "a PR without CI is never reviewed automatically");
+  assert.match(none.title, /no CI/);
+  assert.equal(nextStep(testing({ pr_url: "https://github.com/o/r/pull/8" }), true).kind, "merge", "hand-linked PR, no status");
+  const spent = nextStep(testing({ agent: pr("success") }), true);
+  assert.equal(spent.kind, "merge", "the automatic review already ran, or automation is paused");
+  assert.equal(spent.text, "Next: press Review & merge");
+  assert.match(spent.title, /already ran|paused/);
+  assert.doesNotMatch(spent.title, /Auto-merge is off/);
+  assert.equal(nextStep(testing({ agent: pr("pending") }), true), null, "CI still running");
 });
 
 test("Testing without a PR asks for a manual test; UAT asks for acceptance", () => {

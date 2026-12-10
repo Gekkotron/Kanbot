@@ -14,7 +14,7 @@ use crate::domain::status::{STATUSES, status_meta};
 use crate::store::projects;
 use crate::store::slots::Slot;
 use crate::store::tasks::{self, ListQuery};
-use crate::store::{agent_status, history, jobs, snapshot};
+use crate::store::{agent_status, history, jobs, settings, snapshot};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -65,6 +65,7 @@ pub async fn get_board(
                     )?;
                     let (running, queued) = card_jobs(&jobs::list(c)?);
                     let blocks = history::latest_blocks(c, &project_id)?;
+                    let paused = settings::current(c)?.automation_paused;
                     let mut by_status: Map<String, Value> = STATUSES
                         .iter()
                         .map(|s| (s.to_string(), Value::Array(Vec::new())))
@@ -89,8 +90,19 @@ pub async fn get_board(
                             "worker": slots.get(&t.id).map(worker_public),
                             "attachments": t.attachments.len(),
                         });
-                        if let Some(pr) = t.links.iter().find(|l| l.type_ == "pr") {
+                        let link = t.links.iter().find(|l| l.type_ == "pr");
+                        if let Some(pr) = link {
                             card["pr_url"] = json!(pr.value);
+                        }
+                        let has_pr = link.is_some()
+                            || agents
+                                .get(&t.id)
+                                .and_then(|a| a.pr_url.as_deref())
+                                .is_some_and(|u| !u.is_empty());
+                        if let Some(review) = &st.review
+                            && review.auto_review_open(c, t, has_pr, project.auto_merge, paused)?
+                        {
+                            card["auto_review"] = json!(true);
                         }
                         if t.status == "blocked" {
                             card["blocked_reason"] = blocks.get(&t.id).map_or(
