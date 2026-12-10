@@ -1,0 +1,126 @@
+  <div class="modal" id="proj-modal" hidden>
+    <div class="modal__backdrop"></div>
+    <div class="modal__panel modal__panel--narrow" role="dialog" aria-modal="true" aria-labelledby="proj-modal-title" tabindex="-1">
+      <header class="modal__head">
+        <span class="task-id" id="proj-modal-title">New project</span>
+        <button class="btn btn--icon" data-close-proj aria-label="Close">×</button>
+      </header>
+      <div class="modal__body">
+        <div class="field">
+          <label>Name</label>
+          <input type="text" id="p-name" placeholder="DevOps" />
+        </div>
+        <div class="field">
+          <label>ID (slug)</label>
+          <input type="text" id="p-id" placeholder="devops" pattern="^[a-z][a-z0-9-]{1,31}$" />
+          <span class="field__hint">Lowercase latin, digits, hyphen. 2 to 32 characters.</span>
+        </div>
+        <div class="field">
+          <label for="p-description">Description</label>
+          <textarea id="p-description" rows="3" maxlength="4000" placeholder="What this project is"></textarea>
+        </div>
+        <div class="field">
+          <label for="p-goal">Goal</label>
+          <textarea id="p-goal" rows="2" maxlength="2000" placeholder="What it should reach, e.g. v1 in the store by March"></textarea>
+          <span class="field__hint">Agents read the goal before they file new cards.</span>
+        </div>
+        <div class="field">
+          <label>Project directory</label>
+          <div class="path-row">
+            <input type="text" id="p-path" placeholder="not selected" autocomplete="off" />
+            <button class="btn btn--ghost" type="button" data-action="pick-folder" id="btn-pick-folder" title="Pick in Finder">Choose…</button>
+          </div>
+          <span class="field__hint">Optional. Path to the Claude Code project on disk.</span>
+        </div>
+        <div class="field">
+          <label for="p-max-workers">Max workers</label>
+          <input type="number" id="p-max-workers" min="1" max="20" step="1" placeholder="default" />
+          <span class="field__hint">Empty: use the board default.</span>
+        </div>
+        <div class="field">
+          <label class="field__check">
+            <input type="checkbox" id="p-auto-refill" />
+            Auto-refill Approved
+          </label>
+          <label for="p-refill-min">Keep at least this many Approved cards</label>
+          <input type="number" id="p-refill-min" min="1" max="50" step="1" value="5" />
+          <span class="field__hint">When Approved drops below this number, the autopilot moves agent-ready Backlog cards to Approved: cards with acceptance criteria and a size, not assigned to <code>user</code>, with no external blocker and no open blocking card. Keep it off for projects where a person picks the work.</span>
+        </div>
+        <div class="field">
+          <label for="p-priority">Priority</label>
+          <select id="p-priority">
+            <option value="high">High</option>
+            <option value="normal" selected>Normal</option>
+            <option value="low">Low</option>
+          </select>
+          <span class="field__hint">The autopilot starts High projects' Approved cards first and Low ones last. A High project also keeps a worker slot while it has cards waiting.</span>
+        </div>
+        <div class="field">
+          <label>Color</label>
+          <div class="color-palette" id="p-palette">
+            <button class="swatch is-active" data-color="#F10D30" style="background:#F10D30" aria-label="red"></button>
+            <button class="swatch" data-color="#16315A" style="background:#16315A" aria-label="navy"></button>
+            <button class="swatch" data-color="#1E7A57" style="background:#1E7A57" aria-label="green"></button>
+            <button class="swatch" data-color="#0E7C9C" style="background:#0E7C9C" aria-label="teal"></button>
+            <button class="swatch" data-color="#7A4592" style="background:#7A4592" aria-label="plum"></button>
+            <button class="swatch" data-color="#8C6411" style="background:#8C6411" aria-label="copper"></button>
+            <button class="swatch" data-color="#5A6A4A" style="background:#5A6A4A" aria-label="olive"></button>
+            <button class="swatch" data-color="#475569" style="background:#475569" aria-label="graphite"></button>
+          </div>
+        </div>
+        <!-- ==== Source wizard ==== -->
+        <div class="field source-wizard" id="source-wizard">
+          <label>Task source</label>
+          <div class="source-tabs">
+            <button class="source-tab is-active" data-source="new" type="button">New project</button>
+            <button class="source-tab" data-source="local" type="button">Existing plans</button>
+          </div>
+
+          <div class="source-pane" data-pane="new">
+            <p class="source-hint">
+              Kanban creates an empty <code>PLAN.md</code> in the directory (for a
+              one-time import of a plan you write before connecting) and adds an
+              instruction block to <code>CLAUDE.md</code>. After that, agents file
+              new tasks with <code>kanban_create</code> — editing the file later
+              does not change the board.
+            </p>
+          </div>
+
+          <div class="source-pane" data-pane="local" hidden>
+            <div class="src-candidates" id="src-candidates">
+              <div class="src-candidates__empty">First specify the project directory (field above).</div>
+            </div>
+            <div class="src-candidates__actions">
+              <span class="src-candidates__counter" id="src-candidates-counter">Selected: 0</span>
+              <button class="btn btn--ghost" type="button" data-action="refresh-candidates" id="btn-refresh-candidates" title="Reload">↻</button>
+              <button class="btn btn--ghost" type="button" data-action="pick-folder" id="btn-pick-other-folder">Choose another folder…</button>
+            </div>
+            <p class="source-hint">
+              Tick the files to import tasks from. Files like PLAN/BACKLOG/TASKS
+              are checked automatically. The parser reads
+              <code>## Backlog</code>, <code>## In progress</code>,
+              <code>## Done</code> headings and the like — every
+              <code>- [ ] ...</code> line becomes a card. The import runs once;
+              <code>CLAUDE.md</code> then tells agents to file new tasks with
+              <code>kanban_create</code>.
+            </p>
+          </div>
+
+          <label class="connect-row">
+            <input type="checkbox" id="p-connect" checked />
+            Connect Claude Code in this directory: write <code>.mcp.json</code> with the
+            kanban MCP server (other servers and your settings in the file are kept)
+          </label>
+
+          <div class="source-current" id="source-current" hidden>
+            <strong>Current source:</strong>
+            <span id="source-current-text">—</span>
+          </div>
+        </div>
+      </div>
+      <footer class="modal__foot">
+        <button class="btn btn--ghost" data-close-proj>Cancel</button>
+        <button class="btn btn--primary" id="btn-create-proj">Create</button>
+      </footer>
+    </div>
+  </div>

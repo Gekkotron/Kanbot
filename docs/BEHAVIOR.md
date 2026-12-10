@@ -1864,7 +1864,9 @@ kept as is) and returns the path.
 
 ### B.2.2 Pages / static
 - `GET /`, `GET /p/{project_id}`, `GET /p/{project_id}/t/{task_id}`, `GET /t/{task_id}` → the same
-  index.html (text/html). The SPA reads location.pathname.
+  index.html (text/html), each `<!-- include partials/NAME.html -->` line replaced by that
+  embedded file (the dialogs' markup), so the page is one document. The SPA reads
+  location.pathname.
 - `GET /static/*` → the embedded static files (`index.html` references `/static/css/*.css` and the
   module entry under `/static/js/`; Sortable at `/static/vendor/Sortable.min.js`; Google Fonts
   load at runtime; an inline script before the body sets `data-theme`/`data-profile` from
@@ -2126,7 +2128,8 @@ immediately).
 - localStorage keys: kb.sidebar, kb.collapsedCols, kb.expandedCols, kb.archiveOpen, kb.theme,
   kb.profile, kb.lastProject, kb.statsPeriod, kb.dictationLang.
 - index.html: one inline script (theme/profile pre-apply), modal ids: modal, new-modal,
-  stats-modal, agents-modal, settings-modal, proj-modal; loads Sortable from
+  stats-modal, agents-modal, settings-modal, proj-modal (their markup in `static/partials/`,
+  inlined by the server); loads Sortable from
   `/static/vendor/Sortable.min.js` (global script) then the module entry (`<script
   type="module">`).
 

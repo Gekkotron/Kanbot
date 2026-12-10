@@ -182,7 +182,7 @@ src/
     system.rs             `/api/system/*`: claude login helpers, native pickers
     system_update.rs      `/api/system/update`: start the self-update, report it
     worker_log.rs         `GET /api/tasks/{id}/worker/log`
-    pages.rs              `index.html` for every page path, embedded static files
+    pages.rs              `index.html` (partials inlined) for every page path, static files
     openapi.rs            `GET /openapi.json` (utoipa)
   live/                   live updates
     mod.rs                module root: `Hub`, `Tail`
@@ -297,7 +297,8 @@ src/
   service/                `kanbot service install|uninstall|status`
     mod.rs                install, uninstall, status
     render.rs             launchd plist / systemd unit text
-static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js, img/ (logo, icons)
+static/                   index.html, partials/*.html (dialogs), css/*.css, js/*.js,
+                          vendor/Sortable.min.js, img/ (logo, icons)
 templates/                worker-brief.md, claude-md-block.md, plan.md
 ```
 
@@ -613,6 +614,10 @@ Plain JavaScript, embedded in the binary, no build step.
   `state` and a tiny event bus live in `core.js` to avoid import cycles.
 - **CSS** is split into area files under `static/css/`, loaded by `index.html` with `<link>`
   tags in a fixed order so the cascade is stable.
+- **Dialog markup** lives in `static/partials/*.html`. `index.html` names each one with a
+  `<!-- include partials/NAME.html -->` line, and the server puts the file there before it
+  sends the page, so the browser gets one document with every dialog in it, as before.
+  `scripts/linecount.sh` keeps Rust, JS, HTML and CSS files under the size limit.
 - **Autopilot UI:** a project-row warning for autopilot problems, **Run now**, and a
   **Start now** button on Approved cards.
 - **Pure helpers** (route parsing, filters, age labels, error formatting) have unit tests with
