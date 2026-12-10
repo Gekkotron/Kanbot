@@ -20,6 +20,23 @@ use crate::store::{Result, command_ops, projects, settings, tasks};
 /// The CI state of a PR whose checks GitHub could not give: it never starts a review and
 /// never counts as "no checks".
 pub const UNREAD: &str = "unknown";
+/// Why an auto review was refused when the project is not Auto-merge.
+pub const AUTO_MERGE_OFF: &str = "Auto-merge is off for this project";
+/// Why an auto review was refused while automation is paused.
+pub const PAUSED: &str = "automation is paused";
+
+/// What [`ReviewService::start_auto_review`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum AutoStart {
+    /// A review was submitted.
+    Submitted,
+    /// The card would be reviewed but cannot be: Auto-merge off, automation paused, or a
+    /// [`ReviewService::refusal`] reason.
+    Refused(String),
+    /// Nothing to start and nothing to say: the card left Testing, its PR changed, or its
+    /// auto review already fired during this stay in Testing.
+    Skipped,
+}
 
 /// The card's PR: the agent status's `pr_url`, else the first `pr` link.
 pub fn pr_url_for(task: &Task) -> Option<String> {
@@ -116,19 +133,20 @@ impl ReviewService {
     }
 
     fn try_auto_review(&self, task_id: &str, github_ci: Option<(&str, &str)>) -> Result<bool> {
-        self.auto_review_if(task_id, |task, url| {
+        let started = self.auto_review_if(task_id, |task, url| {
             let worker_green = task
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.ci.as_deref() == Some("success"));
             worker_green || github_ci == Some((url, "success"))
-        })
+        })?;
+        Ok(started == AutoStart::Submitted)
     }
 
     /// Submit an `auto` review of the card whose current PR is `url`, on the conditions of
     /// [`Self::maybe_auto_review`] but CI: the sweep found that PR conflicting, or without
-    /// checks for long enough ([`super::waiting`]). `true` when a review was submitted.
-    pub(super) fn start_auto_review(&self, task_id: &str, url: &str) -> Result<bool> {
+    /// checks for long enough ([`super::waiting`]), which says a refusal on the card.
+    pub(super) fn start_auto_review(&self, task_id: &str, url: &str) -> Result<AutoStart> {
         self.auto_review_if(task_id, |_, current| current == url)
     }
 
@@ -137,41 +155,46 @@ impl ReviewService {
         &self,
         task_id: &str,
         ready: impl FnOnce(&Task, &str) -> bool,
-    ) -> Result<bool> {
+    ) -> Result<AutoStart> {
         let Some(task) = self.load(task_id)? else {
-            return Ok(false);
+            return Ok(AutoStart::Skipped);
         };
         if task.status != "testing" || task.archived_at.is_some() {
-            return Ok(false);
+            return Ok(AutoStart::Skipped);
         }
-        let (project, paused) = self.store.read(|c| {
+        let Some(url) = pr_url_for(&task) else {
+            return Ok(AutoStart::Skipped);
+        };
+        if !ready(&task, &url) {
+            return Ok(AutoStart::Skipped);
+        }
+        let (project, paused, refused, fired) = self.store.read(|c| {
             Ok((
                 projects::get(c, &task.project_id)?,
                 settings::current(c)?.automation_paused,
-            ))
-        })?;
-        if !project.is_some_and(|p| p.auto_merge) || paused {
-            return Ok(false);
-        }
-        let Some(url) = pr_url_for(&task) else {
-            return Ok(false);
-        };
-        if !ready(&task, &url) {
-            return Ok(false);
-        }
-        let (refused, fired) = self.store.read(|c| {
-            Ok((
                 self.refusal(c, &task)?,
                 command_ops::last_fired(c, AUTO_KEY, &task.id, &task.moved_at)?,
             ))
         })?;
-        if refused.is_some() || fired.is_some() {
-            return Ok(false);
+        let Some(project) = project else {
+            return Ok(AutoStart::Skipped);
+        };
+        if fired.is_some() {
+            return Ok(AutoStart::Skipped);
+        }
+        if !project.auto_merge {
+            return Ok(AutoStart::Refused(AUTO_MERGE_OFF.into()));
+        }
+        if paused {
+            return Ok(AutoStart::Refused(PAUSED.into()));
+        }
+        if let Some(why) = refused {
+            return Ok(AutoStart::Refused(why));
         }
         self.submit_review(&task, Mode::Auto)?;
         self.store
             .write(|tx| command_ops::record_firing(tx, AUTO_KEY, &task.id, &task.moved_at))?;
-        Ok(true)
+        Ok(AutoStart::Submitted)
     }
 
     /// `(task id, PR url)` of the cards whose CI must be read from GitHub: Testing cards of
