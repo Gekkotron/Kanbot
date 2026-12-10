@@ -179,7 +179,7 @@ fn a_card_blocks_instead_of_running_a_fourth_time() {
     assert_eq!(
         last.comment.as_deref(),
         Some(
-            "'review' already ran 3 times for this task (max_runs=3); not launching again. Move the card out of Blocked to allow new runs."
+            "'review' already ran 3 times for this task (max_runs=3); not launching again. To allow new runs, a person or an interactive session must move the card out of Blocked, or a person must click Review & merge."
         )
     );
 }

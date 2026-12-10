@@ -290,7 +290,8 @@ Main dependencies (versions and minor choices are up to the implementation):
   project priority), used by REST and MCP alike. No duplicated error texts.
 - **Errors:** one error enum mapped to an HTTP status plus `{"detail": msg}` in one place.
 - **Time:** one `now_iso()`.
-- **Machine actors:** one `is_machine_actor`, also used by stats.
+- **Machine actors:** one `is_machine_actor`, also used by stats; `resets_review_budget` next
+  to it says whose move out of Blocked resets the review's run budget.
 - **External commands** go through `ext/` and nothing else spawns processes.
 - **OpenAPI** is generated from the code (`utoipa`) and served at `/openapi.json`.
 
