@@ -13,6 +13,7 @@ use super::queue::ReviewService;
 use super::start::MISSING_REMOTE_REF;
 use super::{AUTO_KEY, Mode, REVIEW_KEY, auto::pr_url_for};
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
 use crate::domain::time::parse_iso;
 use crate::store::history::{self, HistoryRow};
@@ -20,7 +21,12 @@ use crate::store::tasks::{ListQuery, Task};
 use crate::store::{Result, StoreError, command_ops, projects, settings, task_ops, tasks};
 
 const BLOCK_PREFIX: &str = "review: ";
-const TIMEOUT_BLOCK: &str = "review: claude timed out";
+/// `review: <provider id> timed out`, for any provider (claude's is the original).
+fn is_timeout_block(comment: &str) -> bool {
+    Provider::ALL
+        .iter()
+        .any(|p| comment == format!("review: {} timed out", p.as_str()))
+}
 const CHECKOUT_BLOCK_PREFIX: &str = "review: could not check out the PR branch";
 const RETRY_PREFIX: &str = "review: retrying after a transient failure";
 const GIVE_UP_PREFIX: &str = "review: still failing after automatic retries";
@@ -59,7 +65,7 @@ fn starts_with(r: &HistoryRow, prefix: &str) -> bool {
 pub(super) fn transient_block(rows: &[HistoryRow]) -> Option<(&HistoryRow, String)> {
     let block = rows.iter().rev().find(|r| is_move(r, "blocked"))?;
     let comment = block.comment.as_deref().unwrap_or("");
-    let transient = comment == TIMEOUT_BLOCK
+    let transient = is_timeout_block(comment)
         || (comment.starts_with(CHECKOUT_BLOCK_PREFIX) && !comment.contains(MISSING_REMOTE_REF))
         || comment.starts_with(NO_RUNNER_BLOCK)
         || comment.starts_with(NETWORK_BLOCK);

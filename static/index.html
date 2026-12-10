@@ -238,6 +238,8 @@
                 <div class="split__menu" id="review-menu" role="menu" hidden>
                   <button type="button" class="split__item" role="menuitem" id="btn-review-only">Review only<small>Post the findings; no fix, no merge</small></button>
                   <button type="button" class="split__item" role="menuitem" id="btn-fix-now">Fix now…<small>One fix round on your brief; no merge</small></button>
+                  <label class="split__force">Reviewer
+                    <select id="review-reviewer"><option value="">Default</option></select></label>
                   <label class="split__force"><input type="checkbox" id="review-force" /> Force<small>Any status; replaces a queued or running review</small></label>
                 </div>
               </div>
@@ -403,6 +405,32 @@
         <button class="btn btn--icon" data-close-settings aria-label="Close">×</button>
       </header>
       <div class="modal__body">
+        <fieldset class="field" id="s-review">
+          <legend>Reviewer</legend>
+          <label for="s-reviewer">Reviewer</label>
+          <select id="s-reviewer"></select>
+          <label for="s-reviewer-model">Model</label>
+          <input type="text" id="s-reviewer-model" list="s-reviewer-models" autocomplete="off" />
+          <datalist id="s-reviewer-models"></datalist>
+          <label for="s-fixer">Fixer</label>
+          <select id="s-fixer"></select>
+          <label for="s-fixer-model">Fixer model</label>
+          <input type="text" id="s-fixer-model" list="s-fixer-models" autocomplete="off" />
+          <datalist id="s-fixer-models"></datalist>
+          <label for="s-fallback">When Codex, Gemini, Groq or NVIDIA cannot review</label>
+          <select id="s-fallback">
+            <option value="stop">Stop and say why</option>
+            <option value="fixer">Review with the fixer</option>
+          </select>
+          <label for="s-groq-key">Groq API key</label>
+          <div><input type="password" id="s-groq-key" autocomplete="off" />
+            <button type="button" class="btn btn--ghost" id="btn-groq-clear">Clear</button></div>
+          <span class="field__hint">Get one at <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">console.groq.com/keys</a>. Never shown again once saved.</span>
+          <label for="s-nvidia-key">NVIDIA API key</label>
+          <div><input type="password" id="s-nvidia-key" autocomplete="off" />
+            <button type="button" class="btn btn--ghost" id="btn-nvidia-clear">Clear</button></div>
+          <span class="field__hint">Get one at <a href="https://build.nvidia.com/" target="_blank" rel="noopener noreferrer">build.nvidia.com</a>. Never shown again once saved.</span>
+        </fieldset>
         <div class="field">
           <label for="s-profile">Theme style</label>
           <select id="s-profile"></select>

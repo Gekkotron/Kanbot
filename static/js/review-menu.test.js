@@ -99,3 +99,13 @@ test("the review menu is drawn opaque, in the card's colours", () => {
   assert.equal(decls(".split__item small").color, "var(--muted)");
   assert.equal(decls(".split__item:hover:not(:disabled)").background, "var(--card-bg-2)");
 });
+
+test("a reviewer makes even a plain merge carry a body", () => {
+  assert.equal(reviewBody("merge", false, "", ""), undefined);
+  assert.equal(reviewBody("merge", false, "", undefined), undefined);
+  assert.deepEqual(reviewBody("merge", false, "", "codex"), { mode: "merge", force: false, reviewer: "codex" });
+  assert.deepEqual(reviewBody("review", true, "", "groq"), { mode: "review", force: true, reviewer: "groq" });
+  assert.deepEqual(reviewBody("fix", false, " x ", "gemini"),
+    { mode: "fix", force: false, reviewer: "gemini", brief: "x" });
+  assert.deepEqual(reviewBody("review", false, "", ""), { mode: "review", force: false });
+});

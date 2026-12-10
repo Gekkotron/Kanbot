@@ -29,6 +29,7 @@ Kanbot-specific behavior in one place:
 | Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 | Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
+| Review providers | the reviewer can be Claude, Codex, Gemini, Groq or NVIDIA and the fixer Claude, Codex or Gemini; `GET/PATCH /api/settings/review`, a `reviewer` field on `POST /api/tasks/{id}/review` (A.2.11) |
 | Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
@@ -821,7 +822,8 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    heads match, else re-sync the checkout and restart the iteration).
 2. If still CONFLICTING: fix round with brief `This PR conflicts with <base>. Resolve the merge
    conflicts: merge origin/<base> into this checkout (git fetch origin <base>; a merge commit,
-   never a rebase) and resolve them.`
+   never a rebase) and resolve them.` (a Codex or Gemini fixer: the runner starts the merge and
+   the brief differs, A.2.11).
 3. `_wait_ci`: loop {2 h check; fresh PR; local sha = `git rev-parse HEAD`; if PR `headRefOid` !=
    sha: `git fetch` + `git checkout --detach origin/<head>`, state pending; else `gh pr checks
    <url> --json name,state,bucket,link` (read stdout even on nonzero exit; "no checks reported" =>
@@ -875,7 +877,9 @@ of the merge result. The first review of a run, a review after a clean review wh
 the head move, and Review only (A.2.10) are full reviews. The verdict schema, the
 `🔍 review round N` comment and the budgets do not change. `runner.log` (and so `review.log`)
 says which kind each round was: `review round N: full review of PR #<n>`, or `review round N:
-re-review of the fix, <old sha7>..<new sha7>, K finding(s) to confirm`.
+re-review of the fix, <old sha7>..<new sha7>, K finding(s) to confirm`. Every reviewer
+re-reviews: Claude with the A.2.4 prompt, Codex, Gemini and the chat APIs with their own
+re-review prompt and the diff of the fix only (A.2.11).
 
 _fix_round(budget, brief): the conflict brief (step 2) takes a round from the merge budget
 (`MAX_MERGE_ROUNDS`); CI (step 4), review findings (step 6) and an on-demand `fix` brief take
@@ -1000,6 +1004,10 @@ again within a minute).
 - Usage limit (`is_usage_limit`): if rc != 0 or is_error, and `result + stderr(last 2000)` matches
   (case-insens.) `usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b`
   -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.
+- (Kanbot) The reviewer and the fixer may be another provider (Codex, Gemini, Groq, NVIDIA;
+  A.2.11). Claude's invocations above stay as they are when Claude is chosen. A non-Claude
+  provider that hits its usage limit comments `review: <Name> usage limit reached, click Review
+  & merge to retry` (`<Name>`: `Codex`, `Gemini`, `Groq`, `NVIDIA`), exit 75.
 - Tokens (Kanbot): after every review and fix call (before the usage-limit check), the answer's
   `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_creation_input_tokens`), `total_cost_usd`, `num_turns` and the model (the
@@ -1010,6 +1018,8 @@ again within a minute).
   <n>, cost $<4 decimals>|unknown[, <n> turns]` (kind `review`, `fix`, or `merge` for a fix
   round that only clears conflicts; round = the review or fix round number) and posts the
   call to `POST /api/tasks/{id}/review-usage`. A refused post is a warning, never a stop.
+  The model fallback is the `--model` of the agent that made the call; a non-Claude
+  reviewer or fixer (A.2.11) answers with no `usage` and so records nothing.
 
 ### A.2.5 Dependency install (before every fix-round claude call and before push)
 Runs in the checkout root, then in each direct subfolder in name order (hidden folders and
@@ -1045,7 +1055,8 @@ if no checks ever seen; Kanbot: mode `auto` too, see `_merge`).
 ### A.2.8 Retry after a transient failure (every 60 s, with the GitHub CI sweep)
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
-  `agent:review` with the comment `review: claude timed out` or a comment starting with
+  `agent:review` with the comment `review: claude timed out` (Kanbot: or `review: <provider id>
+  timed out` for codex, gemini, groq, nvidia) or a comment starting with
   `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`
   or (Kanbot) `review: network error` (A.2.3).
   The reason is that comment without `review: `. (Kanbot) A checkout block whose comment
@@ -1089,14 +1100,20 @@ needed. For each card of the project in `blocked`, not archived:
 The card dialog's split button "Review & merge ▾" offers Review & merge, **Review only**,
 **Fix now…** and a **Force** checkbox. They all use `POST /api/tasks/{id}/review`, the job queue
 (one job per card, `max_reviewers`) and the run budget of A.2.2.
-- Body (optional, JSON): `{"mode": "merge"|"review"|"fix", "force": bool, "brief": str}`, every
-  field optional (`mode` defaults to `merge`, `force` to false, unknown fields ignored). No body,
-  an empty body, `{}`, or mode `merge` without force: A.2.1 exactly. A body that does not parse
+- Body (optional, JSON): `{"mode": "merge"|"review"|"fix", "force": bool, "brief": str,
+  "reviewer": str}`, every field optional (`mode` defaults to `merge`, `force` to false, unknown
+  fields ignored). No body, an empty body, `{}`, or mode `merge` without force and without
+  `reviewer`: A.2.1 exactly. A body with a `reviewer` is not a plain click: it takes the
+  on-demand path of this section, mode `merge` included. A body that does not parse
   -> 422 (it never falls back to a merge). Unknown mode -> 400 `mode must be merge, review or
   fix`. Mode `fix`: `brief` trimmed; empty -> 400 `a fix needs a brief`; over 20000 characters ->
   400 `the brief is longer than 20000 characters`. The brief is ignored in other modes.
+  (Kanbot) `reviewer` (claude, codex, gemini, groq or nvidia; trimmed, any case)
+  is the reviewer of this run instead of the setting `review_provider`; any other value -> 400
+  `reviewer must be claude, codex, gemini, groq or nvidia`. It does not change the fixer.
 - People only: `force: true` or mode `fix` from a machine actor (`is_machine_actor`) -> 403
-  `only a person can force a review or run a fix`. An agent may ask for mode `review` (capped by
+  `only a person can force a review or run a fix`; a `reviewer` from a machine actor -> 403
+  `only a person can choose the reviewer` (checked first). An agent may ask for mode `review` (capped by
   `max_runs`, as its Review & merge is).
 - Refusals (409, in this order): archived -> `card is archived`; status != testing without force
   -> `card must be in testing (is X)`; with force and mode `merge` -> `merging needs the card in
@@ -1119,7 +1136,9 @@ The card dialog's split button "Review & merge ▾" offers Review & merge, **Rev
 - Response: as A.2.1, with result `Review only started` / `Fix round started` (`Review
   started` for a forced merge), plus ` (replaced the running review)` or ` (replaced the queued
   review)` after a replacement; queued: the A.2.1 queue text.
-- Job: `kanbot review <task_id> review|fix`; ctx `mode` `review`|`fix`. A `fix` job lost at a
+- Job: `kanbot review <task_id> review|fix`; ctx `mode` `review`|`fix`; (Kanbot) ctx `reviewer`
+  (the provider id) when the request had one, kept while the job waits in the queue and read
+  again when it starts (A.2.11). A `fix` job lost at a
   restart is dropped, not queued again (its brief was taken; it may have pushed).
 - Runner, both modes: no Testing check at start or before a push (the route decided), only
   archived: at start `review: card is archived, nothing to do`, before a push `review: card was
@@ -1132,6 +1151,139 @@ The card dialog's split button "Review & merge ▾" offers Review & merge, **Rev
   exit 0, before any checkout. Else one `_fix_round(brief)` (A.2.3: deps install, claude fix with
   the brief as its findings text, push, `🔧 fix round 1:` + commit subjects; the sensitive-file
   gate does not apply, nothing is rebased), exit 0. No review, no merge.
+
+### A.2.11 Review providers (Kanbot)
+Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude for both.
+- Settings, text rows of `settings`:
+
+| Key | Values | Default |
+|---|---|---|
+| `review_provider` | `claude`, `codex`, `gemini`, `groq`, `nvidia` | `claude` |
+| `review_model` | free text, up to 200 chars | empty: the provider's default |
+| `fix_provider` | `claude`, `codex`, `gemini` | `claude` |
+| `fix_model` | free text, up to 200 chars | empty |
+| `review_fallback` | `stop`, `fixer` | `stop` |
+| `groq_api_key`, `nvidia_api_key` | write-only, up to 500 chars; empty clears | none |
+
+  A stored row with an unknown value, or a fixer that is not `claude`, `codex` or `gemini`, is
+  ignored when read. Default models: Groq `openai/gpt-oss-120b`, NVIDIA
+  `meta/llama-3.3-70b-instruct`; Claude's is `KANBAN_REVIEW_MODEL` when set; the Codex and
+  Gemini CLIs pick their own.
+- `GET /api/settings/review` -> `{reviewer, reviewer_model, fixer, fixer_model, fallback,
+  keys: {groq: bool, nvidia: bool}, providers: [{id, name, kind: "agent"|"api", default_model,
+  models: [str]}]}`; `providers` lists the five in the order claude, codex, gemini, groq, nvidia
+  (`name`: Claude, Codex, Gemini, Groq, NVIDIA; `models` are suggestions, any name is accepted).
+  A key is never returned: `keys.<p>` is true when the board stores one or the server's own
+  `GROQ_API_KEY` / `NVIDIA_API_KEY` is set.
+- `PATCH /api/settings/review`: any of `reviewer`, `reviewer_model`, `fixer`, `fixer_model`,
+  `fallback`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields -> 422); values are
+  trimmed; one write, the response is the GET shape. 400: `reviewer must be claude, codex,
+  gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `fallback must be stop or
+  fixer`; `model is longer than 200 characters`; `API key is longer than 500 characters`;
+  `API key must not contain spaces, quotes or control characters` (a key is written into a curl
+  config file, where a newline would add an option). Provider and fallback values: any case.
+- The queue starts `kanbot review` with `KANBAN_REVIEWER` (this run's reviewer, else the setting),
+  `KANBAN_FIXER` and `KANBAN_REVIEW_FALLBACK` always set; `KANBAN_REVIEWER_MODEL`,
+  `KANBAN_FIXER_MODEL`, `GROQ_API_KEY` and `NVIDIA_API_KEY` only when the board stores a
+  non-empty value (otherwise the job inherits the server's environment). The stored reviewer
+  model belongs to the settings reviewer: when this run's reviewer is another provider,
+  `KANBAN_REVIEWER_MODEL` is set to `""` (hiding the server's too), so that reviewer uses its
+  default model. The runner reads them
+  with `CODEX_BIN` and `GEMINI_BIN` (else `which codex` / `which gemini` on the tool PATH); an
+  unset or unknown `KANBAN_REVIEWER`, `KANBAN_FIXER` (a non-agent counts as unknown) or
+  `KANBAN_REVIEW_FALLBACK` means `claude`, `claude`, `stop`. Model of a provider: the setting,
+  else (Claude) `KANBAN_REVIEW_MODEL`, else the default above.
+- Codex and Gemini get the runner's tool PATH and git identity but no `GH_TOKEN`: they cannot use
+  `gh`, so the runner fetches the base branch, takes `git diff --no-color --no-ext-diff
+  origin/<base>...HEAD`, writes it to `review-<n>.diff` in the run dir and the prompt points at it. Timeout 1800 s as for Claude (`review: <id> timed
+  out`). In a re-review round (A.2.3 step 5) the diff is `git diff --no-color --no-ext-diff
+  <old sha>..<new sha>` instead (no fetch), the fix only. Prompts are Claude's (A.2.4) minus
+  `gh` (the re-review one: the same findings and range, `read that change (\`git diff
+  <old>..<new>\`) in <diff file>`), with `Answer with only a JSON object matching
+  this schema: <VERDICT_SCHEMA>`; the reply's first JSON object is the verdict (none -> error,
+  `result` = first 300 chars or `no output`). Raw output stays in the run dir
+  (`review-<n>.json|.log`, `fix-<n>.json|.log`).
+  - Codex review: `codex exec --skip-git-repo-check --sandbox read-only --output-schema
+    <run dir>/verdict-schema.json -o <run dir>/review-<n>.out [-m <model>] <prompt>`. The file
+    holds the strict form of the verdict schema (OpenAI strict structured outputs):
+    `additionalProperties: false` on both objects, `required: [severity, file, line, summary]`
+    on a finding, `severity` typed `string`.
+  - Codex fix: `codex exec --skip-git-repo-check --sandbox workspace-write -c
+    sandbox_workspace_write.network_access=true -o <run dir>/fix-<n>.out [-m <model>] <prompt>`.
+  - Gemini review: `gemini -p <prompt> --output-format json --approval-mode default
+    --include-directories <run dir> [-m <model>]`; fix: `gemini -p <prompt> --output-format json
+    --approval-mode yolo [-m <model>]`. stdout is `{response, error}`; an `error` is a failure.
+  - cwd = the checkout. A non-zero exit with no reply: `result` = last 300 chars of stderr.
+- Fixer Codex or Gemini: the fix prompt is A.2.4's with `Do not commit: leave your changes in
+  the working tree; the runner commits them.` in place of the commit instruction. After the call
+  the runner first lists the unmerged paths (`git diff --name-only --diff-filter=U`); when `git
+  diff --no-color --check -- <those paths>` reports a `leftover conflict marker` in any of them
+  (its whitespace errors do not count), nothing is staged and the run ends like other git
+  failures (`review: runner crashed: unresolved merge conflicts left in: <paths>`). Then it runs
+  `git add -A` and, when `git status --porcelain` shows anything or a merge is in
+  progress (`git rev-parse -q --verify MERGE_HEAD`), commits (message below; the git identity is
+  already set); an unchanged HEAD is the usual `review: fix round <n> produced no commit`.
+  Their sandbox cannot write the worktree's git dir, so in a merge round (A.2.3 loop step 2) the
+  runner merges for them: after the deps install and before the call, `git fetch origin
+  +refs/heads/<base>:refs/remotes/origin/<base>` then `git merge --no-edit origin/<base>` in the
+  checkout. A failed merge that left `MERGE_HEAD` (conflicts) goes on; any other failure ends the
+  run like other git failures (`review: runner crashed: git merge failed: <first 300 chars>`).
+  Their brief is `This PR conflicts with <base>. A
+  merge of origin/<base> into this checkout is in progress, its conflicts are in the working
+  tree. Resolve every conflict: edit the conflicted files and remove all conflict markers. Do not
+  run git: the runner concludes the merge.`
+  Message: `fix: review findings, round <n> (<Name>)` + blank line + `Co-Authored-By: <value>`;
+  Codex `Codex <noreply@openai.com>`, Gemini `Gemini <noreply@google.com>`. A Claude fixer keeps
+  committing itself with `KANBAN_COAUTHOR`. Everything after the call (deps, push, rounds,
+  budgets) is A.2.3.
+- Groq and NVIDIA review only; they never fix. Request: POST to
+  `https://api.groq.com/openai/v1/chat/completions` or
+  `https://integrate.api.nvidia.com/v1/chat/completions` (OpenAI-compatible). No TLS crate:
+  `curl -sS --max-time 300 -K <run dir>/curl-<n>.cfg -o <run dir>/review-<n>.json -D
+  <run dir>/review-<n>.headers -w %{http_code} --data-binary @<run dir>/review-<n>.req <url>`
+  through `src/ext/`, timeout 330 s (`review: <id> timed out`). The `-K` file holds
+  `header = "Authorization: Bearer <key>"` and `header = "Content-Type: application/json"`,
+  mode 0600, written before each call and removed after it, so the key is in no argv, log or
+  run-dir leftover. The key is the one from the environment above (no key -> Rejected). The body
+  (`review-<n>.req`) is `{model, messages: [{role: system, content: <review rules + schema>},
+  {role: user, content: "Pull request <url>\n\n[Repository rules (CLAUDE.md):\n<first 4000
+  chars of the checkout's CLAUDE.md, trimmed>\n\n]Diff:\n<diff>"}], response_format:
+  {type: "json_object"}}`; the block in brackets is left out without a CLAUDE.md. In a
+  re-review round (A.2.3 step 5) the diff is the fix's (`<old sha>..<new sha>`, as for Codex),
+  the system message is the re-review rules + schema, and `Findings to confirm fixed (previous
+  review round, at commit <old sha>):\n<finding lines>\n\nDiff of the fix (<old sha>..<new
+  sha>):\n<diff>` takes the place of `Diff:\n<diff>`. The verdict is
+  the first JSON object of `choices[0].message.content`. Response files stay in the run dir.
+  Status handling, in order:
+  - 413, or a 4xx whose body contains `request too large`, `context_length_exceeded` or `maximum
+    context length` (any case): too large, reason = the body's `error.message` (else the body)
+    cut to 200 chars.
+  - 200: the answer. 401, 403: rejected (`HTTP <code>`).
+  - 429: `retry-after` (seconds, last header block) up to 120 -> sleep, call again, at most 3
+    calls; longer, missing or the third 429 -> limit, reason `rate limited, retry in <s> s`
+    (`s` rounded up), else `rate limited, <first x-ratelimit-reset-* header as name: value>`,
+    else `rate limited`.
+  - 5xx, no HTTP status, a curl failure (stderr tail 200 chars, else `<Name>: curl failed`):
+    network error. Any other status: `is_error` answer `HTTP <code>: <message>`.
+- Failures of a non-Claude agent, in `kanbot review` (a Claude reviewer keeps A.2.3/A.2.4; its
+  texts are the same shapes with `claude`):
+  - CLI not found -> Block `review: <id> CLI not found`; timeout -> Block `review: <id> timed
+    out` (retried by A.2.8 like Claude's); cannot start -> runner crash
+    `<id> could not start: <e>`.
+  - Rejected -> Block `review: <Name> rejected the request: <why>` (`<why>` is `HTTP 401`,
+    `HTTP 403`, `no API key: set it in Settings or <GROQ_API_KEY|NVIDIA_API_KEY>` or `the API key
+    has spaces, quotes or control characters: set it again in Settings`). Not retried.
+  - Network (5xx, curl failure, no HTTP status) -> Block `review: network error: <text>`,
+    whatever the text, retried by A.2.8.
+  - Limit or too large, as a reviewer: see the fallback. A non-Claude fixer's limit: comment
+    `review: <Name> usage limit reached, click Review & merge to retry`, exit 75 (not counted).
+    A reviewer that fails with `is_error` and a usage-limit text counts as a limit too.
+- Fallback, only for a non-Claude reviewer that is limited, or whose diff is too large (a
+  Claude reviewer's limit stays exit 75). `stop` (or the fixer is the same provider): Block
+  `review: <Name> could not review: <why>. Pick another reviewer in the Review & merge menu to
+  review it now.` `fixer`: comment `review: <Name> could not review (<why>); reviewing with
+  <Fixer> instead`, one review by the fixer agent; if that one is limited or too large: Block
+  with the same text naming the fixer.
 
 ## A.3 Agents, live updates and stats
 
@@ -1652,6 +1804,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/projects/{id}/connect | `{alias?,actor?}` | connect result (B.3.5): `{mcp_json,alias,db,project_id,dry_run:false,claude_md:[paths]}` | 404; 400 no path; 400 on a bad value or bad JSON (e.g. not a directory, unknown project) |
 | GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,usage_hold_5h,usage_hold_week,usage_pace(bool),autopilot_enabled(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored; the `usage_*` keys (Kanbot) are the usage gate of A.1.6 | |
 | PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off; `usage_hold_5h` and `usage_hold_week` 0..100, 0 = off), autopilot_enabled and usage_pace strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap, `max_load` or a `usage_*` key changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle or a `usage_*` change publishes `autopilot` |
+| GET /api/settings/review, PATCH /api/settings/review | (Kanbot) see A.2.11 | | 400 texts in A.2.11 |
 | GET /api/usage | | the usage gate (A.1.6) as `GET /api/agents` shows it in `usage` | Kanbot only; reads the usage first when the last read is 5 min old or more |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
 | GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` (Kanbot: + `review_usage`) |

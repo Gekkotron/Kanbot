@@ -5,6 +5,7 @@ use rusqlite::Connection;
 
 use super::{Result, StoreError};
 use crate::config::env_var;
+use crate::domain::review_settings::{REVIEW_SETTINGS_KEYS, ReviewSettings};
 use crate::domain::settings::{SETTINGS_KEYS, Settings};
 
 /// The settings, with defaults for missing rows. `review_env` is the raw
@@ -36,6 +37,44 @@ pub fn update_settings(conn: &Connection, values: &[(&str, i64)]) -> Result<()> 
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (k, v.to_string()),
         )?;
+    }
+    Ok(())
+}
+
+/// The review provider settings, with defaults for missing rows.
+pub fn review_settings(conn: &Connection) -> Result<ReviewSettings> {
+    let mut out = ReviewSettings::default();
+    let mut st = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (k, v) = row?;
+        out.apply(&k, &v);
+    }
+    Ok(out)
+}
+
+/// Upsert review provider text rows; `None` or an empty value deletes the row. Unknown
+/// keys are refused before anything is written.
+pub fn set_text_settings(conn: &Connection, values: &[(&str, Option<&str>)]) -> Result<()> {
+    if let Some((k, _)) = values
+        .iter()
+        .find(|(k, _)| !REVIEW_SETTINGS_KEYS.contains(k))
+    {
+        return Err(StoreError::Invalid(format!("unknown setting: {k}")));
+    }
+    for (k, v) in values {
+        match v.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => {
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (k, v),
+                )?;
+            }
+            None => {
+                conn.execute("DELETE FROM settings WHERE key = ?1", [k])?;
+            }
+        }
     }
     Ok(())
 }
@@ -130,5 +169,51 @@ mod tests {
                 .unwrap()
                 .automation_paused
         );
+    }
+
+    #[test]
+    fn review_settings_round_trip_and_delete_on_empty() {
+        use crate::domain::provider::Provider;
+        let (_dir, store) = temp_store();
+        assert_eq!(
+            store.read(review_settings).unwrap(),
+            ReviewSettings::default()
+        );
+        store
+            .write(|tx| {
+                set_text_settings(
+                    tx,
+                    &[
+                        ("review_provider", Some("groq")),
+                        ("review_model", Some("m")),
+                        ("groq_api_key", Some("gsk_x")),
+                    ],
+                )
+            })
+            .unwrap();
+        let s = store.read(review_settings).unwrap();
+        assert_eq!(s.reviewer, Provider::Groq);
+        assert_eq!(s.reviewer_model, "m");
+        assert_eq!(s.groq_key.as_deref(), Some("gsk_x"));
+        store
+            .write(|tx| {
+                set_text_settings(tx, &[("groq_api_key", Some("")), ("review_model", None)])
+            })
+            .unwrap();
+        let s = store.read(review_settings).unwrap();
+        assert_eq!((s.groq_key, s.reviewer_model.as_str()), (None, ""));
+        assert_eq!(s.reviewer, Provider::Groq);
+    }
+
+    #[test]
+    fn text_settings_refuse_unknown_keys_and_write_nothing() {
+        let (_dir, store) = temp_store();
+        let err = store
+            .write(|tx| {
+                set_text_settings(tx, &[("review_model", Some("m")), ("max_load", Some("3"))])
+            })
+            .unwrap_err();
+        assert_eq!(err.to_string(), "unknown setting: max_load");
+        assert_eq!(store.read(review_settings).unwrap().reviewer_model, "");
     }
 }

@@ -16,6 +16,7 @@ fn req(mode: Mode, force: bool) -> Request {
         mode,
         force,
         brief: (mode == Mode::Fix).then(|| "Rename foo".to_string()),
+        reviewer: None,
     }
 }
 

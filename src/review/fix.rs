@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::flow::{Flow, Run, Stop};
+use crate::domain::provider::Provider;
 use crate::ext::plain::{head, tail};
 
 /// Code-fix rounds of one run: CI failures and blocking review findings.
@@ -80,9 +81,43 @@ impl Run<'_> {
         }
     }
 
+    /// A merge round: clear the conflicts with `base`. A fixer that cannot run git (its
+    /// sandbox cannot write the worktree's git dir, and the runner commits for it) gets the
+    /// merge started by the runner, conflicts left in the tree; any other fixer merges itself.
+    pub(super) fn merge_round(&mut self, base: &str) -> Flow<()> {
+        let runner_merges = self.t.fixer.runner_commits();
+        let brief = if runner_merges {
+            format!(
+                "This PR conflicts with {base}. A merge of origin/{base} into this checkout is \
+in progress, its conflicts are in the working tree. Resolve every conflict: edit the \
+conflicted files and remove all conflict markers. Do not run git: the runner concludes the merge."
+            )
+        } else {
+            format!(
+                "This PR conflicts with {base}. Resolve the merge conflicts: merge \
+origin/{base} into this checkout (git fetch origin {base}; a merge commit, never a rebase) \
+and resolve them."
+            )
+        };
+        let remaining = format!("merge conflicts with {base}");
+        let merge_base = runner_merges.then_some(base);
+        self.round(Budget::Merge, &brief, &remaining, merge_base)
+    }
+
     /// One fix round for `brief`, taken from `budget`; `remaining` is what is still wrong
     /// when that budget runs out. Rounds are numbered across both budgets.
     pub(super) fn fix_round(&mut self, budget: Budget, brief: &str, remaining: &str) -> Flow<()> {
+        self.round(budget, brief, remaining, None)
+    }
+
+    /// [`Self::fix_round`]; with `merge_base`, the runner first starts merging that base.
+    fn round(
+        &mut self,
+        budget: Budget,
+        brief: &str,
+        remaining: &str,
+        merge_base: Option<&str>,
+    ) -> Flow<()> {
         self.check_deadline()?;
         let used = match budget {
             Budget::Merge => self.merge_rounds,
@@ -100,19 +135,29 @@ impl Run<'_> {
         let n = self.rounds;
         self.deps();
         let old = self.head_sha()?;
-        let out = Self::claude_result(self.t.claude.fix(
-            self.wt(),
-            brief,
-            &self.cfg.coauthor,
-            &self.run_dir,
-            n,
-        ))?;
+        if let Some(base) = merge_base {
+            self.t.git.start_merge(self.wt(), base)?;
+        }
+        let fixer = self.t.fixer;
+        let coauthor = match fixer.provider() {
+            Provider::Claude => self.cfg.coauthor.as_str(),
+            p => p.coauthor(),
+        };
+        let r = fixer.fix(self.wt(), brief, coauthor, &self.run_dir, n);
+        let out = self.fix_result(fixer.provider(), r)?;
         let kind = match budget {
             Budget::Merge => "merge",
             Budget::Code => "fix",
         };
-        self.record_usage(kind, n, &out);
-        self.usage_limit_check(&out)?;
+        self.record_usage(kind, n, &out, fixer);
+        self.usage_limit_check(&out, fixer.provider())?;
+        if fixer.runner_commits() {
+            let msg = format!(
+                "fix: review findings, round {n} ({})\n\nCo-Authored-By: {coauthor}",
+                fixer.provider().name()
+            );
+            self.t.git.commit_all(self.wt(), &msg)?;
+        }
         if self.head_sha()? == old {
             return Err(Stop::Block(no_commit_reason(n, out.result())));
         }

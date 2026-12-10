@@ -1,0 +1,251 @@
+use super::*;
+use crate::ext::FakeCmd;
+
+fn git<'a>(fake: &'a FakeCmd) -> ReviewGit<'a> {
+    ReviewGit::new(
+        fake,
+        Path::new("/runs/T-1/review-x"),
+        vec![("GIT_AUTHOR_NAME".into(), "Bot".into())],
+    )
+}
+
+#[test]
+fn checkout_fetches_then_adds_a_detached_worktree() {
+    let fake = FakeCmd::new();
+    fake.on("git -C /repo", CmdOutput::ok(""));
+    let wt = git(&fake).checkout(Path::new("/repo"), "feat/x").unwrap();
+    assert_eq!(wt, Path::new("/runs/T-1/review-x/wt"));
+    assert_eq!(
+        fake.calls(),
+        [
+            "git -C /repo fetch origin +refs/heads/feat/x:refs/remotes/origin/feat/x",
+            "git -C /repo worktree add --detach /runs/T-1/review-x/wt origin/feat/x",
+        ]
+    );
+    assert!(
+        fake.specs()[0]
+            .env
+            .iter()
+            .any(|(k, _)| k == "GIT_AUTHOR_NAME")
+    );
+}
+
+#[test]
+fn github_remotes_give_their_owner_and_repo() {
+    for (remote, want) in [
+        ("https://github.com/o/r.git", Some("o/r")),
+        ("https://github.com/o/r", Some("o/r")),
+        ("https://github.com/o/r/\n", Some("o/r")),
+        ("https://user@github.com/o/r.git", Some("o/r")),
+        ("git@github.com:o/r.git", Some("o/r")),
+        ("git@github.com-alias:O/R.git", Some("O/R")),
+        ("ssh://git@github.com/o/r.git", Some("o/r")),
+        ("ssh://git@github.com:22/o/r", Some("o/r")),
+        ("https://gitlab.com/o/r.git", None),
+        ("git@example.com:o/r.git", None),
+        ("https://github.company.dev/o/r", None),
+        ("https://github.com/o", None),
+        ("https://github.com/o/r/x", None),
+        ("/srv/git/r.git", None),
+        ("", None),
+    ] {
+        assert_eq!(github_repo(remote).as_deref(), want, "{remote}");
+    }
+}
+
+#[test]
+fn origin_repo_reads_the_origin_remote() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /repo remote get-url origin",
+        CmdOutput::ok("git@github.com:o/r.git\n"),
+    );
+    fake.once("git -C /other", CmdOutput::fail(2, "no such remote"));
+    let g = git(&fake);
+    assert_eq!(g.origin_repo(Path::new("/repo")).as_deref(), Some("o/r"));
+    assert_eq!(g.origin_repo(Path::new("/other")), None);
+}
+
+#[test]
+fn pr_diff_fetches_the_base_and_drops_what_a_base_merge_moves() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /wt diff",
+        CmdOutput::ok("diff --git a/x b/x\nindex 1..2 100644\n@@ -3,2 +9,3 @@ fn f()\n+new\n"),
+    );
+    fake.on("git -C /wt fetch", CmdOutput::ok(""));
+    let diff = git(&fake).pr_diff(Path::new("/wt"), "main").unwrap();
+    assert_eq!(diff, "diff --git a/x b/x\n@@\n+new");
+    assert_eq!(
+        fake.calls(),
+        [
+            "git -C /wt fetch origin +refs/heads/main:refs/remotes/origin/main",
+            "git -C /wt diff --no-color --no-ext-diff origin/main...HEAD",
+        ]
+    );
+}
+
+#[test]
+fn review_diff_keeps_the_hunks() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /wt diff",
+        CmdOutput::ok("diff --git a/x b/x\nindex 1..2 100644\n@@ -3,2 +9,3 @@\n+new\n"),
+    );
+    fake.on("git -C /wt fetch", CmdOutput::ok(""));
+    let diff = git(&fake).review_diff(Path::new("/wt"), "main").unwrap();
+    assert!(diff.contains("@@ -3,2 +9,3 @@") && diff.contains("index 1..2"));
+}
+
+#[test]
+fn commit_all_commits_only_when_something_changed() {
+    let fake = FakeCmd::new();
+    fake.once("git -C /wt status", CmdOutput::ok(" M a.rs\n"));
+    fake.once("git -C /wt status", CmdOutput::ok(""));
+    fake.on("git -C /wt rev-parse", CmdOutput::fail(1, ""));
+    fake.on("git -C", CmdOutput::ok(""));
+    let g = git(&fake);
+    assert!(g.commit_all(Path::new("/wt"), "msg").unwrap());
+    assert!(!g.commit_all(Path::new("/wt"), "msg").unwrap());
+    assert_eq!(
+        fake.calls(),
+        [
+            "git -C /wt diff --name-only --diff-filter=U",
+            "git -C /wt add -A",
+            "git -C /wt status --porcelain",
+            "git -C /wt commit -m msg",
+            "git -C /wt diff --name-only --diff-filter=U",
+            "git -C /wt add -A",
+            "git -C /wt status --porcelain",
+            "git -C /wt rev-parse -q --verify MERGE_HEAD",
+        ]
+    );
+}
+
+#[test]
+fn commit_all_refuses_conflict_markers_left_in_unmerged_files() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /wt diff --name-only",
+        CmdOutput::ok("src/a.rs\nb.md\n"),
+    );
+    fake.once(
+        "git -C /wt diff --no-color --check",
+        CmdOutput::fail(2, "src/a.rs:2: leftover conflict marker\nsrc/a.rs:4: leftover conflict marker\nsrc/a.rs:6: leftover conflict marker\n"),
+    );
+    fake.on("git -C", CmdOutput::ok(""));
+    let err = git(&fake).commit_all(Path::new("/wt"), "msg").unwrap_err();
+    assert_eq!(err, "unresolved merge conflicts left in: src/a.rs");
+    assert_eq!(
+        fake.calls(),
+        [
+            "git -C /wt diff --name-only --diff-filter=U",
+            "git -C /wt diff --no-color --check -- src/a.rs b.md",
+        ]
+    );
+}
+
+#[test]
+fn commit_all_concludes_a_merge_whose_conflicts_were_resolved() {
+    let fake = FakeCmd::new();
+    fake.once("git -C /wt diff --name-only", CmdOutput::ok("a.rs\n"));
+    // Whitespace errors are not conflicts.
+    fake.once(
+        "git -C /wt diff --no-color --check",
+        CmdOutput::fail(2, "a.rs:3: trailing whitespace.\n+x \n"),
+    );
+    fake.on("git -C", CmdOutput::ok(""));
+    assert!(git(&fake).commit_all(Path::new("/wt"), "msg").unwrap());
+    assert_eq!(fake.calls().last().unwrap(), "git -C /wt commit -m msg");
+}
+
+#[test]
+fn commit_all_concludes_a_merge_even_when_the_tree_is_unchanged() {
+    let fake = FakeCmd::new();
+    fake.on("git -C", CmdOutput::ok(""));
+    assert!(git(&fake).commit_all(Path::new("/wt"), "msg").unwrap());
+    assert_eq!(fake.calls().last().unwrap(), "git -C /wt commit -m msg");
+}
+
+#[test]
+fn start_merge_fetches_the_base_and_leaves_conflicts_in_progress() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /wt merge",
+        CmdOutput::fail(1, "CONFLICT (content): Merge conflict in a.rs\n"),
+    );
+    fake.on("git -C", CmdOutput::ok(""));
+    git(&fake)
+        .start_merge(Path::new("/wt"), "main")
+        .expect("conflicts are for the agent");
+    assert_eq!(
+        fake.calls(),
+        [
+            "git -C /wt fetch origin +refs/heads/main:refs/remotes/origin/main",
+            "git -C /wt merge --no-edit origin/main",
+            "git -C /wt rev-parse -q --verify MERGE_HEAD",
+        ]
+    );
+}
+
+#[test]
+fn start_merge_that_cannot_start_is_an_error() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /wt merge",
+        CmdOutput::fail(128, "fatal: refusing to merge unrelated histories\n"),
+    );
+    fake.on("git -C /wt rev-parse", CmdOutput::fail(1, ""));
+    fake.on("git -C", CmdOutput::ok(""));
+    let err = git(&fake)
+        .start_merge(Path::new("/wt"), "main")
+        .unwrap_err();
+    assert_eq!(
+        err,
+        "git merge failed: fatal: refusing to merge unrelated histories"
+    );
+}
+
+#[test]
+fn a_failed_fetch_names_the_subcommand() {
+    let fake = FakeCmd::new();
+    fake.on("git -C /repo", CmdOutput::fail(128, "no such remote"));
+    let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
+    assert_eq!(err, "git fetch failed: no such remote");
+}
+
+#[test]
+fn a_failed_git_call_quotes_plain_text() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "git -C /repo",
+        CmdOutput::fail(
+            128,
+            "\u{1b}[31mfatal:\u{1b}[0m couldn't find remote ref b\n",
+        ),
+    );
+    let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
+    assert_eq!(err, "git fetch failed: fatal: couldn't find remote ref b");
+}
+
+#[test]
+fn head_subjects_push_refresh_and_remove() {
+    let fake = FakeCmd::new();
+    fake.once("git -C /wt rev-parse HEAD", CmdOutput::ok("abc123\n"));
+    fake.once("git -C /wt log", CmdOutput::ok("one\n\ntwo\n"));
+    fake.once("git -C /wt push", CmdOutput::fail(1, " ! [rejected] x\n"));
+    fake.on("git -C", CmdOutput::ok(""));
+    let g = git(&fake);
+    assert_eq!(g.head_sha(Path::new("/wt")).unwrap(), "abc123");
+    assert_eq!(g.subjects(Path::new("/wt"), "old").unwrap(), ["one", "two"]);
+    let (ok, text) = g.push(Path::new("/wt"), "feat/x");
+    assert!(!ok && text == "! [rejected] x");
+    g.refresh(Path::new("/wt"), "feat/x").unwrap();
+    g.remove(Path::new("/repo"), Path::new("/wt"));
+    let calls = fake.calls();
+    assert!(calls.contains(&"git -C /wt log --first-parent --format=%s old..HEAD".to_string()));
+    assert!(calls.contains(&"git -C /wt push origin HEAD:feat/x".to_string()));
+    assert!(calls.contains(&"git -C /wt checkout --detach origin/feat/x".to_string()));
+    assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
+    assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
+}

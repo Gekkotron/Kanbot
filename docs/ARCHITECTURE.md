@@ -124,6 +124,8 @@ src/
     stopped.rs            API error stops, transient kinds
     retry.rs              retry count and delays
     settings.rs           board-wide settings: ints stored as text
+    provider.rs           review providers (claude, codex, gemini, groq, nvidia), fallback
+    review_settings.rs    reviewer, fixer, fallback and API keys: text rows of `settings`
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
@@ -174,6 +176,7 @@ src/
     agents.rs             `GET /api/agents`: worker slots and board jobs
     review.rs             `POST /api/tasks/{id}/review`
     review_usage.rs       `POST /api/tasks/{id}/review-usage`: the runner's tokens per call
+    settings_review.rs    `GET/PATCH /api/settings/review`: providers, write-only keys
     stats.rs              `GET /api/stats`
     usage.rs              `GET /api/usage`: the usage gate
     system.rs             `/api/system/*`: claude login helpers, native pickers
@@ -246,6 +249,7 @@ src/
     ondemand.rs           Review only, Fix now, Force
     cli.rs                `kanbot review <card> <button|auto>`
     core.rs               pure: prompts, verdict, comment texts
+    reviewer.rs           review step with any reviewer: limits, fallback, stop texts
     flow.rs               green CI, review, fix rounds, merge or block
     rereview.rs           which review a round runs: full, or only the fix since the last round
     clock.rs              time for the runner, faked in tests
@@ -282,6 +286,11 @@ src/
     claude.rs             `claude` for the review runner
     claude_usage.rs       the token usage in claude's JSON answer
     claude_auth.rs        binary lookup, auth
+    agent.rs              `Agent` trait, `AgentOut`/`AgentError`, shared prompts
+    codex.rs              `codex exec` for the review runner
+    gemini.rs             `gemini -p` for the review runner
+    chat_api.rs           Groq and NVIDIA chat completions through `curl`, review only
+    chat_api_http.rs      status, `retry-after` and error classes of a `curl` call
     picker.rs             osascript, zenity
     awake.rs              caffeinate, systemd-inhibit
   selfupdate/             Settings › Update: source (checkout or release), command, log tail
@@ -522,6 +531,12 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   whose process died while the server was down is queued again once (a `fix` job is dropped).
   `review` and `fix` are on-demand runs a person asks for (BEHAVIOR.md, A.2.10): one review or
   one fix round, never a merge or a card move; Force replaces the card's job.
+- **Review providers** (`domain/provider.rs`, `review/reviewer.rs`; BEHAVIOR.md, A.2.11): the
+  runner calls a reviewer and a fixer through the `Agent` trait (`ext/agent.rs`). Claude, Codex and
+  Gemini are CLIs run through `Cmd`; Groq and NVIDIA are chat APIs that only read a diff, so
+  they review and never fix. HTTPS goes through `curl` (`ext/chat_api.rs`, key in a 0600 `-K`
+  file removed after the call): no TLS crate and no HTTP client crate. Limits and a too large
+  diff follow the `review_fallback` setting; Claude's own behavior is unchanged.
 - **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error
   that outlasted the runner's `gh` retries) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
