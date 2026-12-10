@@ -1,7 +1,9 @@
 //! CI state of a pull request, derived from two inputs (docs/BEHAVIOR.md, A.0 and A.1.3):
 //! the `statusCheckRollup` of `gh pr view` (the sync) and the buckets of `gh pr checks` (the
-//! review). Both give `none`, `pending`, `success` or `failure`.
+//! review). Both give `none`, `pending`, `success` or `failure`. A check GitHub left
+//! pending although its run has a conclusion is settled from the rollup (T-520).
 
+use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
 
 const ROLLUP_FAIL: [&str; 4] = ["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT"];
@@ -55,6 +57,61 @@ pub fn ci_state_buckets(checks: &[Value]) -> &'static str {
     } else {
         "pending"
     }
+}
+
+/// How long a check GitHub left pending must have had its conclusion before that
+/// conclusion counts (T-520).
+pub const STALE_CHECK_GRACE_SEC: i64 = 180;
+
+/// The `gh pr checks` bucket of a check-run conclusion; `None` for one it gives no bucket.
+fn conclusion_bucket(conclusion: &str) -> Option<&'static str> {
+    match conclusion.to_uppercase().as_str() {
+        "SUCCESS" => Some("pass"),
+        "SKIPPED" | "NEUTRAL" => Some("skipping"),
+        "CANCELLED" => Some("cancel"),
+        "FAILURE" | "TIMED_OUT" | "ERROR" | "STARTUP_FAILURE" | "ACTION_REQUIRED" => Some("fail"),
+        _ => None,
+    }
+}
+
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The bucket a stale `statusCheckRollup` entry has earned at `now`: it has a conclusion
+/// and a real `completedAt` at least [`STALE_CHECK_GRACE_SEC`] ago.
+fn stale_bucket(run: &Value, now: DateTime<Utc>) -> Option<&'static str> {
+    let bucket = conclusion_bucket(text(run, "conclusion"))?;
+    let done = DateTime::parse_from_rfc3339(text(run, "completedAt")).ok()?;
+    // GitHub writes 0001-01-01T00:00:00Z for a run that has not completed.
+    let real = done.year() >= 2000;
+    let old = now.signed_duration_since(done).num_seconds() >= STALE_CHECK_GRACE_SEC;
+    (real && old).then_some(bucket)
+}
+
+/// Settle the `pending` entries of `gh pr checks` that GitHub left in progress although
+/// their check run (the `statusCheckRollup` entry with the same `detailsUrl`, or the same
+/// name for a check with no link) already has a conclusion, given long enough ago: each
+/// takes that conclusion's bucket. A check still running has no conclusion and stays
+/// pending. Returns how many were settled.
+pub fn settle_stale(checks: &mut [Value], rollup: &[Value], now: DateTime<Utc>) -> usize {
+    let mut settled = 0;
+    for check in checks.iter_mut().filter(|c| text(c, "bucket") == "pending") {
+        let link = text(check, "link");
+        let name = text(check, "name");
+        let run = rollup.iter().find(|r| {
+            if link.is_empty() {
+                text(r, "name") == name
+            } else {
+                text(r, "detailsUrl") == link
+            }
+        });
+        if let Some(bucket) = run.and_then(|r| stale_bucket(r, now)) {
+            check["bucket"] = Value::from(bucket);
+            settled += 1;
+        }
+    }
+    settled
 }
 
 /// The `gh pr checks` entries in a `fail` or `cancel` bucket.
@@ -153,6 +210,106 @@ mod tests {
         );
         assert_eq!(ci_state_buckets(&[json!({"bucket": "fail"})]), "failure");
         assert_eq!(ci_state_buckets(&[json!({"name": "x"})]), "pending");
+    }
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    const BROWSER: &str = "https://github.com/o/r/actions/runs/48507818974/job/9";
+
+    /// PR #64: the `browser` check run left `IN_PROGRESS` with a `SUCCESS` conclusion.
+    fn pr64() -> (Vec<Value>, Vec<Value>) {
+        let checks = vec![
+            json!({"name": "test", "state": "SUCCESS", "bucket": "pass", "link": "https://github.com/o/r/actions/runs/48507818974/job/8"}),
+            json!({"name": "browser", "state": "IN_PROGRESS", "bucket": "pending", "link": BROWSER}),
+        ];
+        let rollup = vec![
+            json!({"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "completedAt": "2026-12-10T08:50:58Z", "detailsUrl": "https://github.com/o/r/actions/runs/48507818974/job/8"}),
+            json!({"__typename": "CheckRun", "name": "browser", "status": "IN_PROGRESS", "conclusion": "SUCCESS", "completedAt": "2026-12-10T08:46:38Z", "detailsUrl": BROWSER}),
+        ];
+        (checks, rollup)
+    }
+
+    #[test]
+    fn a_pending_check_with_a_conclusion_counts_as_it_after_the_grace() {
+        let (mut checks, rollup) = pr64();
+        assert_eq!(ci_state_buckets(&checks), "pending");
+        assert_eq!(
+            settle_stale(&mut checks, &rollup, at("2026-12-10T08:50:00Z")),
+            1
+        );
+        assert_eq!(checks[1]["bucket"], "pass");
+        assert_eq!(ci_state_buckets(&checks), "success");
+    }
+
+    #[test]
+    fn a_conclusion_newer_than_the_grace_still_waits() {
+        let (mut checks, rollup) = pr64();
+        assert_eq!(
+            settle_stale(&mut checks, &rollup, at("2026-12-10T08:47:30Z")),
+            0
+        );
+        assert_eq!(ci_state_buckets(&checks), "pending");
+    }
+
+    #[test]
+    fn a_check_that_is_really_running_is_still_waited_on() {
+        let (mut checks, _) = pr64();
+        let running = [
+            json!({"name": "browser", "status": "IN_PROGRESS", "conclusion": "", "completedAt": "0001-01-01T00:00:00Z", "detailsUrl": BROWSER}),
+        ];
+        let later = at("2026-12-10T10:00:00Z");
+        assert_eq!(settle_stale(&mut checks, &running, later), 0);
+        let no_time = [
+            json!({"name": "browser", "status": "IN_PROGRESS", "conclusion": "SUCCESS", "detailsUrl": BROWSER}),
+        ];
+        assert_eq!(settle_stale(&mut checks, &no_time, later), 0);
+        let zero_time = [
+            json!({"name": "browser", "status": "IN_PROGRESS", "conclusion": "SUCCESS", "completedAt": "0001-01-01T00:00:00Z", "detailsUrl": BROWSER}),
+        ];
+        assert_eq!(settle_stale(&mut checks, &zero_time, later), 0);
+        assert_eq!(ci_state_buckets(&checks), "pending");
+    }
+
+    #[test]
+    fn a_stale_conclusion_maps_to_its_bucket() {
+        let later = at("2026-12-10T10:00:00Z");
+        for (conclusion, bucket) in [
+            ("SUCCESS", "pass"),
+            ("skipped", "skipping"),
+            ("NEUTRAL", "skipping"),
+            ("CANCELLED", "cancel"),
+            ("FAILURE", "fail"),
+            ("TIMED_OUT", "fail"),
+            ("STARTUP_FAILURE", "fail"),
+            ("ACTION_REQUIRED", "fail"),
+        ] {
+            let (mut checks, mut rollup) = pr64();
+            rollup[1]["conclusion"] = json!(conclusion);
+            settle_stale(&mut checks, &rollup, later);
+            assert_eq!(checks[1]["bucket"], bucket, "{conclusion}");
+        }
+        let (mut checks, mut rollup) = pr64();
+        rollup[1]["conclusion"] = json!("STALE");
+        assert_eq!(settle_stale(&mut checks, &rollup, later), 0);
+    }
+
+    #[test]
+    fn a_stale_check_is_matched_by_its_link_else_by_its_name() {
+        let later = at("2026-12-10T10:00:00Z");
+        let (mut checks, mut rollup) = pr64();
+        rollup[1]["detailsUrl"] = json!("https://github.com/o/r/actions/runs/1/job/2");
+        assert_eq!(settle_stale(&mut checks, &rollup, later), 0);
+        let (mut checks, rollup) = pr64();
+        checks[1]["link"] = json!("");
+        assert_eq!(settle_stale(&mut checks, &rollup, later), 1);
+        // a passing or failing check is never touched
+        let (mut checks, mut rollup) = pr64();
+        checks[1]["bucket"] = json!("fail");
+        rollup[1]["conclusion"] = json!("SUCCESS");
+        assert_eq!(settle_stale(&mut checks, &rollup, later), 0);
+        assert_eq!(checks[1]["bucket"], "fail");
     }
 
     #[test]
