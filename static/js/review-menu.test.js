@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { reviewActions, reviewBody, prefillBrief } from "./review-menu.js";
 
 const PR = "https://github.com/bot/r/pull/7";
@@ -73,4 +74,28 @@ test("a clean last review falls back to the failing CI, then to nothing", () => 
   assert.equal(prefillBrief(card("testing", { history })), "");
   assert.match(prefillBrief(card("testing", { history, agent: { ci: "failure" } })), /^CI is failing on this PR/);
   assert.equal(prefillBrief(card("testing")), "");
+});
+
+// The menu opens over the card detail's white surface, so it takes the card's colours,
+// not the sidebar's panel ones (T-463: it was transparent, and its text near-white in dark).
+test("the review menu is drawn opaque, in the card's colours", () => {
+  const css = readFileSync(new URL("../css/card-effects.css", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  const decls = (selector) => {
+    const out = {};
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!m[1].split(",").map((s) => s.trim()).includes(selector)) continue;
+      for (const d of m[2].split(";")) {
+        const i = d.indexOf(":");
+        if (i > 0) out[d.slice(0, i).trim()] = d.slice(i + 1).trim();
+      }
+    }
+    return out;
+  };
+  const menu = decls(".split__menu");
+  assert.equal(menu.background, "var(--card-bg)");
+  assert.equal(menu.border, "1px solid var(--card-line)");
+  assert.equal(decls(".split__item").color, "var(--text)");
+  assert.equal(decls(".split__item small").color, "var(--muted)");
+  assert.equal(decls(".split__item:hover:not(:disabled)").background, "var(--card-bg-2)");
 });

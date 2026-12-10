@@ -47,12 +47,25 @@ impl Budget {
 
 const PUSH_OUTPUT_CHARS: usize = 1500;
 const DEPS_OUTPUT_CHARS: usize = 600;
+/// How much of the agent's result a "no commit" block carries: it ends with why.
+const NO_COMMIT_REASON_CHARS: usize = 300;
 
 /// git's own line for a ref refused because the branch moved. Matched on that line only: a
 /// pre-push hook's output may say "rejected" too.
 fn push_race() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?m)^\s*! \[rejected\]").expect("static regex"))
+}
+
+/// The block line for a fix round that committed nothing, with the end of the agent's result
+/// (it usually says why, e.g. there was nothing to fix); the bare line when it said nothing.
+fn no_commit_reason(n: u32, result: &str) -> String {
+    let why = tail(result, NO_COMMIT_REASON_CHARS);
+    if why.is_empty() {
+        format!("review: fix round {n} produced no commit")
+    } else {
+        format!("review: fix round {n} produced no commit: {why}")
+    }
 }
 
 impl Run<'_> {
@@ -94,9 +107,7 @@ impl Run<'_> {
         ))?;
         self.usage_limit_check(&out)?;
         if self.head_sha()? == old {
-            return Err(Stop::Block(format!(
-                "review: fix round {n} produced no commit"
-            )));
+            return Err(Stop::Block(no_commit_reason(n, out.result())));
         }
         if out.failed() {
             let why = head(out.result(), 300);

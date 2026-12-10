@@ -15,6 +15,8 @@ pub struct BriefInput<'a> {
     pub goal: &'a str,
     pub title: &'a str,
     pub priority: &'a str,
+    /// Blank: the card is not sized yet and the worker is asked to size it.
+    pub size: &'a str,
     pub description: &'a str,
     /// Blank becomes "none given: define it in your plan".
     pub acceptance: &'a str,
@@ -39,6 +41,11 @@ fn value(input: &BriefInput, key: &str) -> String {
         "title" => input.title.into(),
         "priority" => input.priority.into(),
         "description" => input.description.into(),
+        "size_line" if input.size.trim().is_empty() => format!(
+            "Size: not set yet: size it in step 1 (S, M, L or XL) with PATCH /api/tasks/{} {{\"size\"}}.",
+            input.card_id
+        ),
+        "size_line" => format!("Size: {}", input.size.trim()),
         "target" => input.target.into(),
         "coauthor" => input.coauthor.into(),
         "acceptance" if input.acceptance.trim().is_empty() => {
@@ -118,6 +125,7 @@ mod tests {
             goal: "ship the thing",
             title: "Add {{target}} support",
             priority: "high",
+            size: "M",
             description: "Do it.\nCarefully.",
             acceptance: "It works.",
             images,
@@ -143,7 +151,7 @@ mod tests {
             "values are not re-scanned"
         );
         assert!(b.contains(
-            "Priority: high\nDescription:\nDo it.\nCarefully.\nAcceptance:\nIt works.\n"
+            "Priority: high\nSize: M\nDescription:\nDo it.\nCarefully.\nAcceptance:\nIt works.\n"
         ));
         assert!(b.contains("Images (open each with your Read tool):\n/att/a.png\n/att/b.png\n"));
         assert!(b.contains("POST /api/tasks/T-012/links {\"type\":\"pr\",\"value\":url}"));
@@ -151,6 +159,21 @@ mod tests {
         assert!(b.contains("`gh pr create --base main`"));
         assert!(b.contains("never push to main"));
         assert!(!b.contains("{{goal_line}}") && !b.contains("{{coauthor}}"));
+    }
+
+    #[test]
+    fn an_unsized_card_asks_the_worker_to_size_it() {
+        let mut i = input(&[]);
+        i.size = " ";
+        let b = render(&i);
+        assert!(b.contains(
+            "Size: not set yet: size it in step 1 (S, M, L or XL) with PATCH /api/tasks/T-012 {\"size\"}.\n"
+        ));
+        assert!(
+            b.contains("PATCH /api/tasks/T-012 {\"size\"};"),
+            "listed in the board API"
+        );
+        assert!(b.contains("set the card's size if it has none"));
     }
 
     #[test]

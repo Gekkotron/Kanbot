@@ -211,6 +211,7 @@
               <dt><label for="m-size">Size</label></dt>
               <dd>
                 <select id="m-size">
+                  <option value="">Not sized yet</option>
                   <option value="S">S, under 30 min</option>
                   <option value="M">M, under 2 h</option>
                   <option value="L">L, over 2 h</option>
@@ -322,9 +323,10 @@
           </div>
           <div class="field">
             <label>Size</label>
-            <select id="n-size">
-              <option value="M">M</option>
+            <select id="n-size" title="Leave it to the worker: it sizes the card during analysis">
+              <option value="">Set during analysis</option>
               <option value="S">S</option>
+              <option value="M">M</option>
               <option value="L">L</option>
               <option value="XL">XL</option>
             </select>

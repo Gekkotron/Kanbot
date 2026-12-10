@@ -273,3 +273,5 @@ mod claim_tests;
 mod misc_tests;
 #[cfg(test)]
 mod task_ops_tests;
+#[cfg(test)]
+mod task_size_tests;

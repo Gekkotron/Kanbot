@@ -81,7 +81,7 @@ export async function openTaskModal(taskId) {
   $("#m-archived").hidden = !t.archived_at;
   $("#m-title").value = t.title || "";
   $("#m-priority").value = t.priority || "normal";
-  $("#m-size").value = t.size || "M";
+  $("#m-size").value = t.size || "";
   $("#m-assignee").value = t.assignee || "";
   $("#m-description").value = t.description || "";
   $("#m-acceptance").value = t.acceptance || "";

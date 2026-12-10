@@ -132,6 +132,7 @@ fn write_brief(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<P
         goal: &project.goal,
         title: &card.title,
         priority: &card.priority,
+        size: &card.size,
         description: &card.description,
         acceptance: &card.acceptance,
         images: &images,

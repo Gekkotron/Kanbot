@@ -63,6 +63,22 @@ async fn create_task_returns_201_with_the_full_card() {
 }
 
 #[tokio::test]
+async fn a_card_can_be_created_without_a_size_and_sized_later() {
+    let h = Harness::new();
+    let (_, t) = h.post("/api/tasks", json!({"title": "default"})).await;
+    assert_eq!(t["size"], "M", "omitting the size keeps the default");
+    let (code, t) = h
+        .post("/api/tasks", json!({"title": "unsized", "size": ""}))
+        .await;
+    assert_eq!((code, t["size"].as_str()), (StatusCode::CREATED, Some("")));
+    let uri = format!("/api/tasks/{}", t["id"].as_str().unwrap());
+    let (_, t) = h.req("PATCH", &uri, Some(json!({"size": "s"}))).await;
+    assert_eq!(t["size"], "S");
+    let (_, t) = h.req("PATCH", &uri, Some(json!({"size": ""}))).await;
+    assert_eq!(t["size"], "");
+}
+
+#[tokio::test]
 async fn create_task_errors() {
     let h = Harness::new();
     let cases = [

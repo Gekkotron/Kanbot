@@ -482,7 +482,10 @@ Details the contract above leaves open, as implemented:
 
 **Worker brief** (`templates/worker-brief.md`). Placeholders: `<T-012>`, `<Project name>`,
 `<board URL>`, `<board_id>`, project goal line (only if goal non-empty), `<title>`,
-`<priority>`, `<description>`, `<acceptance or "none given: define it in your plan">`, Images
+`<priority>`, size line (Kanbot: `Size: <size>`, or for a card not sized yet `Size: not set
+yet: size it in step 1 (S, M, L or XL) with PATCH /api/tasks/<T-012> {"size"}.`; the board API
+list carries `PATCH /api/tasks/<T-012> {"size"}` and step 1 says to set the card's size if it
+has none), `<description>`, `<acceptance or "none given: define it in your plan">`, Images
 line (only if attachments, one `path` per line), `<target>` (repo target branch). The identity
 parts come from variables, not constants:
 - the worker commits with `<KANBAN_GIT_NAME>` and `<KANBAN_GIT_EMAIL>` (the commit-identity line
@@ -698,7 +701,10 @@ one from the code budget (`MAX_FIX_ROUNDS`). Budget used up -> Block, code:
 merge:
 `review: still not clean after 3 merge rounds (conflicts with the base branch):\n<remaining>`.
 rounds++ (merge rounds++ too for a merge round); deps install (A.2.5); old=HEAD; run claude
-fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
+fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit:
+<result, last 300 chars>` (the agent's result says why, e.g. nothing to fix; bare line when the
+result is empty; kanbot addition, the Python runner gave the bare line only); claude rc!=0 or
+is_error -> Block `review: fix
 round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
 HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
@@ -784,10 +790,14 @@ again within a minute).
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails
   the whole verdict); bool is not a line number.
 - Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
-  already installed when it has a lockfile, so install nothing else. CI after the push is the real
-  verification. Commit your changes (git commit; the author identity is already set) with a message
-  ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
+  already installed when it has a lockfile, so install nothing else. Run checks in the foreground
+  and wait for them to finish: no background tasks or monitors, and do not end your turn while
+  anything you started is still running. CI after the push is the real verification. Commit your
+  changes (git commit; the author identity is already set) with a message ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
   rebase, do not post to GitHub." --output-format json --permission-mode dontAsk --allowedTools Bash Read Edit Write Grep Glob --disallowedTools <same 3 denied>`.
+  The foreground sentence is a kanbot addition: `claude -p` stops background tasks some minutes
+  after the last turn, so a fix agent that ended its turn "waiting for the tests" lost them and
+  committed nothing. The prompt forbids them rather than the runner keeping `claude -p` alive.
 - Usage limit (`is_usage_limit`): if rc != 0 or is_error, and `result + stderr(last 2000)` matches
   (case-insens.) `usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b`
   -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.
@@ -1158,6 +1168,9 @@ counter is global across projects.
   error `unknown status: {value!r}; valid: backlog, approved, ...`.
 - PRIORITIES: critical, high, normal, low ("medium" → normal). SIZES: S, M, L, XL
   (case-insensitive, uppercased). Error texts `unknown priority: ...; valid: ...`.
+  Kanbot: a blank size (after trimming) is stored as `""`: a card not sized yet, which its
+  worker sizes during analysis (A.1.8 brief). The column stays `NOT NULL DEFAULT 'M'` and every
+  default stays `M`; only an explicit blank size gives `""`.
 - PROJECT_PRIORITIES: high, normal, low. LINK_TYPES: memory, file, pr, url, plan.
   RESOLVED_STATUSES: done, cancelled.
 - AGENT_STATES: working, question, approval, idle, gone, unknown. AGENT_CI: none, pending,
@@ -1216,7 +1229,8 @@ counter is global across projects.
   check covers a relay earlier in the minute). Then the row's comment is replaced; id, ts, actor
   are kept and no history row is written. Limit: a sync pass that read the comment and is
   sending it at that very moment delivers the text it read.
-- update_fields: only non-None fields; title stripped, "" → error; priority/size normalized;
+- update_fields: only non-None fields; title stripped, "" → error; priority/size normalized
+  (Kanbot: size "" clears it to not sized, shown as `—` in the history note, e.g. `size: — → M`);
   external_blocker stripped, "" → NULL; only changed columns written; one history row
   action=update, comment = "; ".join of `priority: old → new`, `size: old → new`, or bare field
   names (title, description, acceptance, external_blocker). No change → nothing written.
@@ -1390,7 +1404,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker` | 404 |
 | GET /api/tasks/{id}/history | q: limit=100 (1..1000), before_id | `{items,total,next_before_id}` where next_before_id=items[0].id iff len(items)==limit | 404 |
 | POST /api/tasks | `{title,description?,acceptance?,status?=backlog,priority?=normal,size?=M,assignee?,external_blocker?,links?:[{type,value}],project_id?=default}` | 201 Task | 400 bad status/priority/size/title/link/unknown project (`unknown project: x`); 403 human-only (via mcp-http); `_kick` |
-| PATCH /api/tasks/{id} | any of title,description,acceptance,priority,size,external_blocker ("" clears, null leaves) | Task | 404; 400 |
+| PATCH /api/tasks/{id} | any of title,description,acceptance,priority,size,external_blocker ("" clears, null leaves; Kanbot: size "" means not sized yet, B.1.4) | Task | 404; 400 |
 | POST /api/tasks/{id}/move | `{to_status,column_order?,comment?,expected_from?}` | Task | 404; 409 StatusConflict; 400 bad status; 403 human-only (mcp-http) |
 | POST /api/tasks/{id}/assign | `{assignee: str\|null}` | Task | 404 |
 | POST /api/tasks/{id}/archive | `{archived?=true,comment?}` | Task | 404 |
@@ -1580,13 +1594,13 @@ immediately).
 | Area | Features | API |
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
-| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
-| Board | 9 columns, cards (priority chip, size, assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
+| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, per-project counts from `task_counts` (`◐ n` in progress = analyst + in_progress + testing + uat, `○ n` to do = backlog + approved; a tooltip lists the columns; zero counts hidden; done, blocked and cancelled not counted), running-worker badges, needs-me badges, an edit `⋯` button shown on hover in its own room (hovering hides no count or badge), autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
+| Board | 9 columns, cards (priority chip, size (none when not sized yet), assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
-| Quick-add | per-column inline add | POST /api/tasks |
+| Quick-add | per-column inline add (Kanbot: sends size "", not sized yet) | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
-| New task modal | all fields, links, pending images sent after create | POST /api/tasks; POST attachments |
+| Task modal | edit title/priority/size ("Not sized yet" option)/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | agent limits (max_workers_total, per_project, max_reviewers), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
