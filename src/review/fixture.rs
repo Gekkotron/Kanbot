@@ -8,7 +8,9 @@ use tokio::sync::mpsc::Receiver;
 use super::queue::{ReviewService, Submitted};
 use super::{Mode, REVIEW_KEY, ReviewConfig};
 use crate::ext::FakeCmd;
+use crate::ext::load::FakeLoad;
 use crate::live::ws::Hub;
+use crate::load::LoadGate;
 use crate::store::agent_status::{self, NewAgentStatus};
 use crate::store::projects::{self, ProjectPatch};
 use crate::store::task_ops::{self, NewTask};
@@ -26,6 +28,8 @@ pub struct Fx {
     pub svc: Arc<ReviewService>,
     pub live: Receiver<Value>,
     pub hub: Hub,
+    /// The machine's load as the queue reads it: 0 on 8 CPUs unless a test sets it.
+    pub load: Arc<FakeLoad>,
 }
 
 impl Fx {
@@ -35,7 +39,9 @@ impl Fx {
         fake.hold_detached();
         let hub = Hub::new();
         let live = hub.subscribe();
-        let svc = Self::service(&store, &fake, &hub, dir.path());
+        let load = Arc::new(FakeLoad::new(Some(0.0), 8));
+        let gate = Arc::new(LoadGate::new(load.clone(), Hub::new()));
+        let svc = Self::service_with(&store, &fake, &hub, dir.path(), gate);
         let fx = Fx {
             dir,
             store,
@@ -43,16 +49,28 @@ impl Fx {
             svc,
             live,
             hub,
+            load,
         };
         fx.set(&[("max_reviewers", 1)]);
         fx
     }
 
+    /// A service on the same board, as after a restart; its load is always 0.
     pub fn service(
         store: &Store,
         fake: &Arc<FakeCmd>,
         hub: &Hub,
         dir: &std::path::Path,
+    ) -> Arc<ReviewService> {
+        Self::service_with(store, fake, hub, dir, LoadGate::idle())
+    }
+
+    fn service_with(
+        store: &Store,
+        fake: &Arc<FakeCmd>,
+        hub: &Hub,
+        dir: &std::path::Path,
+        load: Arc<LoadGate>,
     ) -> Arc<ReviewService> {
         let mut cfg = ReviewConfig::for_tests(dir);
         cfg.exe = "/opt/kanbot".into();
@@ -64,6 +82,7 @@ impl Fx {
             hub.clone(),
             cfg,
             dir.join("att"),
+            load,
         )
     }
 

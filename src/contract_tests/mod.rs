@@ -26,6 +26,9 @@ const AP: &str = "Kanbot reports `sync` and `dispatch` loops instead of `tick`, 
 const PROBLEM: &str = "Kanbot reports a project's autopilot problem (such as a missing KANBAN_GH_USER); the Python board had a built-in GitHub user";
 const REDUCED: &str = "Kanbot's automation status is the pause flag and the version: no inbox, rule engine, event feed or webhooks";
 
+/// T-517: new work waits while the machine is overloaded.
+const LOAD: &str = "Kanbot holds new workers and reviews above a load limit and says so";
+
 /// The Python note named its LLM main agent; Kanbot's workers come from the autopilot.
 const STATS_NOTE: &str = "the worker note names the autopilot instead of kanban-main";
 
@@ -76,6 +79,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         reason: "Kanbot's blocked cards carry why they are blocked (their latest move into Blocked)",
     },
     Allow {
+        fixture: "rest/board-alpha.json",
+        path: "$.body.tasks.testing[*].pr_url",
+        reason: "Kanbot's cards with a PR link carry its URL, for the card's next-step line",
+    },
+    Allow {
         fixture: "rest/projects.json",
         path: "$.body.projects[*].problem",
         reason: PROBLEM,
@@ -94,6 +102,16 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/autopilot-status.json",
         path: "$.body.paused",
         reason: "Kanbot also reports the automation pause flag here",
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.max_load",
+        reason: LOAD,
+    },
+    Allow {
+        fixture: "rest/agents.json",
+        path: "$.body.hold",
+        reason: LOAD,
     },
     Allow {
         fixture: "rest/agents.json",

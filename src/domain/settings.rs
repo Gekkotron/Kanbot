@@ -2,10 +2,11 @@
 //! B.1.4 and A.1.1).
 
 /// Every key the board reads from `settings`. Rows with other keys are ignored.
-pub const SETTINGS_KEYS: [&str; 5] = [
+pub const SETTINGS_KEYS: [&str; 6] = [
     "max_workers_total",
     "max_workers_per_project",
     "max_reviewers",
+    "max_load",
     "autopilot_enabled",
     "automation_paused",
 ];
@@ -16,6 +17,9 @@ pub struct Settings {
     pub max_workers_total: i64,
     pub max_workers_per_project: i64,
     pub max_reviewers: i64,
+    /// The 1-minute load average above which no new worker or review starts; 0 is off.
+    /// `None` (no row) means the default, twice the CPU count (`crate::load`).
+    pub max_load: Option<i64>,
     pub autopilot_enabled: bool,
     pub automation_paused: bool,
 }
@@ -27,6 +31,7 @@ impl Settings {
             max_workers_total: 4,
             max_workers_per_project: 2,
             max_reviewers: review_limit(review_max_concurrent),
+            max_load: None,
             autopilot_enabled: false,
             automation_paused: false,
         }
@@ -41,6 +46,7 @@ impl Settings {
             "max_workers_total" => self.max_workers_total = n,
             "max_workers_per_project" => self.max_workers_per_project = n,
             "max_reviewers" => self.max_reviewers = n,
+            "max_load" => self.max_load = Some(n),
             "autopilot_enabled" => self.autopilot_enabled = n != 0,
             "automation_paused" => self.automation_paused = n != 0,
             _ => {}
@@ -67,8 +73,18 @@ mod tests {
         assert_eq!(s.max_workers_total, 4);
         assert_eq!(s.max_workers_per_project, 2);
         assert_eq!(s.max_reviewers, 1);
+        assert_eq!(s.max_load, None);
         assert!(!s.autopilot_enabled);
         assert!(!s.automation_paused);
+    }
+
+    #[test]
+    fn max_load_row_overrides_the_default() {
+        let mut s = Settings::defaults(None);
+        s.apply("max_load", "0");
+        assert_eq!(s.max_load, Some(0));
+        s.apply("max_load", "24");
+        assert_eq!(s.max_load, Some(24));
     }
 
     #[test]

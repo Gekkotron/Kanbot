@@ -199,6 +199,7 @@ fn nothing_is_read_while_automation_is_paused_or_without_a_github_user() {
         fx.hub.clone(),
         cfg,
         fx.dir.path().join("att"),
+        crate::load::LoadGate::idle(),
     );
     assert!(fx.svc.sweep_merged_prs().is_empty());
     assert_eq!(views(&fx, VIEW), 0);

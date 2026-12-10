@@ -431,6 +431,11 @@
           <input type="number" id="s-max-reviewers" min="1" max="20" step="1" />
           <span class="field__hint">Lowering a limit doesn't stop running agents; new ones wait until the count drops below it.</span>
         </div>
+        <div class="field">
+          <label for="s-max-load">Hold new work above load</label>
+          <input type="number" id="s-max-load" min="0" max="1000" step="1" />
+          <span class="field__hint">While the machine's 1-minute load average is above this, new workers and queued reviews wait; running ones go on. 0 turns it off. Default: twice the CPU count.</span>
+        </div>
         <div class="field" id="s-dictation">
           <label for="s-dictation-lang">Dictation language</label>
           <select id="s-dictation-lang"></select>

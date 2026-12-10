@@ -2,6 +2,7 @@
 
 import { $, state, api, toast, escapeHTML, httpErrorMessage, emit } from "./core.js";
 import { reviewActions, reviewBody, prefillBrief } from "./review-menu.js";
+import { holdQueuedHint } from "./hold.js";
 
 export function taskPrUrl(t) {
   if (t.agent && t.agent.pr_url) return t.agent.pr_url;
@@ -18,7 +19,9 @@ export function queuedChipHTML(t) {
   if (!q || (t.running || []).length) return "";
   const what = q.rule === "review" ? "review" : "agent";
   const all = t.queued.map(x => `${x.rule}: ${queuedLabel(x)}`).join(", ");
-  return `<span class="chip chip--queued" title="Waiting for a free slot (${escapeHTML(all)})">⏳ ${what} · ${escapeHTML(queuedLabel(q))}</span>`;
+  const hold = state.agents && state.agents.hold;
+  const why = hold ? `Waiting, ${hold.text}` : "Waiting for a free slot";
+  return `<span class="chip chip--queued" title="${escapeHTML(why)} (${escapeHTML(all)})">⏳ ${what} · ${escapeHTML(queuedLabel(q))}</span>`;
 }
 
 function boardCard(id) {
@@ -68,7 +71,9 @@ export function paintReview(t, card) {
   paint($("#btn-review-only"), a.review, "Review the PR and post the findings; no fix, no merge");
   paint($("#btn-fix-now"), a.fix, "Run one fix round on the PR branch with your brief; no merge");
   $("#btn-fix-run").disabled = !a.fix.enabled;
+  const held = holdQueuedHint(state.agents && state.agents.hold);
   $("#m-review-hint").textContent = a.busy ? "Review in progress…"
+    : waiting && held ? `${held} (${queuedLabel(waiting)})`
     : waiting ? `Review queued, waiting for a free reviewer slot (${queuedLabel(waiting)})`
     : "";
 }

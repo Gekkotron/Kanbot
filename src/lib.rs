@@ -9,6 +9,7 @@ pub mod domain;
 pub mod ext;
 pub mod hooks;
 pub mod live;
+pub mod load;
 pub mod logging;
 pub mod maintenance;
 pub mod mcp;

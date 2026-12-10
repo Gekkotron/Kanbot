@@ -179,6 +179,8 @@
 }
 .agents-btn[data-state="needs"] { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
 .agents-btn[data-state="needs"] .agents-btn__dot { background: #fff; }
+/* New work waits for the load to drop (T-517). */
+.agents-btn[data-held="1"] { border-style: dashed; border-color: #d97706; }
 @keyframes agents-pulse {
   0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--agents-light) 70%, transparent); }
   70%  { box-shadow: 0 0 0 6px transparent; }
@@ -197,6 +199,7 @@
 .agents__row.is-link:focus-visible { border-color: var(--red); outline: 2px solid var(--red); outline-offset: 1px; }
 .agents__muted { color: var(--muted); font-variant-numeric: tabular-nums; }
 .agents__empty { color: var(--muted); font-size: 13px; }
+.agents__hold { margin-bottom: 14px; padding: 8px 10px; border: 1px dashed #d97706; border-radius: 8px; font-size: 13px; }
 .agents__error { color: var(--red); font-size: 12px; word-break: break-word; }
 .agents__question { color: #d97706; font-size: 12px; margin-top: 4px; }
 .chip--elapsed {

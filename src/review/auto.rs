@@ -56,6 +56,27 @@ impl ReviewService {
         Ok(None)
     }
 
+    /// Whether the board will still review this card by itself once its PR's CI is green,
+    /// `has_pr` saying whether the card has a PR: the conditions of [`Self::maybe_auto_review`]
+    /// other than the CI state. `false` once the auto review of this stay in Testing has
+    /// fired, even when it ended without merging: from then on the card waits for a click.
+    pub fn auto_review_open(
+        &self,
+        conn: &Connection,
+        task: &Task,
+        has_pr: bool,
+        auto_merge: bool,
+        paused: bool,
+    ) -> Result<bool> {
+        if task.status != "testing" || task.archived_at.is_some() || !has_pr {
+            return Ok(false);
+        }
+        if !auto_merge || paused || self.cfg.gh_user.is_none() {
+            return Ok(false);
+        }
+        Ok(command_ops::last_fired(conn, AUTO_KEY, &task.id, &task.moved_at)?.is_none())
+    }
+
     /// Queue or start a review of `task`.
     pub fn submit_review(&self, task: &Task, mode: Mode) -> Result<Submitted> {
         self.submit(&task.id, &task.project_id, &task.title, mode)

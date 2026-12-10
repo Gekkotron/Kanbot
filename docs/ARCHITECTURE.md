@@ -99,6 +99,7 @@ src/
   config.rs               env + defaults + data dir
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
+  load.rs                 the load hold: no new worker or review while the machine is overloaded
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -197,6 +198,7 @@ src/
     sync.rs               the sync pass
     plan.rs               pure core of the sync: worker state, plan per card
     pr.rs                 the one pr_url resolver
+    pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -204,6 +206,7 @@ src/
     resume.rs             gone workers get a new agent
     cleanup.rs            pure `decide` for a released worktree
     cleanup_run.rs        runs the cleanup
+    cleanup_retry.rs      quiet back-off for transient se failures
     dispatch.rs           the dispatcher
     discover.rs           projects, problems
     caps.rs               caps, pick order, hold rule
@@ -215,13 +218,14 @@ src/
     awake.rs              sleep assertion while workers run
   review/                 Review & merge
     mod.rs                `Mode`, pending brief path
-    queue.rs              jobs: one per card, FIFO, cap, restart re-attach
+    queue.rs              jobs: one per card, FIFO, cap, load hold
     start.rs              first phase: which card, which PR
     serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
-    requeue.rs            a review lost at a restart
+    described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
+    requeue.rs            restart: re-attach, a review lost at a restart queued again
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
     merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
@@ -257,6 +261,7 @@ src/
     gh_pr.rs              `gh` for the review runner
     gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot
+    load.rs               the 1-minute load average and the CPU count (no process; faked in tests)
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
     claude_auth.rs        binary lookup, auth
@@ -339,7 +344,7 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`. This is the
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
   per-card sync memo.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
@@ -383,7 +388,9 @@ one is active, it runs once more after it.
    `backlog` as `cancelled`.
 3. **Queue.** Take Approved cards in pick order: project priority, then card priority, then
    oldest `moved_at`. For each card, claim it if the caps and the hold rule allow
-   (BEHAVIOR.md, A.1.6). Otherwise skip the rest of that project, or stop at the total cap.
+   (BEHAVIOR.md, A.1.6). While the machine's load is above `max_load` (the load hold,
+   `src/load.rs`, shared with the review queue) no card is claimed and the status line says
+   why. Otherwise skip the rest of that project, or stop at the total cap.
    Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
    first and skip the caps, the hold rule and the back-off; the requests live in memory in
    `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).
@@ -484,6 +491,14 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
   for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
   `builtin:review-ci-red-comment`, anchor = head sha).
+- **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
+  or imported as a record of a PR name it only in their description, and every sweep reads the
+  agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR
+  and CI sweeps, on every project, the 60 s sweep links the one PR of the project repo such a
+  description names; those sweeps and the review then handle the card as usual. Only record
+  cards get it (no agent status, no worker row, never in a column other than Testing or UAT):
+  a card someone worked on may cite a PR as context, and linking that one would let the
+  merged-PR sweep close the card.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 

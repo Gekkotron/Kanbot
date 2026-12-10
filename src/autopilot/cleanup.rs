@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::real_path;
-use crate::ext::se::Se;
+use crate::ext::se::{Se, is_transient};
 
 /// Cards in these statuses are final: their worktree may be cleaned up.
 pub const FINAL: [&str; 3] = ["done", "blocked", "cancelled"];
@@ -135,7 +135,8 @@ pub fn evaluate(
 }
 
 /// Run the `se` action. Never fails: a refused delete falls through to close, a refused
-/// close is `failed`. A delete refused for a missing upstream is retried with `--force` when
+/// close is `failed`. A delete that failed on a transient `se` error is `failed` without a
+/// close, so the cleanup is tried again (see `cleanup_retry`). A delete refused for a missing upstream is retried with `--force` when
 /// `verify` (HEAD is the PR's head commit) says the work is on GitHub; its `Err` is why not.
 pub fn act(
     se: &Se,
@@ -147,6 +148,7 @@ pub fn act(
     if action == Action::Delete {
         match se.worktree_delete(item_id) {
             Ok(()) => return ("deleted", String::new()),
+            Err(e) if is_transient(&e) => return ("failed", format!("delete failed ({e})")),
             Err(e) => {
                 reason = format!("delete refused ({e})");
                 if e.to_lowercase().contains("no upstream") {

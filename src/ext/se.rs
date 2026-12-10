@@ -372,6 +372,23 @@ pub fn is_refusal(error: &str) -> bool {
         .any(|w| low.contains(w))
 }
 
+/// Whether a failed `se` call is a passing hiccup worth trying again: the app's socket or
+/// instance check failed, the connection broke, or the call timed out. Not a refusal of the
+/// work itself (dirty, unpushed, not found).
+pub fn is_transient(error: &str) -> bool {
+    let low = error.to_lowercase();
+    [
+        "could not configure socket",
+        "could not verify app instance",
+        "connection refused",
+        "connection reset",
+        "broken pipe",
+        "timed out",
+    ]
+    .iter()
+    .any(|w| low.contains(w))
+}
+
 #[cfg(test)]
 #[path = "se_tests.rs"]
 mod tests;

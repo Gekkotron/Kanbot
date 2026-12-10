@@ -15,7 +15,9 @@ use super::{ApiConfig, AppState, router};
 use crate::autopilot::runner::{AutopilotHooks, Runner};
 use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::ext::FakeCmd;
+use crate::ext::load::FakeLoad;
 use crate::hooks::NoHooks;
+use crate::load::LoadGate;
 use crate::review::ReviewConfig;
 use crate::review::hooks::ReviewHooks;
 use crate::review::queue::ReviewService;
@@ -25,6 +27,8 @@ use crate::store::{DefaultProject, OpenMode, Store};
 pub struct Harness {
     pub _dir: TempDir,
     pub state: AppState,
+    /// The machine's load as the board reads it: 0 on 8 CPUs unless a test sets it.
+    pub load: Arc<FakeLoad>,
 }
 
 impl Harness {
@@ -42,9 +46,13 @@ impl Harness {
         .expect("open store");
         let mut cfg = ApiConfig::for_tests(dir.path());
         tweak(&mut cfg);
+        let load = Arc::new(FakeLoad::new(Some(0.0), 8));
+        let state = AppState::new(store, cfg);
+        let gate = LoadGate::new(load.clone(), state.hub.clone());
         Harness {
-            state: AppState::new(store, cfg),
+            state: state.with_load(Arc::new(gate)),
             _dir: dir,
+            load,
         }
     }
 
@@ -66,9 +74,11 @@ impl Harness {
             att_dir: self.state.cfg.attachments_dir.clone(),
             se_cache: Arc::new(SeCache::default()),
             backoff: Arc::default(),
+            cleanup_retry: Arc::default(),
             forced: Arc::default(),
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
+            load: self.state.load.clone(),
         };
         let runner = Runner::standard(ctx);
         self.state = self
@@ -94,6 +104,7 @@ impl Harness {
             self.state.hub.clone(),
             cfg,
             self.state.cfg.attachments_dir.clone(),
+            self.state.load.clone(),
         );
         self.state = self
             .state

@@ -46,6 +46,7 @@ use crate::ext::claude_auth::Lookup;
 use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Hooks, NoHooks};
 use crate::live::ws::{self, Hub, origin_allowed};
+use crate::load::LoadGate;
 use crate::mcp::connect::ConnectEnv;
 use crate::review::queue::ReviewService;
 use crate::selfupdate::{UpdateEnv, Updater};
@@ -153,13 +154,17 @@ pub struct AppState {
     pub cmd: Arc<dyn Cmd>,
     /// The self-update started from the board, and when this server started.
     pub updater: Arc<Updater>,
+    /// The load hold shared by the dispatcher and the review queue (`crate::load`).
+    pub load: Arc<LoadGate>,
 }
 
 impl AppState {
     pub fn new(store: Store, cfg: ApiConfig) -> Self {
+        let hub = Hub::new();
         AppState {
             store,
-            hub: Hub::new(),
+            load: Arc::new(LoadGate::system(hub.clone())),
+            hub,
             kick: Arc::new(Notify::new()),
             hooks: Arc::new(NoHooks),
             cfg: Arc::new(cfg),
@@ -172,6 +177,11 @@ impl AppState {
 
     pub fn with_cmd(mut self, cmd: Arc<dyn Cmd>) -> Self {
         self.cmd = cmd;
+        self
+    }
+
+    pub fn with_load(mut self, load: Arc<LoadGate>) -> Self {
+        self.load = load;
         self
     }
 
@@ -290,9 +300,13 @@ mod tests_autopilot;
 #[cfg(test)]
 mod tests_board;
 #[cfg(test)]
+mod tests_board_auto;
+#[cfg(test)]
 mod tests_comment_edit;
 #[cfg(test)]
 mod tests_connect;
+#[cfg(test)]
+mod tests_load;
 #[cfg(test)]
 mod tests_misc;
 #[cfg(test)]

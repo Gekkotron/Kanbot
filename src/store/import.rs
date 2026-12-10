@@ -205,6 +205,7 @@ fn memo_row(card: &str, entry: &Value) -> Option<SyncMemo> {
         pr_number: e.get("pr_number").and_then(Value::as_i64),
         ci: text(e, "ci"),
         resumed: None,
+        pr_denied: None,
     })
 }
 

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use super::*;
 use crate::autopilot::sync_fixture::*;
 use crate::domain::worker::WorkerState;
