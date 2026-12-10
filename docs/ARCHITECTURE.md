@@ -163,6 +163,7 @@ src/
     review.rs             `POST /api/tasks/{id}/review`
     stats.rs              `GET /api/stats`
     system.rs             `/api/system/*`: claude login helpers, native pickers
+    worker_log.rs         `GET /api/tasks/{id}/worker/log`
     pages.rs              `index.html` for every page path, embedded static files
     openapi.rs            `GET /openapi.json` (utoipa)
   live/                   live updates
@@ -234,6 +235,9 @@ src/
     import.rs             one-shot import into a project
     scan.rs               plan-file candidates
     setup.rs              PLAN.md, CLAUDE.md
+  worklog/                a worker's log from its Claude Code session files
+    mod.rs                folder, merge, limit
+    parse.rs              one transcript line, pure
   ext/                    every external program; nothing else spawns processes
     mod.rs                module root
     cmd.rs                `Cmd` trait + real impl

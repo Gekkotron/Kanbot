@@ -22,6 +22,7 @@ mod stats;
 mod system;
 mod task_extras;
 mod tasks;
+mod worker_log;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,6 +68,9 @@ pub struct ApiConfig {
     pub connect_env: ConnectEnv,
     /// Where `/api/system/claude-auth-*` looks for the `claude` binary.
     pub claude: Lookup,
+    /// Claude Code's data dir, where the worker log reads session transcripts:
+    /// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    pub claude_dir: Option<PathBuf>,
 }
 
 impl ApiConfig {
@@ -85,6 +89,10 @@ impl ApiConfig {
             version: env!("CARGO_PKG_VERSION"),
             connect_env: ConnectEnv::from_process(),
             claude: Lookup::from_process(),
+            claude_dir: crate::worklog::claude_dir(
+                env_var,
+                directories::BaseDirs::new().as_ref().map(|b| b.home_dir()),
+            ),
         }
     }
 
@@ -105,6 +113,7 @@ impl ApiConfig {
                 home: None,
             },
             claude: Lookup::default(),
+            claude_dir: Some(dir.join("claude")),
         }
     }
 }
@@ -241,6 +250,7 @@ pub fn router(state: AppState) -> Router {
         .merge(sources::routes())
         .merge(stats::routes())
         .merge(system::routes())
+        .merge(worker_log::routes())
         .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
         .route("/ws", get(ws_route))
@@ -294,5 +304,7 @@ mod tests_system;
 mod tests_task_extras;
 #[cfg(test)]
 mod tests_tasks;
+#[cfg(test)]
+mod tests_worker_log;
 #[cfg(test)]
 pub(crate) mod testutil;
