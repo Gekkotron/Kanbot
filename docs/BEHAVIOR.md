@@ -337,13 +337,34 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     load hold (the load hold's text wins when both hold). Texts: `held: 5-hour usage 92% >= 90%`,
     `held: weekly usage 99% >= 98%`; the dispatcher's `last_result` ends `<text> (N card(s)
     waiting)`.
-  - Pace (`usage_pace` 1): 30 min or more into the 5-hour window, projected end-of-window usage
-    = used % x 5 h / elapsed. Above 100 % the dispatcher's total cap for the run drops to
-    `max(1, floor(max_workers_total x 100 / projected))`, and a result line that says
-    something else (started, held, skipped...) gets the part `usage: 5-hour usage on pace for
-    150% (60% used, 2h00 into the window): at most 2 of 4 workers`; an empty run stays `nothing
-    to start`. While a hold is on the pace cap is not applied (nothing starts anyway).
-  A change of the hold or of the pace cap is logged and publishes live `{"type":"autopilot"}`.
+  - Forecast (T-531; pure in `src/domain/usage_forecast.rs`): each good read is kept in memory
+    (5 h of them, lost on restart) with the agents running at that moment (running workers +
+    running reviews). Burn rate of a window = least-squares slope of its readings over the last
+    30 min (2 h for the week, whose percent moves slowly), at least two readings 4 min apart and
+    of the same window (reset times within 60 s); else, after a restart, the average since the
+    window opened (`used % / elapsed`, once 30 min in). Forecast at the reset = used + burn x
+    time left; `hold_at` = when the target is reached at that burn, if before the reset. The
+    target is `usage_hold_5h` (`usage_hold_week` for the week), 100 when that hold is off.
+    Per-agent rate = burn / mean agents of those readings, smoothed (`0.5 x new + 0.5 x old`),
+    kept unchanged by reads with no agent running.
+  - Agent cap (`usage_pace` 1; 0 turns the controller off, the forecast still shows): allowed
+    agents of a window = (target - used) / (per-agent rate x hours left), so the weekly budget
+    is spread evenly over the time left in the week; the cap aims at the tighter of the two
+    windows, clamped to [1, `max_workers_total`]. It moves at most one step per read: up once a
+    whole agent more fits (allowed >= cap + 1), down once the cap overshoots by more than a
+    quarter agent (allowed < cap - 0.25); the first estimate, and the first read of a new
+    5-hour window, set it straight. Without a per-agent rate (no agent ran yet) there is no
+    cap. The cap counts workers and reviews: while it is below `max_workers_total` the
+    dispatcher's total cap for the run is `cap - running reviews` (at least 0), and the review
+    queue starts no review while running workers + reviews >= cap. A result line that says
+    something else (started, held, skipped...) gets the part `usage: 5-hour usage on course for
+    112% at the reset (hold 90%, burn 21.0%/h): at most 2 of 4 agents` (`weekly usage …` when
+    the week sets the cap); an empty run stays `nothing to start`. While a hold is on the cap is
+    not applied (nothing starts anyway).
+  A change of the hold, or of the cap number (not of its wording), is logged (one kanbot.log
+  line each: `usage: new workers and reviews wait (<hold>)`, `usage: new workers and reviews
+  may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`) and publishes
+  live `{"type":"autopilot"}`.
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
@@ -433,8 +454,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    as `cancelled`.
 3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
    allow; otherwise skip the rest of that project, or stop at the total cap. While the load
-   hold or the usage hold is on (A.1.6) no card is claimed; the usage gate's pace cap lowers
-   the total cap of the run. Forced cards
+   hold or the usage hold is on (A.1.6) no card is claimed; the usage gate's agent cap lowers
+   the total cap of the run (less the running reviews). Forced cards
    (below) come first, in pick order, and their claim skips the caps, the hold rule and the
    back-off window.
 4. **Start one card.**
@@ -687,8 +708,9 @@ parts come from variables, not constants:
   move the card out of Blocked, or a person must click Review & merge."` (Kanbot; agent-kanban
   ended with `Move the card out of Blocked to allow new runs.`). Else
   queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent,
-  or (Kanbot) the load hold or the usage hold of A.1.6 is on; else start. The drain (every 2 s
-  tick, after a finish, a limit change) also starts nothing while either hold is on.
+  or (Kanbot) the load hold or the usage hold of A.1.6 is on, or running workers + reviews fill
+  the usage gate's agent cap; else start. The drain (every 2 s tick, after a finish, a limit
+  change) also starts nothing while either hold is on or the agent cap is full.
 - Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
   (survives a server restart), stdin devnull, stdout+stderr appended to the log file, env =
   server env + LANG fallback `en_US.UTF-8` + job env. Persist the `command_jobs` row state=running
@@ -1090,10 +1112,18 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   when it was looked at in the last 150 s; `text` is the dispatcher's wording (`held: load 75.0 > 20`).
   `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
   the board as looking): `{"five_hour":{"pct","resets_at"}|null,"week":{"pct","resets_at"}|null,
-  "hold":text|null,"cap":{"cap","of","projected","text"}|null,"error":text|null,"checked_at":iso|null,
-  "limits":{"hold_5h","hold_week","pace"}}`; `pct` and `projected` have one decimal, `pct` is 0
-  once `resets_at` passed. A reading older than 30 min shows `five_hour`, `week`, `hold` and
-  `cap` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
+  "hold":text|null,"cap":{"cap","of","projected","text"}|null,"forecast":{...}|null,"error":text|null,
+  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace"}}`; `pct` and `projected` have one
+  decimal, `pct` is 0 once `resets_at` passed. `cap` is set only while the agent cap is below
+  `max_workers_total`; `projected` is the forecast at the reset of the window that sets it.
+  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
+  "readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
+  `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
+  target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
+  agent cap (null while `usage_pace` is off), `bound` the window whose budget is below
+  `max_workers_total` agents (the tighter one), `readings` the kept readings of the current
+  5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
+  `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
   good read) stay.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
     state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
@@ -1794,8 +1824,8 @@ immediately).
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Slow down when the 5-hour window runs ahead of pace"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
-| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the pace cap is on) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
+| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); under it, when `usage.forecast.five_hour` is set, the forecast line `forecast: 78% at reset 20:30 (hold 90%) · burn 14%/h · cap 3 of 4` (`, hit at HH:MM` inside the parentheses when `hold_at` is set; the burn whole from 10 %/h, else one decimal; no cap part while `usage_pace` is off; `· week 60% at reset Fri 00:00 (hold 98%)` when `bound` is `weekly`) and a 240x40 SVG sparkline of the 5-hour window (x from the window's start to its reset, y 0..max(100, forecast)): the readings, a dashed line from the last reading to the forecast at the reset, and a dashed hold line; while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the agent cap is below the total) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause |
 | Live | WebSocket /ws (B.2.5) | GET /ws |
