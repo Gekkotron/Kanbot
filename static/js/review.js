@@ -4,6 +4,22 @@ import { $, state, api, toast, escapeHTML, httpErrorMessage, emit } from "./core
 import { reviewActions, reviewBody, prefillBrief } from "./review-menu.js";
 import { holdQueuedHint } from "./hold.js";
 
+const REVIEWERS = [["claude", "Claude"], ["codex", "Codex"], ["gemini", "Gemini"], ["groq", "Groq"], ["nvidia", "NVIDIA"]];
+
+// Fill the Reviewer select: "Default (<name>)" first, then the providers. Best effort: a
+// failed load keeps the plain "Default".
+async function loadReviewerChoices() {
+  const sel = $("#review-reviewer");
+  let cfg = null;
+  try { cfg = await api("GET", "/api/settings/review"); } catch {}
+  const list = cfg && cfg.providers ? cfg.providers.map(p => [p.id, p.name]) : REVIEWERS;
+  const def = cfg ? (list.find(([id]) => id === cfg.reviewer) || [])[1] || cfg.reviewer : "";
+  const keep = sel.value;
+  sel.innerHTML = `<option value="">${escapeHTML(def ? `Default (${def})` : "Default")}</option>` +
+    list.map(([id, name]) => `<option value="${escapeHTML(id)}">${escapeHTML(name)}</option>`).join("");
+  sel.value = list.some(([id]) => id === keep) ? keep : "";
+}
+
 export function taskPrUrl(t) {
   if (t.agent && t.agent.pr_url) return t.agent.pr_url;
   const l = (t.links || []).find(x => x.type === "pr");
@@ -35,6 +51,8 @@ export function renderReview(t) {
     // Another card: the menu, Force and the fix box start closed.
     field.dataset.task = t.id;
     $("#review-force").checked = false;
+    $("#review-reviewer").value = "";
+    loadReviewerChoices();
     closeReviewMenu();
     $("#review-fix").hidden = true;
   }
@@ -93,7 +111,7 @@ export async function reviewTask(mode = "merge") {
   const t = state.modalTask;
   if (!t) return;
   const force = $("#review-force").checked;
-  const body = reviewBody(mode, force, $("#review-brief").value);
+  const body = reviewBody(mode, force, $("#review-brief").value, $("#review-reviewer").value);
   if (mode === "fix" && !body.brief) {
     toast("Write what the fix round should change", "err");
     return;
