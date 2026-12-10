@@ -137,7 +137,8 @@ pub(super) fn run_in(
     let brief = (mode == Mode::Fix)
         .then(|| take_brief(cfg, card, run_dir))
         .flatten();
-    let git = ReviewGit::new(cmd, run_dir, cfg.git_env());
+    // Fetch and push authenticate as `KANBAN_GH_USER`; the install and local git do not.
+    let git = ReviewGit::new(cmd, run_dir, cfg.git_env()).with_token(&token);
     let reviewer_model = cfg.model_for(cfg.reviewer, cfg.reviewer_model_env.as_deref());
     let fixer_model = cfg.model_for(cfg.fixer, cfg.fixer_model_env.as_deref());
     let same = cfg.reviewer == cfg.fixer && reviewer_model == fixer_model;

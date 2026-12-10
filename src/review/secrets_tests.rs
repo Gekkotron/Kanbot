@@ -94,12 +94,21 @@ fn only_the_chat_api_call_authenticates_and_no_child_inherits_a_secret() {
             spec.env.iter().all(|(_, v)| v != KEY),
             "key in the env of {line}"
         );
-        // `gh` is the one child that is handed the token on purpose.
-        let allowed: &[&str] = if spec.program == "gh" {
+        // `gh` and git's fetch and push (they authenticate to `origin` as the configured
+        // user) are the children handed the token on purpose.
+        let remote = spec.program == "git"
+            && (line.contains(" fetch origin ") || line.contains(" push origin "));
+        let allowed: &[&str] = if spec.program == "gh" || remote {
             &["GH_TOKEN"]
         } else {
             &[]
         };
+        if remote {
+            assert!(
+                spec.env.iter().any(|(k, v)| k == "GH_TOKEN" && v == "tok"),
+                "`{line}` must authenticate as the configured user"
+            );
+        }
         for name in SECRET_ENV {
             if !allowed.contains(&name) {
                 assert!(!spec.may_pass(name), "{name} reaches `{line}`");

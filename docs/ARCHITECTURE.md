@@ -540,7 +540,8 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   Gemini are CLIs run through `Cmd`; Groq and NVIDIA are chat APIs that only read a diff, so
   they review and never fix. HTTPS goes through `curl` (`ext/chat_api.rs`, key in a 0600 `-K`
   file removed after the call): no TLS crate and no HTTP client crate. `kanbot review` runs
-  every child through `ext/no_secrets.rs`, so none inherits the GitHub token or an API key.
+  every child through `ext/no_secrets.rs`, so none inherits the GitHub token or an API key;
+  `gh` and git's fetch and push are handed the token explicitly.
   Limits and a too large diff follow the `review_fallback` setting; Claude's own behavior is
   unchanged.
 - **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error

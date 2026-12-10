@@ -850,8 +850,12 @@ start():
    branch <head> is missing on the remote: check the PR (closed with its branch deleted, or the
    wrong PR linked), re-link it, then move the card to Testing`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
-   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) No `GH_TOKEN`: git and the
-   dependency installs run the PR's hooks and lifecycle scripts (A.2.11, child environment).
+   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) `GH_TOKEN` (the
+   `KANBAN_GH_USER` token read at start) only on the calls that reach `origin`: every `git
+   fetch origin ...` and `git push origin HEAD:<head>`, so gh's credential helper (`gh auth
+   git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
+   account. Every other git call and the dependency installs get none: the installs run the
+   PR's lifecycle scripts (A.2.11, child environment). The push's own hooks still run with it.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -1253,8 +1257,9 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 - Child environment: every program `kanbot review` starts (`gh`, git, the dependency install,
   `curl`, Claude, Codex, Gemini) has `GH_TOKEN`, `GROQ_API_KEY` and `NVIDIA_API_KEY` removed
   from the environment it inherits, whether they came from the job or the server. A call sets
-  one only explicitly: `gh` calls and Claude's review call get `GH_TOKEN`; git, the dependency
-  installs, Claude's fix call, Codex and Gemini get none. A chat API key reaches `curl` only
+  one only explicitly: `gh` calls, git's `fetch origin` and `push origin` calls (A.2.3 step 7)
+  and Claude's review call get `GH_TOKEN`; every other git call, the dependency installs,
+  Claude's fix call, Codex and Gemini get none. A chat API key reaches `curl` only
   through its 0600 `-K` config file, never through an environment or a command line.
 - Codex and Gemini get the runner's tool PATH and git identity but no `GH_TOKEN`: they cannot use
   `gh`, so the runner fetches the base branch, takes `git diff --no-color --no-ext-diff

@@ -168,7 +168,8 @@ impl ReviewConfig {
     }
 
     /// The environment of git and the dependency installs: identity and `PATH`, never the
-    /// GitHub token (hooks and lifecycle scripts of the PR run there).
+    /// GitHub token (lifecycle scripts of the PR run there). Fetch and push add it
+    /// themselves (`ReviewGit::with_token`).
     pub fn git_env(&self) -> Vec<(String, String)> {
         let mut env = self.git_identity();
         env.push(("PATH".into(), self.path_appended()));

@@ -249,3 +249,39 @@ fn head_subjects_push_refresh_and_remove() {
     assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
     assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
 }
+
+#[test]
+fn only_the_calls_that_reach_origin_carry_the_token() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let g = git(&fake).with_token("tok");
+    let (repo, wt) = (Path::new("/repo"), Path::new("/wt"));
+    g.checkout(repo, "feat/x").unwrap();
+    g.refresh(wt, "feat/x").unwrap();
+    g.pr_diff(wt, "main").unwrap();
+    g.review_diff(wt, "main").unwrap();
+    g.start_merge(wt, "main").unwrap();
+    g.push(wt, "feat/x");
+    g.head_sha(wt).unwrap();
+    g.exec("npm", ["ci"], wt, GIT_TIMEOUT).unwrap();
+    for spec in fake.specs() {
+        let line = spec.line();
+        let remote = line.contains(" fetch origin ") || line.contains(" push origin ");
+        let token = spec
+            .env
+            .iter()
+            .find(|(k, _)| k == "GH_TOKEN")
+            .map(|(_, v)| v.to_string_lossy().into_owned());
+        if remote {
+            assert_eq!(token.as_deref(), Some("tok"), "{line}");
+        } else {
+            assert_eq!(token, None, "{line}");
+        }
+    }
+    let remotes = fake
+        .calls()
+        .iter()
+        .filter(|c| c.contains(" fetch origin ") || c.contains(" push origin "))
+        .count();
+    assert_eq!(remotes, 6, "{:?}", fake.calls());
+}
