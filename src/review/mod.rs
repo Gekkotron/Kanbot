@@ -19,6 +19,7 @@ pub mod described;
 pub mod fix;
 pub mod flow;
 pub mod hooks;
+mod job_env;
 pub mod manual;
 pub mod merge;
 pub mod merged;
@@ -39,6 +40,8 @@ pub use config::ReviewConfig;
 pub(crate) mod fixture;
 #[cfg(test)]
 pub(crate) mod testutil;
+#[cfg(test)]
+mod testutil_board;
 
 /// Key of the job queue and the run counters in `command_jobs` and `command_runs`.
 pub const REVIEW_KEY: &str = "builtin:review";

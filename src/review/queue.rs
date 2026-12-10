@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::job_env::provider_env;
+pub(super) use super::job_env::reviewer_of;
 use super::{Mode, REVIEW_KEY, REVIEW_MAX_RUNS, REVIEW_RULE, ReviewConfig};
 use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
@@ -201,25 +203,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                 tracing::warn!("review: could not read the review settings: {e}");
                 Default::default()
             });
-        spec = spec
-            .env(
-                "KANBAN_REVIEWER",
-                reviewer.unwrap_or(chosen.reviewer).as_str(),
-            )
-            .env("KANBAN_FIXER", chosen.fixer.as_str())
-            .env("KANBAN_REVIEW_FALLBACK", chosen.fallback.as_str());
-        // Only what the board stores: otherwise the job inherits the server's environment.
-        let optional = [
-            ("KANBAN_REVIEWER_MODEL", Some(chosen.reviewer_model)),
-            ("KANBAN_FIXER_MODEL", Some(chosen.fixer_model)),
-            ("GROQ_API_KEY", chosen.groq_key),
-            ("NVIDIA_API_KEY", chosen.nvidia_key),
-        ];
-        for (name, value) in optional {
-            if let Some(v) = value.filter(|v| !v.is_empty()) {
-                spec = spec.env(name, v);
-            }
-        }
+        spec = provider_env(spec, chosen, reviewer);
         if self.cfg.lang_fallback {
             spec = spec.env("LANG", "en_US.UTF-8");
         }
@@ -406,12 +390,6 @@ interactive session must move the card out of Blocked, or a person must click Re
 fn mode_of(job: &JobRow) -> Option<Mode> {
     let ctx: Value = serde_json::from_str(&job.ctx).ok()?;
     Mode::parse(ctx.get("mode")?.as_str()?)
-}
-
-/// The reviewer chosen for a job's run, from its `ctx`; `None` follows the settings.
-pub(super) fn reviewer_of(job: &JobRow) -> Option<Provider> {
-    let ctx: Value = serde_json::from_str(&job.ctx).ok()?;
-    Provider::parse(ctx.get("reviewer")?.as_str()?)
 }
 
 #[cfg(test)]

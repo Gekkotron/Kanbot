@@ -1,0 +1,64 @@
+//! The fake board of the review runner's tests: scripted cards and projects, recorded
+//! comments and moves.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use serde_json::{Value, json};
+
+use super::board::Board;
+use super::testutil::{URL, next};
+
+pub struct FakeBoard {
+    pub cards: Mutex<VecDeque<Value>>,
+    pub project: Mutex<VecDeque<Value>>,
+    pub comments: Mutex<Vec<String>>,
+    /// `(to, comment, expected_from)` of each move asked for.
+    pub moves: Mutex<Vec<(String, String, String)>>,
+    pub move_result: Mutex<Result<bool, String>>,
+}
+
+pub fn card(status: &str) -> Value {
+    json!({
+        "id": "T-001", "status": status, "archived_at": null, "project_id": "proj",
+        "agent": null, "links": [{"type": "pr", "value": URL}],
+    })
+}
+
+pub fn project(auto_merge: bool) -> Value {
+    json!({"id": "proj", "path": "/repo", "auto_merge": auto_merge})
+}
+
+impl FakeBoard {
+    pub(super) fn new() -> Self {
+        FakeBoard {
+            cards: Mutex::new(VecDeque::from([card("testing")])),
+            project: Mutex::new(VecDeque::from([project(true)])),
+            comments: Mutex::default(),
+            moves: Mutex::default(),
+            move_result: Mutex::new(Ok(true)),
+        }
+    }
+}
+
+impl Board for FakeBoard {
+    fn task(&self, _id: &str) -> Result<Value, String> {
+        Ok(next(&mut self.cards.lock().unwrap()))
+    }
+
+    fn project(&self, _id: &str) -> Result<Value, String> {
+        Ok(next(&mut self.project.lock().unwrap()))
+    }
+
+    fn comment(&self, _id: &str, text: &str) {
+        self.comments.lock().unwrap().push(text.to_string());
+    }
+
+    fn move_to(&self, _id: &str, to: &str, comment: &str, from: &str) -> Result<bool, String> {
+        self.moves
+            .lock()
+            .unwrap()
+            .push((to.into(), comment.into(), from.into()));
+        self.move_result.lock().unwrap().clone()
+    }
+}

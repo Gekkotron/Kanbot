@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::Mode;
-use super::board::Board;
 use super::config::ReviewConfig;
 use super::deps::Installer;
 use super::flow::{Clock, Run, Tools};
+pub use super::testutil_board::{FakeBoard, card, project};
 use crate::ext::FakeCmd;
 use crate::ext::agent::Agent;
 use crate::ext::checkout::ReviewGit;
@@ -38,7 +38,7 @@ pub fn nit_only() -> String {
 }
 
 /// The next scripted value; the last one repeats.
-fn next<T: Clone>(q: &mut VecDeque<T>) -> T {
+pub(super) fn next<T: Clone>(q: &mut VecDeque<T>) -> T {
     if q.len() > 1 {
         q.pop_front().expect("non-empty")
     } else {
@@ -132,60 +132,6 @@ impl World {
             "changedFiles": self.changed,
         })
         .to_string()
-    }
-}
-
-pub struct FakeBoard {
-    pub cards: Mutex<VecDeque<Value>>,
-    pub project: Mutex<VecDeque<Value>>,
-    pub comments: Mutex<Vec<String>>,
-    /// `(to, comment, expected_from)` of each move asked for.
-    pub moves: Mutex<Vec<(String, String, String)>>,
-    pub move_result: Mutex<Result<bool, String>>,
-}
-
-pub fn card(status: &str) -> Value {
-    json!({
-        "id": "T-001", "status": status, "archived_at": null, "project_id": "proj",
-        "agent": null, "links": [{"type": "pr", "value": URL}],
-    })
-}
-
-pub fn project(auto_merge: bool) -> Value {
-    json!({"id": "proj", "path": "/repo", "auto_merge": auto_merge})
-}
-
-impl FakeBoard {
-    fn new() -> Self {
-        FakeBoard {
-            cards: Mutex::new(VecDeque::from([card("testing")])),
-            project: Mutex::new(VecDeque::from([project(true)])),
-            comments: Mutex::default(),
-            moves: Mutex::default(),
-            move_result: Mutex::new(Ok(true)),
-        }
-    }
-}
-
-impl Board for FakeBoard {
-    fn task(&self, _id: &str) -> Result<Value, String> {
-        Ok(next(&mut self.cards.lock().unwrap()))
-    }
-
-    fn project(&self, _id: &str) -> Result<Value, String> {
-        Ok(next(&mut self.project.lock().unwrap()))
-    }
-
-    fn comment(&self, _id: &str, text: &str) {
-        self.comments.lock().unwrap().push(text.to_string());
-    }
-
-    fn move_to(&self, _id: &str, to: &str, comment: &str, from: &str) -> Result<bool, String> {
-        self.moves
-            .lock()
-            .unwrap()
-            .push((to.into(), comment.into(), from.into()));
-        self.move_result.lock().unwrap().clone()
     }
 }
 
