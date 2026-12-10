@@ -136,6 +136,27 @@ fn a_gone_worker_is_resumed_in_its_worktree() {
 }
 
 #[test]
+fn a_worker_is_resumed_on_the_model_it_was_started_with() {
+    let g = gone(16 * MIN);
+    answer_launch(&g);
+    g.f.ctx
+        .store
+        .write(|tx| worker_ops::set_model(tx, g.row, Some("haiku")))
+        .unwrap();
+    assert_eq!(resume_gone(&g.f.ctx), std::slice::from_ref(&g.card));
+    let calls = launches(&g);
+    assert!(
+        calls[0].starts_with(&format!(
+            "/fake/bin/se layout run tabs --worktree {} --provider claude --model haiku \
+             --label {}",
+            g.wt, g.card
+        )),
+        "{}",
+        calls[0]
+    );
+}
+
+#[test]
 fn a_worker_gone_for_a_short_while_is_left_alone() {
     let g = gone(10 * MIN);
     answer_launch(&g);

@@ -156,11 +156,11 @@ fn layout_run_tabs_launches_the_agent_in_an_existing_worktree() {
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
     let ok = se
-        .layout_run_tabs("/wt/a", "T-1 Title", "Do the thing")
+        .layout_run_tabs("/wt/a", None, "T-1 Title", "Do the thing")
         .unwrap();
     assert_eq!(parse_created(&ok).1.as_deref(), Some("t:1"));
     assert_eq!(
-        se.layout_run_tabs("/wt/b", "T-1 Title", "Do the thing")
+        se.layout_run_tabs("/wt/b", None, "T-1 Title", "Do the thing")
             .unwrap_err(),
         "se layout run failed (2): no such tab"
     );
@@ -168,6 +168,23 @@ fn layout_run_tabs_launches_the_agent_in_an_existing_worktree() {
         fake.calls()[0],
         "/bin/se layout run tabs --worktree /wt/a --provider claude --label T-1 Title \
          --prompt Do the thing --output json"
+    );
+}
+
+#[test]
+fn layout_run_tabs_passes_the_model_when_there_is_one() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "/bin/se layout run tabs",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    se.layout_run_tabs("/wt/a", Some("haiku"), "T-1 Title", "Do it")
+        .unwrap();
+    assert_eq!(
+        fake.calls()[0],
+        "/bin/se layout run tabs --worktree /wt/a --provider claude --model haiku \
+         --label T-1 Title --prompt Do it --output json"
     );
 }
 

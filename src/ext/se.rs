@@ -332,15 +332,17 @@ impl<'a> Se<'a> {
     }
 
     /// Step two: start the agent in an existing worktree: `se layout run tabs --worktree
-    /// <path> --provider claude --label <l> --prompt <brief text> --output json`. Its
-    /// `--from-file` takes a JSON-lines layout, not a prompt.
+    /// <path> --provider claude [--model <m>] --label <l> --prompt <brief text> --output
+    /// json`. Without a model the provider picks its default. Its `--from-file` takes a
+    /// JSON-lines layout, not a prompt.
     pub fn layout_run_tabs(
         &self,
         worktree: &str,
+        model: Option<&str>,
         label: &str,
         prompt: &str,
     ) -> Result<Value, String> {
-        let args = [
+        let mut args = vec![
             "layout",
             "run",
             "tabs",
@@ -348,11 +350,11 @@ impl<'a> Se<'a> {
             worktree,
             "--provider",
             "claude",
-            "--label",
-            label,
-            "--prompt",
-            prompt,
         ];
+        if let Some(m) = model {
+            args.extend(["--model", m]);
+        }
+        args.extend(["--label", label, "--prompt", prompt]);
         let reply = self.exec(&args, &["--output", "json"], WORKTREE_TIMEOUT)?;
         match reply.json {
             Some(j) if reply.out.success() && j.is_object() => Ok(j),

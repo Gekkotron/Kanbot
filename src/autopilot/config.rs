@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::model::WorkerModels;
 use crate::config::{env_var, expand_home};
 use crate::ext::se::tool_path;
 
@@ -32,6 +33,8 @@ pub struct AutopilotConfig {
     /// `KANBAN_AUTOPILOT_EXCLUDE`: board project ids to skip.
     pub exclude: Vec<String>,
     pub board_url: String,
+    /// `KANBAN_WORKER_MODELS` and `KANBAN_WORKER_MODEL`: the worker's model per card size.
+    pub worker_models: WorkerModels,
 }
 
 impl AutopilotConfig {
@@ -75,10 +78,15 @@ impl AutopilotConfig {
                 .map(|raw| crate::api::split_list(&raw))
                 .unwrap_or_default(),
             board_url,
+            worker_models: WorkerModels::from_env(
+                set("KANBAN_WORKER_MODELS").as_deref(),
+                set("KANBAN_WORKER_MODEL").as_deref(),
+            ),
         }
     }
 
-    /// Settings for tests: a fake `se` path, a fixed identity, nothing excluded.
+    /// Settings for tests: a fake `se` path, a fixed identity, nothing excluded, every
+    /// worker on the provider's default model.
     pub fn for_tests(data_dir: &Path) -> Self {
         AutopilotConfig {
             data_dir: data_dir.to_path_buf(),
@@ -90,6 +98,7 @@ impl AutopilotConfig {
             coauthor: DEFAULT_COAUTHOR.into(),
             exclude: Vec::new(),
             board_url: "http://127.0.0.1:7777".into(),
+            worker_models: WorkerModels::none(),
         }
     }
 
@@ -125,6 +134,8 @@ mod tests {
         assert_eq!(c.root, Path::new("/d"));
         assert_eq!(c.board_url, "http://127.0.0.1:7777");
         assert!(c.exclude.is_empty());
+        assert_eq!(c.worker_models, WorkerModels::from_env(None, None));
+        assert_eq!(c.worker_models.for_size("S"), Some("haiku"));
     }
 
     #[test]
@@ -141,6 +152,8 @@ mod tests {
                 ("KANBAN_SE_BIN", "/opt/se/bin/se"),
                 ("KANBAN_HOST", "10.0.0.2"),
                 ("KANBAN_PORT", "9000"),
+                ("KANBAN_WORKER_MODELS", "S=sonnet"),
+                ("KANBAN_WORKER_MODEL", "opus"),
             ]),
             Some(Path::new("/h")),
         );
@@ -151,5 +164,7 @@ mod tests {
         assert_eq!(c.root, Path::new("/h/root"));
         assert_eq!(c.tool_path(), "/opt/se/bin:/opt/homebrew/bin:/usr/bin:/bin");
         assert_eq!(c.board_url, "http://10.0.0.2:9000");
+        assert_eq!(c.worker_models.for_size("S"), Some("sonnet"));
+        assert_eq!(c.worker_models.for_size(""), Some("opus"));
     }
 }

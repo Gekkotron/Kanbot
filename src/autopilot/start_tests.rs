@@ -255,3 +255,55 @@ fn a_card_that_already_has_a_worker_is_skipped() {
     assert!(matches!(start(&c), Start::Skipped(m) if m.contains("already")));
     assert_eq!(rows(&c).len(), 1);
 }
+
+/// Start a card of `size` with the default model table, and return the launch line, the
+/// row's model and the last comment.
+fn start_sized(size: &str) -> (String, Option<String>, String) {
+    let mut c = case("Size me");
+    let mut cfg = (*c.f.ctx.cfg).clone();
+    cfg.worker_models = crate::autopilot::model::WorkerModels::from_env(None, None);
+    c.f.ctx.cfg = std::sync::Arc::new(cfg);
+    c.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE tasks SET size=?2 WHERE id=?1",
+                [c.cand.card_id.as_str(), size],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"terminal:2"}}"#),
+    );
+    c.f.fake.on("git -C", CmdOutput::ok("feat/t-001\n"));
+    assert!(matches!(start(&c), Start::Started(_)));
+    let launch = c.f.fake.calls()[1].clone();
+    let model = rows(&c)[0].model.clone();
+    let comment = c.f.comments(&c.cand.card_id).pop().unwrap().1;
+    (launch, model, comment)
+}
+
+#[test]
+fn a_small_card_starts_on_the_small_model_and_says_so() {
+    let (launch, model, comment) = start_sized("S");
+    assert!(
+        launch.contains("--provider claude --model haiku --label "),
+        "{launch}"
+    );
+    assert_eq!(model.as_deref(), Some("haiku"));
+    assert!(comment.ends_with(" Size me\", model haiku)"), "{comment}");
+    let (launch, model, _) = start_sized("XL");
+    assert!(launch.contains("--model opus "), "{launch}");
+    assert_eq!(model.as_deref(), Some("opus"));
+}
+
+#[test]
+fn an_unsized_card_starts_on_the_provider_default() {
+    let (launch, model, comment) = start_sized("");
+    assert!(!launch.contains("--model"), "{launch}");
+    assert_eq!(model, None);
+    assert!(comment.ends_with(" Size me\")"), "{comment}");
+}

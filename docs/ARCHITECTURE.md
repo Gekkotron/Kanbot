@@ -213,6 +213,7 @@ src/
     forced.rs             forced start requests
     start.rs              claim, brief, create
     launch.rs             the two-step worker start
+    model.rs              the worker's model from the card's size
     brief.rs              `templates/worker-brief.md`, filled
     backoff.rs            back-off after a failed start
     awake.rs              sleep assertion while workers run
@@ -411,9 +412,12 @@ one is active, it runs once more after it.
    - **Locate.** The worktree path from the answer, else from `se workspace list --json`
      (the project's item with `worktree == <name>`, read up to 3 times, 1 s apart), which
      also gives the branch.
-   - **Launch.** `se layout run tabs --worktree <path> --provider claude --label "<label>"
-     --prompt "<brief text>" --output json` (its `--from-file` takes a JSON-lines layout, not
-     a prompt). A worktree of that name left by an earlier attempt is reused. A transient
+   - **Launch.** `se layout run tabs --worktree <path> --provider claude [--model <model>]
+     --label "<label>" --prompt "<brief text>" --output json` (its `--from-file` takes a
+     JSON-lines layout, not a prompt). The model follows the card's size, to spend fewer
+     tokens on small cards (`autopilot/model.rs`, `KANBAN_WORKER_MODELS`: S haiku, M sonnet,
+     L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else the provider's
+     default. The row keeps the model, and a resumed worker gets the same one. A worktree of that name left by an earlier attempt is reused. A transient
      `se` error launches again in the same worktree after 5, 10 and 20 s. A launch failure
      that remains blocks the card and stops the pass: the launch is the same for every card.
    - **On success:** store the worktree path, the target (`stable_target_id`) and the branch

@@ -64,6 +64,12 @@ Kanbot-specific behavior in one place:
 - `KANBAN_COAUTHOR` default `Claude <noreply@anthropic.com>`: used in the `Co-Authored-By` line
   of the worker brief and the review fix prompt.
 - `KANBAN_AUTOPILOT_EXCLUDE`: comma list of board project ids to skip.
+- `KANBAN_WORKER_MODELS` (Kanbot): the worker's model per card size, as `S=haiku,M=sonnet,
+  L=opus,XL=opus` (the default). Entries override the default for the sizes they name; an
+  empty model (`S=`) and `off` (every size) leave the choice to the provider (no `--model`).
+  Entries with an unknown size, whitespace in the model or a model starting with `-` are
+  ignored with a warning. `KANBAN_WORKER_MODEL`: the model of a card not sized yet; unset, the
+  provider's default. See A.1.8, Launch.
 - `FALLBACK_TOTAL=4`, `FALLBACK_PER_PROJECT=2` (used when settings cannot be read).
 - Subprocess env: copy of the environment with `PATH = "<dir of se bin>:/opt/homebrew/bin:/usr/bin:/bin"`.
 - Board URL: `http://${KANBAN_HOST:-127.0.0.1}:${KANBAN_PORT:-7777}`.
@@ -244,8 +250,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
 - `workers` (schema v14) holds one row per worker start. Fields: `id`, `task_id`, `project_id`,
   `label`, `worktree` (abs path), `branch`, `target` (se stable id), `pr`, `state`
   (running|done|blocked|cancelled), `started`, `ended`, `released_by`, `worktree_cleanup`
-  (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`. A card started again gets a new
-  row; its current worker is its newest row.
+  (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`, `model` (the `--model` it was
+  launched with, NULL for the provider's default; added to the v14 table later, like
+  `worker_sync.resumed`). A card started again gets a new row; its current worker is its newest
+  row.
 - `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
   `pr_number`, `ci`, `resumed` (kind of the transient error last resumed after; added to the v14
@@ -414,10 +422,11 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer; else `se workspace list --json`, the item of the project with `project_id ==
      <se_project>` and `worktree == <name>`: its `path` and `branch`. The list is read up to 3
      times, 1 s apart.
-   - Launch (step two): `se layout run tabs --worktree <path> --provider claude --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused. A launch failure blocks the card (below) and ends the pass.
-   - On success: store the worktree path, the `stable_target_id` of the launch answer, and the
-     branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`), and comment
-     `autopilot: worker started in worktree <basename> (label "<label>")`.
+   - Launch (step two): `se layout run tabs --worktree <path> --provider claude [--model <model>] --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). Kanbot: the model comes from the card's size when the card is claimed (`KANBAN_WORKER_MODELS`, A.1.1: S haiku, M sonnet, L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else no `--model`, so the provider's default. When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused. A launch failure blocks the card (below) and ends the pass.
+   - On success: store the worktree path, the `stable_target_id` of the launch answer, the
+     branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
+     and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
+     model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
    - On failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
@@ -444,7 +453,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    `in_progress` are considered.
    - **Resume.** A worker whose agent is gone (`gone_since` set) and whose worktree is still a
      directory on disk gets a new agent in the same worktree: `se layout run tabs --worktree
-     <wt> --provider claude --label "<row label>" --prompt "<resume prompt>" --output json`.
+     <wt> --provider claude [--model <row model>] --label "<row label>" --prompt "<resume
+     prompt>" --output json`, on the model the row was launched with.
      The prompt says the earlier agent was lost, points to the card and its history
      (`<board>/api/tasks/<card>`) and `git log`, then appends the brief from
      `<data dir>/briefs/<card>.md` when there is one. On success the row's `target` becomes the
@@ -1431,7 +1441,8 @@ kept as is) and returns the path.
   (plan-import,maintenance), KANBAN_MCP_HUMAN_ONLY, CLAUDE_BIN, KANBAN_URL, KANBAN_LOG_DIR, plus the
   review and autopilot variables (KANBAN_REVIEW_MODEL, KANBAN_MERGE_METHOD, KANBAN_SE_BIN,
   KANBAN_AUTOPILOT_ROOT/EXCLUDE, KANBAN_GH_USER, KANBAN_GIT_NAME/EMAIL, KANBAN_COAUTHOR,
-  KANBAN_RUNS_DIR, KANBAN_REVIEW_MAX_CONCURRENT). KANBAN_GH_USER, KANBAN_GIT_NAME and
+  KANBAN_RUNS_DIR, KANBAN_REVIEW_MAX_CONCURRENT, KANBAN_WORKER_MODELS, KANBAN_WORKER_MODEL).
+  KANBAN_GH_USER, KANBAN_GIT_NAME and
   KANBAN_GIT_EMAIL have no default. Variables for features Kanbot does not include (rules file,
   webhooks file, inbox dir and intervals, rule loop limit, main-agent fresh start) are ignored.
 - Actor resolution (`_actor`): header `X-Kanban-Actor` (trimmed; must match `^[\w.:@()\- ]{1,64}$`

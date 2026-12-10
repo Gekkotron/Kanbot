@@ -52,6 +52,15 @@ pub fn set_launch(
     Ok(())
 }
 
+/// Record the model a worker was launched with (`None`: the provider's default).
+pub fn set_model(conn: &Connection, id: i64, model: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE workers SET model=?2 WHERE id=?1",
+        params![id, model],
+    )?;
+    Ok(())
+}
+
 /// Replace a worker's target when the app restarted; only when the worktree and the old
 /// target are still the ones read.
 pub fn set_target(

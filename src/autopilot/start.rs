@@ -219,14 +219,23 @@ fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate)
     tracing::info!("dispatch: {card_id}: claimed (approved -> analyst)");
     let short = short_title(&cand.title);
     let label = format!("{card_id} {short}");
-    let brief = ctx
+    let card = ctx
         .store
         .read(|c| tasks::get_required(c, &ctx.att_dir, card_id, Some(0)))
-        .map_err(es)
-        .and_then(|card| write_brief(ctx, project, &card));
-    let launched = brief
+        .map_err(es);
+    // The model follows the card's size (A.1.8): small cards do not need a large model.
+    let model = card
+        .as_ref()
+        .ok()
+        .and_then(|c| ctx.cfg.worker_models.for_size(&c.size))
+        .map(str::to_string);
+    let launched = card
+        .and_then(|card| write_brief(ctx, project, &card))
         .map_err(LaunchError::Create)
-        .and_then(|brief| launch(ctx, project, (card_id, &short), &label, &brief));
+        .and_then(|brief| {
+            let names = (card_id, short.as_str());
+            launch(ctx, project, names, &label, model.as_deref(), &brief)
+        });
     match launched {
         Ok(l) => {
             ctx.backoff.clear(card_id);
@@ -234,7 +243,7 @@ fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate)
                 "dispatch: {card_id}: worker started in worktree {}",
                 basename(&l.worktree)
             );
-            record_started(ctx, card_id, row_id, &label, l);
+            record_started(ctx, card_id, row_id, &label, model.as_deref(), l);
             Start::Started(label)
         }
         Err(LaunchError::Create(e)) => start_failed(ctx, card_id, row_id, e),
@@ -248,15 +257,23 @@ fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate)
     }
 }
 
-/// Store the worktree, the target and the branch, and comment.
-fn record_started(ctx: &Ctx, card_id: &str, row_id: i64, label: &str, l: Launched) {
+/// Store the worktree, the target, the branch and the model, and comment.
+fn record_started(
+    ctx: &Ctx,
+    card_id: &str,
+    row_id: i64,
+    label: &str,
+    model: Option<&str>,
+    l: Launched,
+) {
     let branch = l.branch.or_else(|| {
         git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(&l.worktree))
             .map_err(|e| tracing::warn!("dispatch: {card_id}: branch unknown: {e}"))
             .ok()
     });
+    let model_part = model.map(|m| format!(", model {m}")).unwrap_or_default();
     let comment = format!(
-        "autopilot: worker started in worktree {} (label \"{label}\")",
+        "autopilot: worker started in worktree {} (label \"{label}\"{model_part})",
         basename(&l.worktree)
     );
     let stored = ctx.store.write(|tx| {
@@ -268,6 +285,7 @@ fn record_started(ctx: &Ctx, card_id: &str, row_id: i64, label: &str, l: Launche
             branch.as_deref(),
             label,
         )?;
+        worker_ops::set_model(tx, row_id, model)?;
         task_ops::comment(tx, card_id, &comment, AUTOPILOT_ACTOR)
     });
     if let Err(e) = stored {

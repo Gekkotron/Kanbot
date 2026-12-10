@@ -14,6 +14,7 @@ pub mod discover;
 pub mod dispatch;
 pub mod forced;
 pub mod launch;
+pub mod model;
 pub mod pass_log;
 pub mod plan;
 pub mod pr;
