@@ -290,8 +290,9 @@ fn start_failed(ctx: &Ctx, card_id: &str, row_id: i64, error: String) -> Start {
     Start::Blocked(error)
 }
 
-/// The worktree exists but the agent did not start. Retrying would create a second
-/// worktree, so the card is blocked for a human; the row keeps the worktree.
+/// The worktree exists but the agent did not start, even after the transient retries of
+/// [`launch`]. Starting the card again would create a second worktree, so the card is
+/// blocked for a human; the row keeps the worktree.
 fn block_half_started(
     ctx: &Ctx,
     card_id: &str,

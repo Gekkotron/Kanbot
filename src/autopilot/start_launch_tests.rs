@@ -2,6 +2,7 @@
 
 use super::tests::{Case, case, created, rows, start};
 use super::*;
+use crate::autopilot::launch::LAUNCH_TRIES;
 use crate::ext::cmd::CmdOutput;
 
 const FORBIDDEN: &str = "se worktree create must run from a verified super.engineering-launched \
@@ -214,4 +215,83 @@ fn the_brief_is_passed_as_the_prompt_text() {
         run.contains("--prompt ") && run.contains("Add the thing"),
         "{run}"
     );
+}
+
+const SOCKET: &str = "could not configure socket: Invalid argument (os error 22)";
+
+#[test]
+fn a_transient_launch_failure_is_retried_in_the_same_worktree() {
+    let c = case("Hiccup");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake
+        .once("/fake/bin/se layout run", CmdOutput::fail(4, SOCKET));
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("main\n"));
+    let out = start(&c);
+    assert!(matches!(out, Start::Started(_)), "{out:?}");
+    assert_eq!(calls_with(&c, "worktree create"), 1, "no second worktree");
+    let runs: Vec<String> =
+        c.f.fake
+            .calls()
+            .into_iter()
+            .filter(|l| l.contains("layout run"))
+            .collect();
+    assert_eq!(runs.len(), 2);
+    let here = format!("--worktree {} ", c.wt);
+    assert!(runs.iter().all(|r| r.contains(&here)), "{runs:?}");
+    let id = &c.cand.card_id;
+    assert_eq!(c.f.status(id), "analyst");
+    assert!(
+        c.f.comments(id)
+            .iter()
+            .all(|(_, t)| !t.contains("did not start")),
+        "no block comment"
+    );
+    let row = &rows(&c)[0];
+    assert_eq!(row.state, WorkerState::Running);
+    assert_eq!(row.worktree.as_deref(), Some(c.wt.as_str()));
+}
+
+#[test]
+fn transient_launch_failures_block_the_card_once_after_the_last_try() {
+    let c = case("Hiccups");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake
+        .on("/fake/bin/se layout run", CmdOutput::fail(4, SOCKET));
+    let out = start(&c);
+    assert!(matches!(out, Start::HalfStarted(_)), "{out:?}");
+    assert_eq!(calls_with(&c, "layout run"), LAUNCH_TRIES as usize);
+    assert_eq!(calls_with(&c, "worktree create"), 1);
+    let id = &c.cand.card_id;
+    assert_eq!(c.f.status(id), "blocked");
+    let blocks: Vec<String> =
+        c.f.comments(id)
+            .into_iter()
+            .map(|(_, t)| t)
+            .filter(|t| t.contains("did not start"))
+            .collect();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert!(blocks[0].contains(SOCKET), "{}", blocks[0]);
+    assert!(
+        blocks[0].contains(&format!("{LAUNCH_TRIES} tries")),
+        "{}",
+        blocks[0]
+    );
+    let row = &rows(&c)[0];
+    assert_eq!(row.state, WorkerState::Blocked);
+    assert_eq!(row.worktree.as_deref(), Some(c.wt.as_str()));
+}
+
+#[test]
+fn a_non_transient_launch_failure_blocks_after_one_try() {
+    let c = case("Half started");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::fail(2, "no such provider"),
+    );
+    assert!(matches!(start(&c), Start::HalfStarted(_)));
+    assert_eq!(calls_with(&c, "layout run"), 1);
+    let comment = c.f.comments(&c.cand.card_id).pop().unwrap().1;
+    assert!(!comment.contains("tries"), "{comment}");
 }

@@ -406,8 +406,9 @@ one is active, it runs once more after it.
      also gives the branch.
    - **Launch.** `se layout run tabs --worktree <path> --provider claude --label "<label>"
      --prompt "<brief text>" --output json` (its `--from-file` takes a JSON-lines layout, not
-     a prompt). A worktree of that name left by an earlier attempt is reused. A launch
-     failure blocks the card and stops the pass: the launch is the same for every card.
+     a prompt). A worktree of that name left by an earlier attempt is reused. A transient
+     `se` error launches again in the same worktree after 5, 10 and 20 s. A launch failure
+     that remains blocks the card and stops the pass: the launch is the same for every card.
    - **On success:** store the worktree path, the target (`stable_target_id`) and the branch
      (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`, which the sync
      needs for `gh pr list --head`). Comment `autopilot: worker started in worktree
