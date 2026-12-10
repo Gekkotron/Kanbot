@@ -142,7 +142,8 @@ export async function runAutopilotNow() {
   btn.disabled = true;
   let msg;
   try {
-    msg = runNowMessage(await api("POST", "/api/autopilot/run"));
+    // A full sync and dispatch pass (gh, git, sessions) runs before the answer: no time limit.
+    msg = runNowMessage(await api("POST", "/api/autopilot/run", undefined, { timeoutMs: 0 }));
   } catch (e) {
     msg = runNowMessage(null, e);
   }

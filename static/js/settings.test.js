@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autopilotLine, autopilotErrors, runNowMessage, limitError } from "./settings.js";
+import { autopilotLine, autopilotErrors, runNowMessage, limitError, runAutopilotNow } from "./settings.js";
 
 test("autopilotLine says never until a pass has run", () => {
   assert.equal(autopilotLine(null), "never");
@@ -51,4 +51,31 @@ test("usage thresholds accept 0 to 100 whole numbers", () => {
     assert.match(limitError(k, 2.5), /0 to 100/);
     assert.match(limitError(k, NaN), /0 to 100/);
   }
+});
+
+// A stand-in DOM: every selector finds a hidden element, enough for toast() and the buttons.
+function fakeDocument(t) {
+  const el = { hidden: true, disabled: false, textContent: "", classList: { toggle() {} } };
+  const prev = globalThis.document;
+  globalThis.document = { querySelector: () => el, querySelectorAll: () => [] };
+  t.after(() => { globalThis.document = prev; });
+}
+
+// fetch that records the options of every call and answers `body`.
+function recordingFetch(calls, body) {
+  return async (path, opts) => {
+    calls.push({ path, opts });
+    return { ok: true, status: 200, json: async () => body };
+  };
+}
+
+test("Run now waits for the pass without a time limit", async (t) => {
+  fakeDocument(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", recordingFetch(calls, {}));
+  await runAutopilotNow();
+  const run = calls.find((c) => c.path === "/api/autopilot/run");
+  assert.ok(run);
+  assert.equal(run.opts.signal, undefined);
 });

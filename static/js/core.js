@@ -83,7 +83,10 @@ export const state = {
 
 // A request that has not answered (headers and body) within API_TIMEOUT_MS is
 // aborted, so a stalled server cannot hang a button or a poll forever. Calls
-// that wait on the user (the native folder picker) pass `{ timeoutMs: 0 }`.
+// that wait on the user (the native folder picker) or on work the server does
+// before it answers (Recheck blocked, autopilot Run now: one `gh` or git call
+// after another) pass `{ timeoutMs: 0 }`: aborting those would report a failure
+// for work that still completes, and invite a second run.
 export const API_TIMEOUT_MS = 30000;
 
 export async function api(method, path, body, { timeoutMs = API_TIMEOUT_MS } = {}) {
