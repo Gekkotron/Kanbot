@@ -11,6 +11,7 @@ mod coverage;
 mod diff;
 mod mcp;
 mod rest;
+mod routes;
 
 use std::collections::BTreeSet;
 use std::fs;
