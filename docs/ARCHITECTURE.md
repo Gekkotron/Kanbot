@@ -100,7 +100,7 @@ src/
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
-  usage.rs                the usage gate: Claude subscription usage holds or slows new work
+  usage.rs                the usage gate: Claude subscription usage holds new work or caps the agents
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -127,7 +127,8 @@ src/
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
-    usage.rs              usage gate rules: hold, pace cap, the usage answer parsed
+    usage.rs              usage gate rules: hold, the agent cap's text, the usage answer parsed
+    usage_forecast.rs     usage forecast: burn rate, forecast at the reset, the agent cap controller
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
     mod.rs                pool, `BEGIN IMMEDIATE` tx helper
@@ -399,7 +400,12 @@ one is active, it runs once more after it.
    oldest `moved_at`. For each card, claim it if the caps and the hold rule allow
    (BEHAVIOR.md, A.1.6). While the machine's load is above `max_load` (the load hold,
    `src/load.rs`, shared with the review queue) no card is claimed and the status line says
-   why. Otherwise skip the rest of that project, or stop at the total cap.
+   why; the same while the Claude usage is over a hold (the usage gate, `src/usage.rs`).
+   The usage gate also keeps its readings in memory and forecasts the burn rate
+   (`domain/usage_forecast.rs`): the agent cap it derives (workers + reviews that fit in the
+   budget left before the reset, one step per read) lowers the total cap of the run, and the
+   review queue waits while it is full. Otherwise skip the rest of that project, or stop at
+   the total cap.
    Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
    first and skip the caps, the hold rule and the back-off; the requests live in memory in
    `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).

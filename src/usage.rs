@@ -1,9 +1,9 @@
 //! The usage gate (docs/BEHAVIOR.md, A.1.6): the Claude subscription usage, read now and
 //! then and shared by the dispatcher and the review queue. While the 5-hour or the weekly
-//! window is above its limit no new worker or review starts; while the 5-hour window runs
-//! ahead of pace the dispatcher starts fewer workers. Running ones are never stopped. The
-//! rules are in [`crate::domain::usage`], the read in [`crate::ext::usage`]; this module
-//! keeps the last answer and decides when to ask again.
+//! window is above its limit no new worker or review starts; while the forecast says fewer
+//! agents fit in the budget left before the reset, fewer workers and reviews run. Running ones
+//! are never stopped. The rules are in [`crate::domain::usage`], the read in
+//! [`crate::ext::usage`]; this module keeps the readings and decides when to ask again.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,9 +14,12 @@ use serde_json::{Value, json};
 
 use crate::domain::settings::Settings;
 use crate::domain::time::format_iso;
-use crate::domain::usage::{self, PaceCap, Reading, Window};
+use crate::domain::usage::Window;
+use crate::domain::usage::{self, Forecast, Forecaster, Kind, Outlook, PaceCap, Reading, Sample};
 use crate::ext::usage::UsageSource;
 use crate::live::ws::Hub;
+use crate::review::REVIEW_KEY;
+use crate::store::workers;
 
 /// A read, good or not, happens at most this often.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -34,6 +37,8 @@ struct State {
     tried: Option<Instant>,
     asked: Option<Instant>,
     error: Option<String>,
+    /// The good readings, the per-agent rates and the cap.
+    forecaster: Forecaster,
 }
 
 impl State {
@@ -41,6 +46,36 @@ impl State {
     fn fresh(&self, now: Instant) -> Option<&Reading> {
         let (at, _) = self.fetched?;
         (now.saturating_duration_since(at) <= STALE_AFTER).then_some(&self.reading)
+    }
+
+    /// The forecast, unless the reading is missing or stale.
+    fn forecast(&self, s: &Settings, now: Instant, unix: i64) -> Option<Forecast> {
+        self.fresh(now)?;
+        self.forecaster
+            .forecast(&s.usage_limits(), s.max_workers_total, unix)
+    }
+
+    fn cap(&self, s: &Settings, total: i64, now: Instant, unix: i64) -> Option<PaceCap> {
+        let mut f = self.forecast(s, now, unix)?;
+        f.of = total.max(1);
+        f.cap = f.cap.map(|c| c.min(f.of));
+        usage::pace_cap(&f)
+    }
+}
+
+/// The agents the forecast counts: running workers and running reviews.
+pub fn running_agents(conn: &rusqlite::Connection) -> crate::store::Result<i64> {
+    workers::running_agents(conn, REVIEW_KEY)
+}
+
+/// What a change of is logged and published: the hold text, and the cap with its text
+/// (compared on the number only).
+#[derive(Debug)]
+struct Sig(Option<String>, Option<(i64, String)>);
+
+impl PartialEq for Sig {
+    fn eq(&self, o: &Self) -> bool {
+        self.0 == o.0 && self.1.as_ref().map(|c| c.0) == o.1.as_ref().map(|c| c.0)
     }
 }
 
@@ -79,8 +114,39 @@ fn iso(t: i64) -> Value {
     DateTime::from_timestamp(t, 0).map_or(Value::Null, |d| json!(format_iso(d)))
 }
 
+fn round(x: f64, places: i32) -> f64 {
+    let m = 10f64.powi(places);
+    (x * m).round() / m
+}
+
 fn window_json(w: &Window, now: i64) -> Value {
-    json!({"pct": (w.pct_at(now) * 10.0).round() / 10.0, "resets_at": iso(w.resets_at)})
+    json!({"pct": round(w.pct_at(now), 1), "resets_at": iso(w.resets_at)})
+}
+
+fn outlook_json(o: &Outlook) -> Value {
+    json!({
+        "pct": round(o.pct, 1),
+        "burn": round(o.burn, 2),
+        "at_reset": round(o.at_reset, 1),
+        "resets_at": iso(o.resets_at),
+        "hold": o.target,
+        "hold_at": o.hold_at.map_or(Value::Null, iso),
+    })
+}
+
+fn forecast_json(f: &Forecast) -> Value {
+    let o = |o: &Option<Outlook>| o.as_ref().map_or(Value::Null, outlook_json);
+    json!({
+        "five_hour": o(&f.five_hour),
+        "week": o(&f.week),
+        "cap": f.cap,
+        "of": f.of,
+        "bound": f.bound.map(|k| match k {
+            Kind::FiveHour => "5-hour",
+            Kind::Week => "weekly",
+        }),
+        "readings": f.readings.iter().map(|(at, pct)| json!({"at": iso(*at), "pct": round(*pct, 1)})).collect::<Vec<_>>(),
+    })
 }
 
 impl UsageGate {
@@ -112,13 +178,14 @@ impl UsageGate {
         self.lock().asked = Some(now);
     }
 
-    /// Read the usage when it is due. Blocks for the read, so call it off the async
-    /// threads. A change of the hold or of the pace cap is logged and published.
-    pub fn refresh(&self, s: &Settings) {
-        self.refresh_at(s, Instant::now(), unix_now());
+    /// Read the usage when it is due, with `agents` (workers and reviews) running now.
+    /// Blocks for the read, so call it off the async threads. A change of the hold or of the
+    /// cap number is logged and published.
+    pub fn refresh(&self, s: &Settings, agents: i64) {
+        self.refresh_at(s, agents, Instant::now(), unix_now());
     }
 
-    fn refresh_at(&self, s: &Settings, now: Instant, unix: i64) {
+    fn refresh_at(&self, s: &Settings, agents: i64, now: Instant, unix: i64) {
         let limits = s.usage_limits();
         let before = {
             let mut st = self.lock();
@@ -147,6 +214,12 @@ impl UsageGate {
         let mut st = self.lock();
         match answer {
             Ok(reading) => {
+                let sample = Sample {
+                    at: unix,
+                    reading: reading.clone(),
+                    agents,
+                };
+                st.forecaster.record(sample, &limits, s.max_workers_total);
                 st.reading = reading;
                 st.fetched = Some((now, unix));
                 st.error = None;
@@ -155,28 +228,35 @@ impl UsageGate {
         }
         let after = Self::sig(&st, s, now, unix);
         drop(st);
-        if before != after {
+        if before.0 != after.0 {
             match &after.0 {
                 Some(h) => tracing::info!("usage: new workers and reviews wait ({h})"),
                 None => tracing::info!("usage: new workers and reviews may start again"),
             }
-            if let Some(c) = &after.1 {
-                tracing::info!("usage: {c}");
+        }
+        if before.1 != after.1 {
+            match &after.1 {
+                Some((_, text)) => tracing::info!("usage: {text}"),
+                None => {
+                    tracing::info!("usage: no agent cap, up to {} workers", s.max_workers_total)
+                }
             }
+        }
+        if before != after {
             self.hub.publish(json!({"type": "autopilot"}));
         }
     }
 
-    /// The hold text and the pace cap text: what a change of is worth telling.
-    fn sig(st: &State, s: &Settings, now: Instant, unix: i64) -> (Option<String>, Option<String>) {
-        let Some(r) = st.fresh(now) else {
-            return (None, None);
-        };
-        let l = s.usage_limits();
-        (
-            usage::hold(r, &l, unix),
-            usage::pace_cap(s.max_workers_total, r, &l, unix).map(|c| c.text),
-        )
+    /// The hold text and the cap: a change of the hold or of the cap number is worth
+    /// telling, not a change of the cap's wording.
+    fn sig(st: &State, s: &Settings, now: Instant, unix: i64) -> Sig {
+        let hold = st
+            .fresh(now)
+            .and_then(|r| usage::hold(r, &s.usage_limits(), unix));
+        let cap = st
+            .cap(s, s.max_workers_total, now, unix)
+            .map(|c| (c.cap, c.text));
+        Sig(hold, cap)
     }
 
     /// Why new work waits, from the last reading; no read happens here.
@@ -195,8 +275,14 @@ impl UsageGate {
     }
 
     fn cap_at(&self, s: &Settings, total: i64, now: Instant, unix: i64) -> Option<PaceCap> {
-        let st = self.lock();
-        usage::pace_cap(total, st.fresh(now)?, &s.usage_limits(), unix)
+        self.lock().cap(s, total, now, unix)
+    }
+
+    /// Whether `agents` (workers and reviews running) already fill the cap, so a review
+    /// waits; no read happens here.
+    pub fn full(&self, s: &Settings, agents: i64) -> bool {
+        self.cap(s, s.max_workers_total)
+            .is_some_and(|c| agents >= c.cap)
     }
 
     /// The gate as the board shows it (docs/BEHAVIOR.md, A.3.1).
@@ -209,7 +295,8 @@ impl UsageGate {
         let st = self.lock();
         let r = st.fresh(now);
         let win = |w: Option<&Window>| w.map_or(Value::Null, |w| window_json(w, unix));
-        let cap = r.and_then(|r| usage::pace_cap(s.max_workers_total, r, &l, unix));
+        let cap = st.cap(s, s.max_workers_total, now, unix);
+        let forecast = st.forecast(s, now, unix);
         json!({
             "five_hour": win(r.and_then(|r| r.five_hour.as_ref())),
             "week": win(r.and_then(|r| r.week.as_ref())),
@@ -220,6 +307,7 @@ impl UsageGate {
                 "projected": (c.projected * 10.0).round() / 10.0,
                 "text": c.text,
             })),
+            "forecast": forecast.as_ref().map_or(Value::Null, forecast_json),
             "error": st.error,
             "checked_at": st.fetched.map_or(Value::Null, |(_, u)| iso(u)),
             "limits": {"hold_5h": l.hold_5h, "hold_week": l.hold_week, "pace": l.pace},

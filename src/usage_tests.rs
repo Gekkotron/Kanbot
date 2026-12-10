@@ -37,14 +37,14 @@ fn limits(h5: i64, hw: i64, pace: bool) -> Settings {
 #[test]
 fn nothing_is_read_while_no_rule_is_on_and_nobody_looks() {
     let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
-    g.refresh_at(&limits(0, 0, false), Instant::now(), NOW);
+    g.refresh_at(&limits(0, 0, false), 0, Instant::now(), NOW);
     assert_eq!(fake.calls(), 0);
 }
 
 #[test]
 fn a_rule_that_is_on_makes_it_read() {
     let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
-    g.refresh_at(&limits(90, 0, false), Instant::now(), NOW);
+    g.refresh_at(&limits(90, 0, false), 0, Instant::now(), NOW);
     assert_eq!(fake.calls(), 1);
 }
 
@@ -54,11 +54,11 @@ fn the_board_looking_makes_it_read_for_ten_minutes() {
     let s = limits(0, 0, false);
     let t0 = Instant::now();
     g.asked_at(t0);
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 0, t0, NOW);
     assert_eq!(fake.calls(), 1);
-    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    g.refresh_at(&s, 0, t0 + secs(300), NOW + 300);
     assert_eq!(fake.calls(), 2, "still within 10 minutes of the look");
-    g.refresh_at(&s, t0 + secs(601), NOW + 601);
+    g.refresh_at(&s, 0, t0 + secs(601), NOW + 601);
     assert_eq!(fake.calls(), 2, "the look is older than 10 minutes");
 }
 
@@ -67,10 +67,10 @@ fn reads_are_five_minutes_apart_failures_included() {
     let (fake, g, _h) = gate(Err("boom".into()));
     let s = limits(90, 98, true);
     let t0 = Instant::now();
-    g.refresh_at(&s, t0, NOW);
-    g.refresh_at(&s, t0 + secs(299), NOW + 299);
+    g.refresh_at(&s, 0, t0, NOW);
+    g.refresh_at(&s, 0, t0 + secs(299), NOW + 299);
     assert_eq!(fake.calls(), 1, "a failed read counts");
-    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    g.refresh_at(&s, 0, t0 + secs(300), NOW + 300);
     assert_eq!(fake.calls(), 2);
 }
 
@@ -78,10 +78,10 @@ fn reads_are_five_minutes_apart_failures_included() {
 fn one_read_at_a_time() {
     let (fake, g, _h) = gate(Ok(body(10.0, 3600, 10.0)));
     g.busy.store(true, Ordering::SeqCst);
-    g.refresh_at(&limits(90, 98, true), Instant::now(), NOW);
+    g.refresh_at(&limits(90, 98, true), 0, Instant::now(), NOW);
     assert_eq!(fake.calls(), 0);
     g.busy.store(false, Ordering::SeqCst);
-    g.refresh_at(&limits(90, 98, true), Instant::now(), NOW);
+    g.refresh_at(&limits(90, 98, true), 0, Instant::now(), NOW);
     assert_eq!(fake.calls(), 1);
     assert!(!g.busy.load(Ordering::SeqCst), "released after the read");
 }
@@ -96,7 +96,7 @@ fn a_reading_holds_from_the_cache() {
         None,
         "unknown before the first read"
     );
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 0, t0, NOW);
     assert_eq!(
         g.hold_at(&s, t0, NOW).as_deref(),
         Some("held: 5-hour usage 92% >= 90%")
@@ -108,16 +108,49 @@ fn a_reading_holds_from_the_cache() {
 }
 
 #[test]
-fn the_pace_cap_comes_from_the_cache() {
-    // 60 % used 2 h into the window: on pace for 150 %.
-    let (_f, g, _h) = gate(Ok(body(60.0, 3 * 3600, 10.0)));
+fn the_agent_cap_comes_from_the_forecast() {
+    // 20 % used 2 h into the window by one agent: 10 %/h, 70 % left for 3 h -> 2 agents.
+    let (_f, g, _h) = gate(Ok(body(20.0, 3 * 3600, 10.0)));
     let mut s = limits(90, 98, true);
     s.max_workers_total = 4;
     let t0 = Instant::now();
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 1, t0, NOW);
     let cap = g.cap_at(&s, 4, t0, NOW).expect("capped");
     assert_eq!((cap.cap, cap.of), (2, 4));
+    assert_eq!(g.cap_at(&s, 2, t0, NOW), None, "not below a smaller total");
     assert_eq!(g.cap_at(&limits(90, 98, false), 4, t0, NOW), None);
+}
+
+#[test]
+fn no_agents_running_gives_no_cap() {
+    let (_f, g, _h) = gate(Ok(body(60.0, 3 * 3600, 10.0)));
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    g.refresh_at(&s, 0, t0, NOW);
+    assert_eq!(g.cap_at(&s, 4, t0, NOW), None, "no per-agent rate yet");
+}
+
+#[test]
+fn a_new_reading_with_the_same_cap_publishes_nothing() {
+    // One agent, 20 % then 21 % five minutes later: the wording moves, the cap does not.
+    let (fake, g, hub) = gate(Ok(body(20.0, 3 * 3600, 10.0)));
+    let mut live = hub.subscribe();
+    let mut s = limits(90, 98, true);
+    s.max_workers_total = 4;
+    let t0 = Instant::now();
+    g.refresh_at(&s, 1, t0, NOW);
+    assert_eq!(
+        live.try_recv().unwrap(),
+        json!({"type": "autopilot"}),
+        "a cap"
+    );
+    let before = g.cap_at(&s, 4, t0, NOW).unwrap();
+    fake.set(Ok(body(21.0, 3 * 3600 - 300, 10.0)));
+    g.refresh_at(&s, 1, t0 + secs(300), NOW + 300);
+    let after = g.cap_at(&s, 4, t0 + secs(300), NOW + 300).unwrap();
+    assert_eq!(after.cap, before.cap);
+    assert_ne!(after.text, before.text);
+    assert!(live.try_recv().is_err(), "same cap number, no change");
 }
 
 #[test]
@@ -125,7 +158,7 @@ fn a_reading_older_than_thirty_minutes_is_unknown() {
     let (_f, g, _h) = gate(Ok(body(99.0, 3600, 99.0)));
     let s = limits(90, 98, true);
     let t0 = Instant::now();
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 0, t0, NOW);
     assert!(g.hold_at(&s, t0 + secs(1800), NOW + 1800).is_some());
     assert_eq!(g.hold_at(&s, t0 + secs(1801), NOW + 1801), None);
     assert_eq!(g.cap_at(&s, 4, t0 + secs(1801), NOW + 1801), None);
@@ -143,7 +176,7 @@ fn an_error_is_kept_and_shown_and_holds_nothing() {
     let (fake, g, _h) = gate(Err("the Claude login has expired".into()));
     let s = limits(90, 98, true);
     let t0 = Instant::now();
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 0, t0, NOW);
     assert_eq!(g.hold_at(&s, t0, NOW), None);
     let v = g.public_at(&s, t0, NOW);
     assert_eq!(v["error"], json!("the Claude login has expired"));
@@ -151,13 +184,13 @@ fn an_error_is_kept_and_shown_and_holds_nothing() {
     // A junk answer is an error too, and a later good one clears it and keeps the old one
     // while the next read fails.
     fake.set(Ok(body(50.0, 3600, 5.0)));
-    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    g.refresh_at(&s, 0, t0 + secs(300), NOW + 300);
     assert_eq!(
         g.public_at(&s, t0 + secs(300), NOW + 300)["error"],
         Value::Null
     );
     fake.set(Ok("not json".into()));
-    g.refresh_at(&s, t0 + secs(600), NOW + 600);
+    g.refresh_at(&s, 0, t0 + secs(600), NOW + 600);
     let v = g.public_at(&s, t0 + secs(600), NOW + 600);
     assert_eq!(v["error"], json!("unexpected usage answer"));
     assert_eq!(
@@ -173,15 +206,15 @@ fn a_change_publishes_autopilot_and_only_a_change() {
     let mut live = hub.subscribe();
     let s = limits(90, 98, true);
     let t0 = Instant::now();
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 0, t0, NOW);
     assert!(live.try_recv().is_err(), "no hold, no change");
     fake.set(Ok(body(95.0, 3600, 10.0)));
-    g.refresh_at(&s, t0 + secs(300), NOW + 300);
+    g.refresh_at(&s, 0, t0 + secs(300), NOW + 300);
     assert_eq!(live.try_recv().unwrap(), json!({"type": "autopilot"}));
-    g.refresh_at(&s, t0 + secs(600), NOW + 600);
+    g.refresh_at(&s, 0, t0 + secs(600), NOW + 600);
     assert!(live.try_recv().is_err(), "still the same hold");
     fake.set(Ok(body(20.0, 3600, 10.0)));
-    g.refresh_at(&s, t0 + secs(900), NOW + 900);
+    g.refresh_at(&s, 0, t0 + secs(900), NOW + 900);
     assert_eq!(
         live.try_recv().unwrap(),
         json!({"type": "autopilot"}),
@@ -191,28 +224,36 @@ fn a_change_publishes_autopilot_and_only_a_change() {
 
 #[test]
 fn public_has_the_documented_shape() {
-    let (_f, g, _h) = gate(Ok(body(60.0, 3 * 3600, 18.25)));
+    let (_f, g, _h) = gate(Ok(body(20.0, 3 * 3600, 18.25)));
     let mut s = limits(90, 98, true);
     s.max_workers_total = 4;
     let t0 = Instant::now();
     assert_eq!(
         g.public_at(&s, t0, NOW),
         json!({
-            "five_hour": null, "week": null, "hold": null, "cap": null,
+            "five_hour": null, "week": null, "hold": null, "cap": null, "forecast": null,
             "error": null, "checked_at": null,
             "limits": {"hold_5h": 90, "hold_week": 98, "pace": true},
         }),
         "before any read"
     );
-    g.refresh_at(&s, t0, NOW);
+    g.refresh_at(&s, 1, t0, NOW);
     assert_eq!(
         g.public_at(&s, t0, NOW),
         json!({
-            "five_hour": {"pct": 60.0, "resets_at": "2027-01-15T11:00:00+00:00"},
+            "five_hour": {"pct": 20.0, "resets_at": "2027-01-15T11:00:00+00:00"},
             "week": {"pct": 18.3, "resets_at": "2027-01-16T08:00:00+00:00"},
             "hold": null,
-            "cap": {"cap": 2, "of": 4, "projected": 150.0,
-                    "text": "5-hour usage on pace for 150% (60% used, 2h00 into the window): at most 2 of 4 workers"},
+            "cap": {"cap": 2, "of": 4, "projected": 50.0,
+                    "text": "5-hour usage on course for 50% at the reset (hold 90%, burn 10.0%/h): at most 2 of 4 agents"},
+            "forecast": {
+                "five_hour": {"pct": 20.0, "burn": 10.0, "at_reset": 50.0,
+                              "resets_at": "2027-01-15T11:00:00+00:00", "hold": 90, "hold_at": null},
+                "week": {"pct": 18.3, "burn": 0.13, "at_reset": 21.3,
+                         "resets_at": "2027-01-16T08:00:00+00:00", "hold": 98, "hold_at": null},
+                "cap": 2, "of": 4, "bound": "5-hour",
+                "readings": [{"at": "2027-01-15T08:00:00+00:00", "pct": 20.0}],
+            },
             "error": null,
             "checked_at": "2027-01-15T08:00:00+00:00",
             "limits": {"hold_5h": 90, "hold_week": 98, "pace": true},
@@ -225,7 +266,7 @@ fn an_off_gate_never_holds() {
     let g = UsageGate::off();
     let s = limits(1, 1, true);
     g.asked();
-    g.refresh(&s);
+    g.refresh(&s, 0);
     assert_eq!(g.hold(&s), None);
     assert_eq!(g.cap(&s, 4), None);
     assert_eq!(g.public(&s)["error"], json!("usage is not read here"));

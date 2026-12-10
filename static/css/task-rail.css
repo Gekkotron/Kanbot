@@ -201,6 +201,11 @@
 .agents__empty { color: var(--muted); font-size: 13px; }
 .agents__hold { margin-bottom: 14px; padding: 8px 10px; border: 1px dashed #d97706; border-radius: 8px; font-size: 13px; }
 .agents__usage { margin-bottom: 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agents__forecast { margin: -4px 0 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-spark { display: block; margin-top: 4px; max-width: 100%; overflow: visible; }
+.usage-spark__used { fill: none; stroke: var(--green); stroke-width: 1.5; }
+.usage-spark__proj { stroke: var(--green); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: 0.7; }
+.usage-spark__hold { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 2 2; }
 .agents__error { color: var(--red); font-size: 12px; word-break: break-word; }
 .agents__question { color: #d97706; font-size: 12px; margin-top: 4px; }
 .chip--elapsed {
