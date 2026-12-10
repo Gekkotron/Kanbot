@@ -181,6 +181,29 @@ fn a_failed_run_whose_transcript_quotes_a_429_is_a_failure_not_a_limit() {
 }
 
 #[test]
+fn a_quoted_node_error_429_in_stderr_is_the_real_failure_not_a_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.on(
+        "/fake/codex",
+        CmdOutput {
+            code: Some(1),
+            stderr: "exec: npm test\nError: Request failed with status code 429\n\
+    at createError (axios/lib/core/createError.js:16:15)\nERROR: turn failed\n"
+                .into(),
+            ..Default::default()
+        },
+    );
+    let out = codex(&fake, None).review(&req(dir.path())).unwrap();
+    assert!(out.failed());
+    assert!(
+        out.result().contains("ERROR: turn failed"),
+        "{}",
+        out.result()
+    );
+}
+
+#[test]
 fn missing_binary_and_unreadable_reply() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeCmd::new();

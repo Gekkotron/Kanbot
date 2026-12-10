@@ -110,6 +110,21 @@ ERROR: the turn failed: exit status 101\n";
 }
 
 #[test]
+fn a_transcript_that_quotes_a_capitalised_error_429_is_not_a_limit() {
+    let transcript = "exec: npm test\n\
+Error: Request failed with status code 429\n\
+    at createError (node_modules/axios/lib/core/createError.js:16:15)\n\
+Fatal: quota exceeded in fixture\n\
+ERROR: the turn failed: exit status 1\n\
+tokens used: 1234\n";
+    assert!(limited(None, transcript).is_none());
+    assert_eq!(
+        error_lines(transcript),
+        "ERROR: the turn failed: exit status 1\ntokens used: 1234"
+    );
+}
+
+#[test]
 fn the_cli_error_line_or_last_line_says_limit() {
     let codex = "exec: cargo test\n\
 [2026-12-10T10:00:00] ERROR: stream error: last status: 429 Too Many Requests\n\
@@ -122,7 +137,15 @@ tokens used: 1234\n";
         other => panic!("{other:?}"),
     }
     assert!(limited(None, "reading src/a.rs\nYou've hit your usage limit.").is_some());
-    assert!(limited(None, "Error when talking to Gemini API: Quota exceeded").is_some());
+    assert!(
+        limited(
+            None,
+            "Error when talking to Gemini API: Quota exceeded\ndone"
+        )
+        .is_some()
+    );
+    assert!(limited(None, "[API Error: got status: 429]\ndone").is_some());
+    assert!(limited(None, "FATAL: RESOURCE_EXHAUSTED\ndone").is_some());
     assert_eq!(error_lines("  \n"), "");
 }
 

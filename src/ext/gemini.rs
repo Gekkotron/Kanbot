@@ -1,4 +1,4 @@
-//! The `gemini` CLI as a reviewer and fixer: `gemini -p`, JSON `{response, error}` on stdout.
+//! The `gemini` CLI as a reviewer and fixer: `gemini --prompt=<text>`, JSON `{response, error}` on stdout.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,13 @@ fn error_text(e: &Value) -> Option<String> {
                 .map_or_else(|| other.to_string(), String::from),
         ),
     }
+}
+
+/// The prompt as one `--prompt=<text>` argument: yargs takes the value after `=` verbatim,
+/// while `-p <text>` leaves `-p` without a value when the text starts with `-` (a brief's
+/// markdown bullet) and reads the text as short flags.
+fn prompt_arg(prompt: &str) -> String {
+    format!("--prompt={prompt}")
 }
 
 impl<'a> Gemini<'a> {
@@ -123,8 +130,11 @@ impl Agent for Gemini<'_> {
         fs::write(&diff, req.diff)
             .map_err(|e| AgentError::Spawn(format!("cannot write diff: {e}")))?;
         let args = vec![
-            "-p".to_string(),
-            agent_review_prompt(req.pr_url, &diff, req.rereview.as_ref()),
+            prompt_arg(&agent_review_prompt(
+                req.pr_url,
+                &diff,
+                req.rereview.as_ref(),
+            )),
             "--output-format".into(),
             "json".into(),
             "--approval-mode".into(),
@@ -144,8 +154,7 @@ impl Agent for Gemini<'_> {
         n: u32,
     ) -> Result<AgentOut, AgentError> {
         let args = vec![
-            "-p".to_string(),
-            agent_fix_prompt(brief),
+            prompt_arg(&agent_fix_prompt(brief)),
             "--output-format".into(),
             "json".into(),
             "--approval-mode".into(),

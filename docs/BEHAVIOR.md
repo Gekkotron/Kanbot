@@ -1282,16 +1282,20 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
     sandbox_workspace_write.network_access=true -o <run dir>/fix-<n>.out [-m <model>] --
     <prompt>`. The `--` keeps a prompt that starts with `-` (a markdown bullet) from being read
     as a flag.
-  - Gemini review: `gemini -p <prompt> --output-format json --approval-mode default
-    --include-directories <run dir> [-m <model>]`; fix: `gemini -p <prompt> --output-format json
-    --approval-mode yolo [-m <model>]`. stdout is `{response, error}`; an `error` is a failure.
+  - Gemini review: `gemini --prompt=<prompt> --output-format json --approval-mode default
+    --include-directories <run dir> [-m <model>]`; fix: `gemini --prompt=<prompt> --output-format
+    json --approval-mode yolo [-m <model>]`. The prompt is one `--prompt=` argument, so a prompt
+    that starts with `-` (a markdown bullet) is never read as flags. stdout is `{response,
+    error}`; an `error` is a failure.
   - cwd = the checkout. A non-zero exit with no reply: `result` = last 300 chars of stderr.
   - A failed run (non-zero exit, or Gemini's `error`) is a limit when its own error says so
     (the usage-limit text, `RESOURCE_EXHAUSTED`, `quota exceeded` or a bare `429`, any case),
-    read only in Gemini's `error` and in stderr's error lines: lines starting with `ERROR`,
-    `Error`, `FATAL` or `Fatal` (after an optional `[timestamp]`) or `[API Error`, and its last
-    non-empty line. The rest of stderr and the reply are the agent's transcript, which may quote
-    the diff or test logs.
+    read only in Gemini's `error` and in stderr's error lines: the CLI's own prefixes, Codex's
+    `ERROR` or `FATAL` (upper case, after an optional `[timestamp]`) and Gemini's `[API Error`
+    and `Error when talking to Gemini API`, and its last non-empty line. The rest of stderr and
+    the reply are the agent's transcript, which may quote the diff or test logs: `error:` and
+    `Error:` lines (compilers, test runners, Node's `Error: Request failed with status code
+    429`) are never read.
 - Fixer Codex or Gemini: the fix prompt is A.2.4's with `Do not commit: leave your changes in
   the working tree; the runner commits them.` in place of the commit instruction. After the call
   the runner first lists the unmerged paths (`git diff --name-only --diff-filter=U`); when `git
