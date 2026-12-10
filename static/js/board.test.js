@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  prioChipHTML, columnCollapsed, toggledCollapse, cardClasses, quickAddPayload,
+  prioChipHTML, sizeChipHTML, columnCollapsed, toggledCollapse, cardClasses, quickAddPayload,
   dropMove, boardQuery, restoredScrollTop,
 } from "./board.js";
 
@@ -10,6 +10,12 @@ test("prioChipHTML marks priorities above and below normal", () => {
   assert.match(prioChipHTML("critical"), /▲▲ CRIT/);
   assert.match(prioChipHTML("high"), /title="High priority">▲ HIGH</);
   assert.match(prioChipHTML("low"), /▼ LOW/);
+});
+
+test("sizeChipHTML shows the size, and nothing for a card not sized yet", () => {
+  assert.equal(sizeChipHTML("XL"), `<span class="chip chip--size-XL">XL</span>`);
+  assert.equal(sizeChipHTML(""), "");
+  assert.equal(sizeChipHTML(undefined), "");
 });
 
 test("prioChipHTML shows nothing for normal or unknown priorities", () => {
@@ -61,7 +67,7 @@ test("quick-add needs a title and creates a normal M card in the project", () =>
   assert.equal(quickAddPayload("", "backlog", "kanbot"), null);
   assert.equal(quickAddPayload("   ", "backlog", "kanbot"), null);
   assert.deepEqual(quickAddPayload("  Fix it ", "approved", "kanbot"), {
-    title: "Fix it", status: "approved", priority: "normal", size: "M", project_id: "kanbot",
+    title: "Fix it", status: "approved", priority: "normal", size: "", project_id: "kanbot",
   });
 });
 

@@ -316,17 +316,18 @@
 .sidebar.is-collapsed .proj__prio { display: none; }
 .review-row { display: flex; align-items: center; gap: 10px; }
 .review-row .btn:disabled { opacity: .5; cursor: not-allowed; }
-/* Review & merge ▾: a split button with a small menu. */
+/* Review & merge ▾: a split button with a small menu. The menu opens over the card
+   detail, so it takes the card's surface colours, not the sidebar's panel ones. */
 .split { position: relative; display: inline-flex; }
 .split__main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .split__toggle { padding: 0 9px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid rgba(255, 255, 255, .35); }
-.split__menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 260px; padding: 4px; display: flex; flex-direction: column; background: var(--bg-elev, var(--bg)); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.split__menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 260px; padding: 4px; display: flex; flex-direction: column; background: var(--card-bg); border: 1px solid var(--card-line); border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
 .split__menu[hidden] { display: none; }
-.split__item, .split__force { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg); font-size: 13px; text-align: left; cursor: pointer; }
-.split__item:hover:not(:disabled), .split__force:hover { background: var(--bg-hover-overlay); }
+.split__item, .split__force { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 13px; text-align: left; cursor: pointer; }
+.split__item:hover:not(:disabled), .split__force:hover { background: var(--card-bg-2); }
 .split__item:disabled { opacity: .5; cursor: not-allowed; }
 .split__item small, .split__force small { color: var(--muted); font-size: 11.5px; }
-.split__force { display: grid; grid-template-columns: auto 1fr; column-gap: 6px; border-top: 1px solid var(--line); border-radius: 0; margin-top: 2px; }
+.split__force { display: grid; grid-template-columns: auto 1fr; column-gap: 6px; border-top: 1px solid var(--card-line); border-radius: 0; margin-top: 2px; }
 .split__force small { grid-column: 2; }
 .review-fix { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .review-fix[hidden] { display: none; }

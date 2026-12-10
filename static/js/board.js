@@ -151,6 +151,11 @@ export function prioChipHTML(priority) {
   return c ? `<span class="chip chip--prio chip--prio-${priority}" title="${c[1]}">${c[0]}</span>` : "";
 }
 
+// The size chip; a card not sized yet ("", its worker sizes it) shows none.
+export function sizeChipHTML(size) {
+  return size ? `<span class="chip chip--size-${escapeHTML(size)}">${escapeHTML(size)}</span>` : "";
+}
+
 // The classes a card gets besides "card", from its priority, archive and work state.
 export function cardClasses(t, work) {
   const classes = [];
@@ -185,7 +190,7 @@ export function cardEl(t) {
     <div class="card__row">
       <span class="card__id">${t.id}</span>
       ${prioChipHTML(t.priority)}
-      <span class="chip chip--size-${escapeHTML(t.size)}">${escapeHTML(t.size)}</span>
+      ${sizeChipHTML(t.size)}
       ${t.assignee ? `<span class="chip chip--assignee">${escapeHTML(t.assignee)}</span>` : ""}
       ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">${t.running.includes("review") ? "🔍 review" : "▶ agent"}</span>` : ""}
       ${queuedChipHTML(t)}
@@ -267,7 +272,8 @@ export function toggleColCollapse(colId, hasTasks) {
 export function quickAddPayload(title, status, projectId) {
   const t = title.trim();
   if (!t) return null;
-  return { title: t, status, priority: "normal", size: "M", project_id: projectId };
+  // No size: the worker sizes the card during analysis.
+  return { title: t, status, priority: "normal", size: "", project_id: projectId };
 }
 
 export function openQuickAdd(status, colEl) {
