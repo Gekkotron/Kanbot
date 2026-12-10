@@ -281,4 +281,20 @@ async fn setting_and_project_cap_changes_wake_the_dispatcher() {
     .await;
     runner.tick();
     assert_eq!(dispatches(), 3);
+    h.req(
+        "PATCH",
+        "/api/projects/default",
+        Some(json!({"auto_refill": true})),
+    )
+    .await;
+    runner.tick();
+    assert_eq!(dispatches(), 4, "turning auto-refill on wakes it");
+    h.req(
+        "PATCH",
+        "/api/projects/default",
+        Some(json!({"refill_min": 9})),
+    )
+    .await;
+    runner.tick();
+    assert_eq!(dispatches(), 5, "a new refill minimum wakes it");
 }

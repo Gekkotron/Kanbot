@@ -26,6 +26,8 @@ pub(super) fn case(title: &str) -> Case {
         target: "develop".into(),
         problem: None,
         approved: Vec::new(),
+        auto_refill: false,
+        refill_min: 5,
     };
     let cand = Candidate {
         project_id: "demo".into(),

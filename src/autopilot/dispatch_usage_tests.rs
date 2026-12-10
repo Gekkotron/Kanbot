@@ -1,6 +1,7 @@
 //! The usage gate in the dispatcher (T-523, docs/BEHAVIOR.md, A.1.6): above a usage limit no
 //! Approved card is claimed (a forced start still goes, running workers stay); when the
-//! 5-hour window runs ahead of pace the total cap of the run is lower.
+//! forecast says fewer agents fit before the reset the total cap of the run is lower, and the
+//! running reviews count in it (T-531).
 
 use super::tests::{answer_creates, creates, enabled, se_list};
 use super::*;
@@ -20,11 +21,20 @@ fn answer(p5: f64, in5: i64, pw: f64) -> Result<String, String> {
     ))
 }
 
-/// Read the usage now, as the background tick would.
+/// Read the usage now, as the background tick would, with the agents running now.
 fn read(f: &Fixture, r: Result<String, String>) {
     f.usage.set(r);
-    let s = f.ctx.store.read(store_settings::current).unwrap();
-    f.ctx.usage.refresh(&s);
+    let (s, agents) = f
+        .ctx
+        .store
+        .read(|c| {
+            Ok((
+                store_settings::current(c)?,
+                crate::usage::running_agents(c)?,
+            ))
+        })
+        .unwrap();
+    f.ctx.usage.refresh(&s, agents);
 }
 
 /// Project `demo` with room for four workers, every create answered.
@@ -117,25 +127,51 @@ fn an_unreadable_usage_holds_nothing() {
 }
 
 #[test]
-fn a_pace_ahead_of_the_window_lowers_the_total_cap() {
+fn the_forecast_lowers_the_total_cap() {
     let f = board();
-    // 60 % used 2 h into the window: on pace for 150 %, so 2 of 4 workers.
+    // One worker burnt 20 % in the first 2 h: 10 %/h per agent, 70 % left for 3 h -> 2 agents.
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
     let ids: Vec<String> = (0..4)
         .map(|i| f.card_in("demo", &format!("c{i}"), "approved", "normal"))
         .collect();
-    read(&f, answer(60.0, 3 * 3600, 10.0));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
     let r = run_dispatch(&f.ctx);
-    assert_eq!(creates(&f).len(), 2);
+    assert_eq!(creates(&f).len(), 1);
     assert!(
         r.result.ends_with(
-            "usage: 5-hour usage on pace for 150% (60% used, 2h00 into the window): at most 2 of 4 workers"
+            "usage: 5-hour usage on course for 50% at the reset (hold 90%, burn 10.0%/h): at most 2 of 4 agents"
         ),
         "{}",
         r.result
     );
     assert!(r.result.starts_with("started "), "{}", r.result);
     let started = ids.iter().filter(|id| f.status(id) != "approved").count();
-    assert_eq!(started, 2);
+    assert_eq!(started, 1);
+}
+
+#[test]
+fn running_reviews_take_their_share_of_the_cap() {
+    let f = board();
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    f.card_in("demo", "a", "approved", "normal");
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    // A review runs: 1 worker + 1 review fill the cap of 2.
+    f.ctx
+        .store
+        .write(|tx| {
+            crate::store::command_ops::insert_running(
+                tx,
+                crate::review::REVIEW_KEY,
+                &busy,
+                "review",
+                "{}",
+            )
+        })
+        .unwrap();
+    assert_eq!(run_dispatch(&f.ctx).result, "nothing to start");
+    assert!(creates(&f).is_empty());
 }
 
 #[test]
@@ -145,15 +181,19 @@ fn the_pace_rule_can_be_turned_off() {
     for i in 0..4 {
         f.card_in("demo", &format!("c{i}"), "approved", "normal");
     }
-    read(&f, answer(60.0, 3 * 3600, 10.0));
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
     let r = run_dispatch(&f.ctx);
-    assert_eq!(creates(&f).len(), 4);
+    assert_eq!(creates(&f).len(), 3, "up to the total of 4");
     assert!(!r.result.contains("usage:"), "{}", r.result);
 }
 
 #[test]
 fn an_empty_queue_says_nothing_about_the_usage() {
     let f = board();
-    read(&f, answer(60.0, 3 * 3600, 10.0));
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
     assert_eq!(run_dispatch(&f.ctx).result, "nothing to start");
 }

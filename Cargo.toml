@@ -22,10 +22,10 @@ mime_guess = "2.0.5"
 r2d2 = "0.8.10"
 regex = "1"
 r2d2_sqlite = "0.38.0"
-scheduled-thread-pool = "0.2.8"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "client", "transport-io", "transport-streamable-http-server"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rust-embed = "8.14.0"
+scheduled-thread-pool = "0.2.8"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha1 = "0.10.7"

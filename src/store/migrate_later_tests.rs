@@ -1,0 +1,50 @@
+//! Columns added to v14 tables after v14 shipped: a v14 file from an older kanbot gains
+//! them on open, keeps its rows, and stays at version 14.
+
+use super::*;
+
+#[test]
+fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    {
+        let store = Store::open_with(&path, OpenMode::Create, &DefaultProject::default()).unwrap();
+        assert!(cols(&store, "worker_sync").contains("resumed"));
+    }
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE worker_sync DROP COLUMN resumed;
+             ALTER TABLE worker_sync DROP COLUMN pr_denied;
+             ALTER TABLE workers DROP COLUMN model;
+             ALTER TABLE projects DROP COLUMN auto_refill;
+             ALTER TABLE projects DROP COLUMN refill_min;
+             INSERT INTO tasks (id, title, created_at, moved_at)
+               VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
+             INSERT INTO worker_sync (task_id, q_key) VALUES ('T-001', 'k');",
+        )
+        .unwrap();
+    }
+    let store = open(&path);
+    assert!(cols(&store, "worker_sync").contains("resumed"));
+    assert!(cols(&store, "worker_sync").contains("pr_denied"));
+    assert!(cols(&store, "workers").contains("model"));
+    let p = store.read(|c| crate::store::projects::get_required(c, "default"));
+    assert_eq!(
+        p.map(|p| (p.auto_refill, p.refill_min)).unwrap(),
+        (false, 5)
+    );
+    let (q_key, version): (String, i64) = store
+        .read(|c| {
+            Ok((
+                c.query_row("SELECT q_key FROM worker_sync", [], |r| r.get(0))?,
+                schema_version(c)?,
+            ))
+        })
+        .unwrap();
+    assert_eq!(
+        (q_key.as_str(), version),
+        ("k", 14),
+        "rows kept, version unchanged"
+    );
+}

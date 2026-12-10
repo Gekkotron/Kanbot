@@ -167,8 +167,14 @@ async fn usage_tick(gate: Arc<UsageGate>, store: Store) {
     loop {
         every.tick().await;
         let (gate, store) = (gate.clone(), store.clone());
-        let _ = tokio::task::spawn_blocking(move || match store.read(store_settings::current) {
-            Ok(s) => gate.refresh(&s),
+        let read = move |c: &_| {
+            Ok((
+                store_settings::current(c)?,
+                crate::usage::running_agents(c)?,
+            ))
+        };
+        let _ = tokio::task::spawn_blocking(move || match store.read(read) {
+            Ok((s, agents)) => gate.refresh(&s, agents),
             Err(e) => tracing::warn!("usage: settings unavailable: {e}"),
         })
         .await;

@@ -256,11 +256,19 @@ fn projects_create_update_archive_and_list() {
         path: Some("/p".into()),
         ..Default::default()
     };
+    assert_eq!((p.auto_refill, p.refill_min), (false, 5), "off by default");
     let p = s.write(|tx| projects::update(tx, "demo", &patch)).unwrap();
     assert_eq!(
         (p.max_workers, p.auto_merge, p.path.as_deref()),
         (Some(3), true, Some("/p"))
     );
+    let refill = ProjectPatch {
+        auto_refill: Some(true),
+        refill_min: Some(8),
+        ..Default::default()
+    };
+    let p = s.write(|tx| projects::update(tx, "demo", &refill)).unwrap();
+    assert_eq!((p.auto_refill, p.refill_min), (true, 8));
     let clear = ProjectPatch {
         max_workers: Some(None),
         path: Some(String::new()),

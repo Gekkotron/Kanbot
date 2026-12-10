@@ -136,6 +136,9 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     add_column(&tx, "worker_sync", "resumed", "TEXT")?;
     add_column(&tx, "worker_sync", "pr_denied", "TEXT")?;
     add_column(&tx, "workers", "model", "TEXT")?;
+    // Kanbot's auto-refill (A.1.8): additive, off by default, so an older server still runs.
+    add_column(&tx, "projects", "auto_refill", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(&tx, "projects", "refill_min", "INTEGER NOT NULL DEFAULT 5")?;
     bump(&tx, 14)?;
     tx.commit()?;
     Ok(())

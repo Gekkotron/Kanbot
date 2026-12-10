@@ -24,6 +24,29 @@ async fn columns_and_projects() {
         .unwrap();
     assert_eq!(proj["total_tasks"], 1);
     assert_eq!(proj["task_counts"]["backlog"], 1);
+    assert_eq!(
+        (&proj["auto_refill"], &proj["refill_min"]),
+        (&json!(false), &json!(5))
+    );
+    let on = crate::store::projects::ProjectPatch {
+        auto_refill: Some(true),
+        refill_min: Some(12),
+        ..Default::default()
+    };
+    f.store
+        .write(|tx| crate::store::projects::update(tx, "proj", &on).map(|_| ()))
+        .unwrap();
+    let r = f.call("kanban_projects", json!({})).await;
+    let proj = r["data"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "proj")
+        .unwrap();
+    assert_eq!(
+        (&proj["auto_refill"], &proj["refill_min"]),
+        (&json!(true), &json!(12))
+    );
 }
 
 #[tokio::test]

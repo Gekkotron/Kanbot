@@ -52,6 +52,25 @@ pub use migrate::{DefaultProject, SCHEMA_VERSION};
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Most connections one process keeps open.
 const POOL_MAX: u32 = 8;
+/// Threads opening connections, shared by every pool in the process.
+const POOL_THREADS: usize = 3;
+
+/// The background threads r2d2 opens connections on. Left to itself r2d2 starts three
+/// new threads for every pool; a process that opens many stores (the test suite opens one
+/// per test) then runs out of threads (`EAGAIN`) on small hosts.
+fn pool_threads() -> Arc<ScheduledThreadPool> {
+    static THREADS: OnceLock<Arc<ScheduledThreadPool>> = OnceLock::new();
+    THREADS
+        .get_or_init(|| {
+            Arc::new(
+                ScheduledThreadPool::builder()
+                    .num_threads(POOL_THREADS)
+                    .thread_name_pattern("store-pool-{}")
+                    .build(),
+            )
+        })
+        .clone()
+}
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
@@ -134,7 +153,7 @@ impl Store {
         let pool = r2d2::Pool::builder()
             .max_size(POOL_MAX)
             .min_idle(Some(1))
-            .thread_pool(helper_threads())
+            .thread_pool(pool_threads())
             .build(manager)?;
         let store = Store {
             pool,
@@ -167,21 +186,6 @@ impl Store {
 }
 
 /// Settings every pooled connection gets.
-/// The threads that open pooled connections, shared by every store of the process. r2d2
-/// starts three per pool otherwise, and a process that opens many stores (the test suite,
-/// hundreds of throwaway databases) runs out of threads on a small CI runner.
-fn helper_threads() -> Arc<ScheduledThreadPool> {
-    static POOL: OnceLock<Arc<ScheduledThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let pool = ScheduledThreadPool::builder()
-            .num_threads(3)
-            .thread_name_pattern("r2d2-worker-{}")
-            .build();
-        Arc::new(pool)
-    })
-    .clone()
-}
-
 fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -196,19 +200,6 @@ pub(crate) mod testutil;
 mod tests {
     use super::testutil::temp_store;
     use super::*;
-
-    #[test]
-    fn every_store_shares_the_same_helper_threads() {
-        assert!(Arc::ptr_eq(&helper_threads(), &helper_threads()));
-        let stores: Vec<_> = (0..4).map(|_| temp_store()).collect();
-        for (_dir, s) in &stores {
-            assert_eq!(
-                s.read(|c| Ok(c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?))
-                    .unwrap(),
-                1
-            );
-        }
-    }
 
     #[test]
     fn connections_use_wal_foreign_keys_and_busy_timeout() {
@@ -251,6 +242,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(keys, vec!["kept".to_string()]);
+    }
+
+    #[test]
+    fn every_store_shares_one_pool_thread_pool() {
+        assert!(Arc::ptr_eq(&pool_threads(), &pool_threads()));
+        let (_a_dir, a) = temp_store();
+        let (_b_dir, b) = temp_store();
+        a.read(|_| Ok(())).unwrap();
+        b.read(|_| Ok(())).unwrap();
     }
 
     #[test]

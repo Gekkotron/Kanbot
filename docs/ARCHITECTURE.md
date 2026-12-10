@@ -100,7 +100,7 @@ src/
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
-  usage.rs                the usage gate: Claude subscription usage holds or slows new work
+  usage.rs                the usage gate: Claude subscription usage holds new work or caps the agents
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -127,8 +127,9 @@ src/
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
-    usage.rs              usage gate rules: hold, pace cap, the usage answer parsed
+    usage.rs              usage gate rules: hold, the agent cap's text, the usage answer parsed
     review_usage.rs       the tokens of one review-runner claude call: checks, log line
+    usage_forecast.rs     usage forecast: burn rate, forecast at the reset, the agent cap controller
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
     mod.rs                pool, `BEGIN IMMEDIATE` tx helper
@@ -218,6 +219,7 @@ src/
     dispatch.rs           the dispatcher
     discover.rs           projects, problems
     caps.rs               caps, pick order, hold rule
+    refill.rs             auto-refill: agent-ready Backlog cards up to Approved
     forced.rs             forced start requests
     start.rs              claim, brief, create
     launch.rs             the two-step worker start
@@ -407,11 +409,30 @@ one is active, it runs once more after it.
    cards are skipped.
 2. **Reconcile.** Release every running worker whose card went back to `approved` or
    `backlog` as `cancelled`.
-3. **Queue.** Take Approved cards in pick order: project priority, then card priority, then
+3. **Auto-refill, then queue** (`autopilot/refill.rs`). A project with `auto_refill` on
+   (off by default) and no `problem` that holds fewer than `refill_min` (default 5, 1..50)
+   Approved cards gets the gap filled from its Backlog: agent-ready cards only (acceptance
+   criteria, a size, not assigned to `user`, no external blocker, no blocker card that is
+   neither done nor cancelled, not archived), by card priority then oldest `moved_at`. Each
+   moves `backlog → approved` (`expected_from: backlog`, actor `autopilot`, comment
+   `autopilot: auto-refill (Approved below <n>)`); a refused move is skipped. This is
+   deterministic code reading the card's fields, not an LLM grooming the Backlog. It changes
+   who owns Backlog → Approved: with the switch on, the dispatcher promotes agent-ready cards,
+   and a person keeps a card out by assigning it to `user` or giving it an external blocker.
+   Machine moves into Approved wake no run, so after a refill the run reads the projects
+   again and the queue sees the promoted cards. The status line starts with
+   `refilled <n> (<project> <n>, ...)`.
+
+   Then the **queue**. Take Approved cards in pick order: project priority, then card priority, then
    oldest `moved_at`. For each card, claim it if the caps and the hold rule allow
    (BEHAVIOR.md, A.1.6). While the machine's load is above `max_load` (the load hold,
    `src/load.rs`, shared with the review queue) no card is claimed and the status line says
-   why. Otherwise skip the rest of that project, or stop at the total cap.
+   why; the same while the Claude usage is over a hold (the usage gate, `src/usage.rs`).
+   The usage gate also keeps its readings in memory and forecasts the burn rate
+   (`domain/usage_forecast.rs`): the agent cap it derives (workers + reviews that fit in the
+   budget left before the reset, one step per read) lowers the total cap of the run, and the
+   review queue waits while it is full. Otherwise skip the rest of that project, or stop at
+   the total cap.
    Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
    first and skip the caps, the hold rule and the back-off; the requests live in memory in
    `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).
@@ -603,7 +624,9 @@ Plain JavaScript, embedded in the binary, no build step.
 - **MCP tests** for every tool, through the rmcp in-process client.
 - **Contract fixtures.** Response bodies recorded from an agent-kanban instance on a fixture
   database, for every read route and MCP tool. They are committed, and tests compare
-  Kanbot's responses field by field (keys and types; values where deterministic). A
+  Kanbot's responses field by field (keys and types; values where deterministic). Fields
+  Kanbot adds on purpose (a project's `problem`, `auto_refill`, `refill_min`, ...) are listed
+  with their reason in `ALLOW` (`src/contract_tests/mod.rs`) instead of in the recordings. A
   coverage test fails, naming the item, when a GET route of the OpenAPI document or a tool
   of `tools.json` has no fixture; a route that cannot have one is listed with its reason
   in `src/contract_tests/coverage.rs`.
