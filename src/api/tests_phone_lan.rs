@@ -43,7 +43,7 @@ async fn off(h: &Harness) {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn without_a_valid_token_everything_is_401() {
     let (h, _) = board_on("127.0.0.1");
     let token = token_of(&turn_on(&h).await);
@@ -78,7 +78,7 @@ async fn without_a_valid_token_everything_is_401() {
     off(&h).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_cookie_or_a_bearer_token_lets_requests_in() {
     let (h, _) = board_on("127.0.0.1");
     let token = token_of(&turn_on(&h).await);
@@ -116,7 +116,7 @@ async fn the_cookie_or_a_bearer_token_lets_requests_in() {
     off(&h).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn phone_access_routes_are_404_on_the_lan_listener() {
     let (h, _) = board_on("127.0.0.1");
     let token = token_of(&turn_on(&h).await);
@@ -137,7 +137,7 @@ async fn phone_access_routes_are_404_on_the_lan_listener() {
     off(&h).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn pair_sets_the_cookie_and_redirects_home() {
     let (h, _) = board_on("127.0.0.1");
     let token = token_of(&turn_on(&h).await);
@@ -166,7 +166,7 @@ async fn pair_sets_the_cookie_and_redirects_home() {
     off(&h).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_lan_address_passes_the_host_guard_only_on_the_lan_router() {
     let (h, _) = board_on("127.0.0.1");
     let token = token_of(&turn_on(&h).await);
@@ -197,7 +197,7 @@ async fn raw_get(addr: &str, path: &str, extra: &str) -> std::io::Result<u16> {
         .unwrap_or(0))
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_real_listener_opens_checks_and_closes() {
     let (h, port) = board_on("127.0.0.1");
     let addr = format!("127.0.0.1:{port}");
@@ -222,7 +222,7 @@ async fn the_real_listener_opens_checks_and_closes() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn ws_needs_the_cookie_and_ends_when_phones_are_disconnected() {
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;

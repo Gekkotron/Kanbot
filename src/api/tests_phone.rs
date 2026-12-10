@@ -46,7 +46,7 @@ pub(crate) async fn turn_on(h: &Harness) -> Value {
     body
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn off_by_default() {
     let (h, _) = board_on("127.0.0.1");
     let (code, body) = h.get("/api/phone-access").await;
@@ -62,7 +62,7 @@ async fn off_by_default() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn turning_on_makes_a_token_and_listens() {
     let (h, port) = board_on("127.0.0.1");
     let body = turn_on(&h).await;
@@ -88,7 +88,7 @@ async fn turning_on_makes_a_token_and_listens() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn off_deletes_the_token_and_on_makes_a_new_one() {
     let (h, _) = board_on("127.0.0.1");
     let first = token_of(&turn_on(&h).await);
@@ -121,7 +121,7 @@ async fn off_deletes_the_token_and_on_makes_a_new_one() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn rotate_invalidates_the_old_token() {
     let (h, port) = board_on("127.0.0.1");
     let (code, body) = h.post("/api/phone-access/rotate", json!({})).await;
@@ -147,7 +147,7 @@ async fn rotate_invalidates_the_old_token() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_non_loopback_host_refuses_to_turn_on() {
     for host in ["0.0.0.0", "192.168.1.20"] {
         let (h, port) = board_on(host);
@@ -168,7 +168,7 @@ async fn a_non_loopback_host_refuses_to_turn_on() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_bind_failure_is_shown_and_not_retried() {
     let (h, port) = board_on("127.0.0.1");
     let _taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
@@ -187,7 +187,7 @@ async fn a_bind_failure_is_shown_and_not_retried() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn no_lan_address_is_shown() {
     let mut h = Harness::new();
     let none: addr::LanIp = Arc::new(|| Err(addr::NO_LAN.to_string()));
@@ -198,7 +198,7 @@ async fn no_lan_address_is_shown() {
     assert_eq!(body["error"], addr::NO_LAN);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_qr_code_is_an_svg_of_the_pairing_url() {
     let (h, _) = board_on("127.0.0.1");
     turn_on(&h).await;
@@ -220,7 +220,7 @@ async fn the_qr_code_is_an_svg_of_the_pairing_url() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn agents_cannot_change_phone_access() {
     let (h, _) = board_on("127.0.0.1");
     for (method, uri, body) in [
@@ -236,7 +236,7 @@ async fn agents_cannot_change_phone_access() {
     assert!(!h.state.store.read(stored::saved).unwrap().enabled);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn bad_bodies_are_refused() {
     let (h, _) = board_on("127.0.0.1");
     for body in [
@@ -251,7 +251,7 @@ async fn bad_bodies_are_refused() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn restart_keeps_the_stored_token() {
     let (h, port) = board_on("127.0.0.1");
     h.state
@@ -274,7 +274,7 @@ async fn restart_keeps_the_stored_token() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn restart_without_a_token_makes_one_and_off_stays_off() {
     let (h, _) = board_on("127.0.0.1");
     let state = h.state.clone();
@@ -310,7 +310,7 @@ async fn restart_without_a_token_makes_one_and_off_stays_off() {
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_loopback_listener_never_asks_for_a_token() {
     let (h, _) = board_on("127.0.0.1");
     turn_on(&h).await;
