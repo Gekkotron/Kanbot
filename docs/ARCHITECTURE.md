@@ -272,6 +272,7 @@ src/
   ext/                    every external program; nothing else spawns processes
     mod.rs                module root
     cmd.rs                `Cmd` trait + real impl
+    no_secrets.rs         a `Cmd` whose children never inherit `GH_TOKEN` or a chat API key
     fake.rs               scripted `Cmd` for tests
     se.rs                 `se`: typed calls
     se_agent.rs           which of a worktree's agents is the worker
@@ -538,8 +539,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   runner calls a reviewer and a fixer through the `Agent` trait (`ext/agent.rs`). Claude, Codex and
   Gemini are CLIs run through `Cmd`; Groq and NVIDIA are chat APIs that only read a diff, so
   they review and never fix. HTTPS goes through `curl` (`ext/chat_api.rs`, key in a 0600 `-K`
-  file removed after the call): no TLS crate and no HTTP client crate. Limits and a too large
-  diff follow the `review_fallback` setting; Claude's own behavior is unchanged.
+  file removed after the call): no TLS crate and no HTTP client crate. `kanbot review` runs
+  every child through `ext/no_secrets.rs`, so none inherits the GitHub token or an API key.
+  Limits and a too large diff follow the `review_fallback` setting; Claude's own behavior is
+  unchanged.
 - **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error
   that outlasted the runner's `gh` retries) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the

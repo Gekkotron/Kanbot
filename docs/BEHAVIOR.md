@@ -835,7 +835,8 @@ start():
    branch <head> is missing on the remote: check the PR (closed with its branch deleted, or the
    wrong PR linked), re-link it, then move the card to Testing`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
-   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`.
+   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) No `GH_TOKEN`: git and the
+   dependency installs run the PR's hooks and lifecycle scripts (A.2.11, child environment).
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -987,7 +988,8 @@ again within a minute).
   stdin devnull, own session, timeout 1800 s (SIGTERM, wait 15 s, SIGKILL -> ClaudeTimeout).
   stdout parsed as one JSON object (`is_error`, `result`, `structured_output`); non-JSON =>
   `{is_error:true,result:<last 300 chars>}`. Env: gh token env + PATH prefixed with tool dirs +
-  git identity.
+  git identity. (Kanbot) Only the review call gets `GH_TOKEN` (its prompt runs `gh pr diff`);
+  the fix call gets none (A.2.11, child environment).
 - Review: `claude -p <review_prompt> --output-format json --json-schema <VERDICT_SCHEMA json> --permission-mode dontAsk --allowedTools Bash Read Grep Glob --disallowedTools "Bash(git push:*)" "Bash(gh pr merge:*)" "Bash(git rebase:*)"`.
   Prompt: `Review pull request <url> for correctness bugs before it is merged. The PR head is checked
   out in the current directory; read the diff with \`gh pr diff <n>\` and read the surrounding code
@@ -1215,6 +1217,12 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   unset or unknown `KANBAN_REVIEWER`, `KANBAN_FIXER` (a non-agent counts as unknown) or
   `KANBAN_REVIEW_FALLBACK` means `claude`, `claude`, `stop`. Model of a provider: the setting,
   else (Claude) `KANBAN_REVIEW_MODEL`, else the default above.
+- Child environment: every program `kanbot review` starts (`gh`, git, the dependency install,
+  `curl`, Claude, Codex, Gemini) has `GH_TOKEN`, `GROQ_API_KEY` and `NVIDIA_API_KEY` removed
+  from the environment it inherits, whether they came from the job or the server. A call sets
+  one only explicitly: `gh` calls and Claude's review call get `GH_TOKEN`; git, the dependency
+  installs, Claude's fix call, Codex and Gemini get none. A chat API key reaches `curl` only
+  through its 0600 `-K` config file, never through an environment or a command line.
 - Codex and Gemini get the runner's tool PATH and git identity but no `GH_TOKEN`: they cannot use
   `gh`, so the runner fetches the base branch, takes `git diff --no-color --no-ext-diff
   origin/<base>...HEAD`, writes it to `review-<n>.diff` in the run dir and the prompt points at it. Timeout 1800 s as for Claude (`review: <id> timed

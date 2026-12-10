@@ -21,6 +21,7 @@ pub mod gh_net;
 pub mod gh_pr;
 pub mod git;
 pub mod load;
+pub mod no_secrets;
 pub mod picker;
 pub mod plain;
 pub mod se;

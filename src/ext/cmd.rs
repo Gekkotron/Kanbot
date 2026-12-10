@@ -30,6 +30,9 @@ pub struct CmdSpec {
     pub cwd: Option<PathBuf>,
     /// Variables set on top of the inherited environment.
     pub env: Vec<(OsString, OsString)>,
+    /// Variables dropped from the inherited environment. A name also in `env` keeps the
+    /// value set there.
+    pub env_remove: Vec<OsString>,
     /// Kill the command (SIGTERM, then SIGKILL after [`KILL_GRACE`]) when it runs longer.
     pub timeout: Option<Duration>,
 }
@@ -64,6 +67,17 @@ impl CmdSpec {
     pub fn env(mut self, k: impl Into<OsString>, v: impl Into<OsString>) -> Self {
         self.env.push((k.into(), v.into()));
         self
+    }
+
+    /// Do not let the command inherit `k` (an explicit [`Self::env`] still sets it).
+    pub fn env_remove(mut self, k: impl Into<OsString>) -> Self {
+        self.env_remove.push(k.into());
+        self
+    }
+
+    /// Whether the command can see `k`: set in `env`, or inherited and not removed.
+    pub fn may_pass(&self, k: &str) -> bool {
+        self.env.iter().any(|(n, _)| n == k) || !self.env_remove.iter().any(|n| n == k)
     }
 
     pub fn timeout(mut self, t: Duration) -> Self {
@@ -244,6 +258,9 @@ impl Cmd for SystemCmd {
 fn command(spec: &CmdSpec) -> Command {
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args).stdin(Stdio::null());
+    for k in &spec.env_remove {
+        cmd.env_remove(k);
+    }
     cmd.envs(spec.env.iter().map(|(k, v)| (k, v)));
     if let Some(dir) = &spec.cwd {
         cmd.current_dir(dir);

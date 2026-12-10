@@ -65,6 +65,8 @@ fn review_line_is_the_documented_one() {
     );
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("/wt")));
     assert_eq!(spec.timeout, Some(CLAUDE_TIMEOUT));
+    // The review runs `gh pr diff`: it gets the token.
+    assert!(spec.env.contains(&("GH_TOKEN".into(), "tok".into())));
     assert!(dir.path().join("review-1.json").is_file());
 }
 
@@ -103,6 +105,8 @@ fn fix_line_allows_edit_and_write() {
         ]
     );
     assert!(dir.path().join("fix-2.log").is_file());
+    // A fix runs the PR's own checks and never needs GitHub: no token.
+    assert!(!fake.specs()[0].may_pass("GH_TOKEN"));
 }
 
 #[test]

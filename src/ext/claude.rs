@@ -75,7 +75,8 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 /// claude run through a [`Cmd`], with the environment the review gives it (GitHub token,
-/// tool dirs on `PATH`, git identity).
+/// tool dirs on `PATH`, git identity). Only a review gets the token: a fix runs the PR's own
+/// checks and never talks to GitHub.
 pub struct Claude<'a> {
     cmd: &'a dyn Cmd,
     bin: Option<PathBuf>,
@@ -128,7 +129,7 @@ impl<'a> Claude<'a> {
         args.extend(["Bash", "Read", "Grep", "Glob"].map(String::from));
         args.push("--disallowedTools".into());
         args.extend(core::DENIED_TOOLS.map(String::from));
-        self.call(&args, wt, run_dir, &format!("review-{n}"))
+        self.call(&args, wt, run_dir, &format!("review-{n}"), true)
     }
 
     /// A fix round: edits and commits, never pushes.
@@ -152,7 +153,7 @@ impl<'a> Claude<'a> {
         args.extend(["Bash", "Read", "Edit", "Write", "Grep", "Glob"].map(String::from));
         args.push("--disallowedTools".into());
         args.extend(core::DENIED_TOOLS.map(String::from));
-        self.call(&args, wt, run_dir, &format!("fix-{n}"))
+        self.call(&args, wt, run_dir, &format!("fix-{n}"), false)
     }
 
     fn call(
@@ -161,6 +162,7 @@ impl<'a> Claude<'a> {
         wt: &Path,
         run_dir: &Path,
         stem: &str,
+        gh_token: bool,
     ) -> Result<ClaudeOut, ClaudeError> {
         let bin = self.bin.as_ref().ok_or(ClaudeError::Unavailable)?;
         let mut spec = CmdSpec::new(bin).args(args).cwd(wt).timeout(self.timeout);
@@ -168,7 +170,12 @@ impl<'a> Claude<'a> {
             spec = spec.args(["--model", m]);
         }
         for (k, v) in &self.env {
-            spec = spec.env(k, v);
+            if gh_token || k != "GH_TOKEN" {
+                spec = spec.env(k, v);
+            }
+        }
+        if !gh_token {
+            spec = spec.env_remove("GH_TOKEN");
         }
         let out = self
             .cmd
