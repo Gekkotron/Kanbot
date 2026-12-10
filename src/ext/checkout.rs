@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
+use super::plain::{NO_COLOR_ENV, head};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const ERROR_CHARS: usize = 300;
@@ -68,7 +69,7 @@ impl<'a> ReviewGit<'a> {
         }
     }
 
-    /// Run any program with the review's environment, in `cwd`.
+    /// Run any program with the review's environment and colour off, in `cwd`.
     pub fn exec<I, S>(
         &self,
         program: &str,
@@ -84,17 +85,28 @@ impl<'a> ReviewGit<'a> {
         for (k, v) in &self.env {
             spec = spec.env(k, v);
         }
+        for (k, v) in NO_COLOR_ENV {
+            spec = spec.env(k, v);
+        }
         self.cmd.run(&spec)
     }
 
     /// `git -C <dir> <args>`: success flag and stdout+stderr.
     fn git(&self, dir: &Path, args: &[&str]) -> (bool, String) {
+        self.git_with(dir, args, &[])
+    }
+
+    /// [`Self::git`] with `extra` set on top of the review's environment.
+    fn git_with(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> (bool, String) {
         let mut spec = CmdSpec::new("git")
             .arg("-C")
             .arg(dir)
             .args(args)
             .timeout(GIT_TIMEOUT);
         for (k, v) in &self.env {
+            spec = spec.env(k, v);
+        }
+        for (k, v) in extra {
             spec = spec.env(k, v);
         }
         match self.cmd.run(&spec) {
@@ -108,10 +120,10 @@ impl<'a> ReviewGit<'a> {
         if ok {
             return Ok(text);
         }
-        let short: String = text.trim().chars().take(ERROR_CHARS).collect();
         Err(format!(
-            "git {} failed: {short}",
-            args.first().unwrap_or(&"")
+            "git {} failed: {}",
+            args.first().unwrap_or(&""),
+            head(&text, ERROR_CHARS)
         ))
     }
 
@@ -160,9 +172,11 @@ impl<'a> ReviewGit<'a> {
             .collect())
     }
 
-    /// `git push origin HEAD:<head>`: success and the trimmed output.
+    /// `git push origin HEAD:<head>` with colour off (its pre-push hook prints the output
+    /// a failure quotes): success and the trimmed output.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
-        let (ok, text) = self.git(wt, &["push", "origin", &format!("HEAD:{head}")]);
+        let refspec = format!("HEAD:{head}");
+        let (ok, text) = self.git_with(wt, &["push", "origin", &refspec], &NO_COLOR_ENV);
         (ok, text.trim().to_string())
     }
 
@@ -285,6 +299,20 @@ mod tests {
         fake.on("git -C /repo", CmdOutput::fail(128, "no such remote"));
         let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
         assert_eq!(err, "git fetch failed: no such remote");
+    }
+
+    #[test]
+    fn a_failed_git_call_quotes_plain_text() {
+        let fake = FakeCmd::new();
+        fake.on(
+            "git -C /repo",
+            CmdOutput::fail(
+                128,
+                "\u{1b}[31mfatal:\u{1b}[0m couldn't find remote ref b\n",
+            ),
+        );
+        let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
+        assert_eq!(err, "git fetch failed: fatal: couldn't find remote ref b");
     }
 
     #[test]

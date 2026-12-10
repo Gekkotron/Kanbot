@@ -701,13 +701,21 @@ one from the code budget (`MAX_FIX_ROUNDS`). Budget used up -> Block, code:
 merge:
 `review: still not clean after 3 merge rounds (conflicts with the base branch):\n<remaining>`.
 rounds++ (merge rounds++ too for a merge round); deps install (A.2.5); old=HEAD; run claude
-fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit`; claude rc!=0 or is_error -> Block `review: fix
+fix; usage-limit check; if HEAD unchanged -> Block `review: fix round N produced no commit:
+<result, last 300 chars>` (the agent's result says why, e.g. nothing to fix; bare line when the
+result is empty; kanbot addition, the Python runner gave the bare line only); claude rc!=0 or
+is_error -> Block `review: fix
 round N failed: <result[:300]>`; card still testing check; deps again; `git -C <wt> push origin
 HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --first-parent
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
 race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
 refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
-Block `review: push failed: <tail>`. Rounds are numbered across both budgets (`🔧 fix round 3`,
+Block `review: push failed: <tail>`. **Kanbot change:** the push and the dependency installs run
+with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
+`git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
+sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
+hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
@@ -782,10 +790,14 @@ again within a minute).
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails
   the whole verdict); bool is not a line number.
 - Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
-  already installed when it has a lockfile, so install nothing else. CI after the push is the real
-  verification. Commit your changes (git commit; the author identity is already set) with a message
-  ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
+  already installed when it has a lockfile, so install nothing else. Run checks in the foreground
+  and wait for them to finish: no background tasks or monitors, and do not end your turn while
+  anything you started is still running. CI after the push is the real verification. Commit your
+  changes (git commit; the author identity is already set) with a message ending with the line \`Co-Authored-By: <KANBAN_COAUTHOR>\`. Do not push, do not merge, do not
   rebase, do not post to GitHub." --output-format json --permission-mode dontAsk --allowedTools Bash Read Edit Write Grep Glob --disallowedTools <same 3 denied>`.
+  The foreground sentence is a kanbot addition: `claude -p` stops background tasks some minutes
+  after the last turn, so a fix agent that ended its turn "waiting for the tests" lost them and
+  committed nothing. The prompt forbids them rather than the runner keeping `claude -p` alive.
 - Usage limit (`is_usage_limit`): if rc != 0 or is_error, and `result + stderr(last 2000)` matches
   (case-insens.) `usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b`
   -> comment `review: Claude usage limit reached, click Review & merge to retry`, exit 75.
@@ -1580,7 +1592,7 @@ immediately).
 | Area | Features | API |
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
-| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, counts, running-worker badges, needs-me badges, autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
+| Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, per-project counts from `task_counts` (`◐ n` in progress = analyst + in_progress + testing + uat, `○ n` to do = backlog + approved; a tooltip lists the columns; zero counts hidden; done, blocked and cancelled not counted), running-worker badges, needs-me badges, an edit `⋯` button shown on hover in its own room (hovering hides no count or badge), autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
 | Board | 9 columns, cards (priority chip, size (none when not sized yet), assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add (Kanbot: sends size "", not sized yet) | POST /api/tasks |

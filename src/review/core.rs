@@ -72,7 +72,9 @@ pub fn fix_prompt(findings_text: &str, coauthor: &str) -> String {
     format!(
         "{findings_text}\n\n\
 Fix only these. Run the repo's checks; its dependencies are already installed when \
-it has a lockfile, so install nothing else. CI after the push is the real \
+it has a lockfile, so install nothing else. Run checks in the foreground and wait \
+for them to finish: no background tasks or monitors, and do not end your turn while \
+anything you started is still running. CI after the push is the real \
 verification. Commit your changes (git commit; the \
 author identity is already set) with a message ending with the line \
 `Co-Authored-By: {coauthor}`. \

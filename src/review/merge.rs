@@ -143,7 +143,7 @@ merging {base} again",
                 )))
             }
             MergeOutcome::Refused(text) => {
-                let short: String = text.chars().take(400).collect();
+                let short = crate::ext::plain::head(&text, 400);
                 Err(Stop::Block(format!("review: merge refused: {short}")))
             }
             MergeOutcome::Merged => {
