@@ -361,5 +361,8 @@ fn block(ctx: &Ctx, card_id: &str, row_id: i64, comment: &str, worktree: Option<
 #[path = "start_launch_tests.rs"]
 mod launch_tests;
 #[cfg(test)]
+#[path = "start_retry_tests.rs"]
+mod retry_tests;
+#[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;

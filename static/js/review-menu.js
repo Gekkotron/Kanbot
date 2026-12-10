@@ -35,10 +35,11 @@ export function reviewActions(t, card, force) {
 }
 
 // The request body of an action: none for a plain Review & merge, which keeps the route's
-// original contract.
-export function reviewBody(mode, force, brief) {
-  if (mode === "merge" && !force) return undefined;
+// original contract. `reviewer` ("" = the default) is this run's reviewer.
+export function reviewBody(mode, force, brief, reviewer) {
+  if (mode === "merge" && !force && !reviewer) return undefined;
   const body = { mode, force: !!force };
+  if (reviewer) body.reviewer = reviewer;
   if (mode === "fix") body.brief = (brief || "").trim();
   return body;
 }

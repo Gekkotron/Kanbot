@@ -240,3 +240,13 @@ fn transport_errors_of_se_mean_it_is_unreachable() {
     assert!(!is_unreachable("se agents list failed (2): unknown agent"));
     assert!(!is_unreachable("gh pr view failed: timed out"));
 }
+
+#[test]
+fn only_a_call_that_ran_out_of_time_is_a_timeout() {
+    assert!(is_timeout("se layout run failed (signal): timed out"));
+    assert!(is_timeout("se layout run failed (1): Operation Timed Out"));
+    assert!(!is_timeout(
+        "se layout run failed (4): could not configure socket: Invalid argument (os error 22)"
+    ));
+    assert!(!is_timeout("se layout run failed (1): connection reset"));
+}
