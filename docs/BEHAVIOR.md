@@ -1153,8 +1153,13 @@ Read-only, no subprocess, no stored state.
   where `<claude dir>` is `CLAUDE_CONFIG_DIR` (home expanded), else `~/.claude`, and `<folder>`
   is the worktree's absolute path with every char that is not ASCII alphanumeric turned into
   `-`. Every `*.jsonl` file directly in that folder is read (a resumed worker has one session
-  per agent); files last written before the worker's `started` are skipped. No folder, or a row
-  without a worktree yet, gives an empty log.
+  per agent); files last written before the worker's `started` are skipped, and so is a file
+  that disappears while it is listed or before it is read. No folder, or a row without a
+  worktree yet, gives an empty log.
+- Bounded read: each file is read backwards from its end in 64 KiB chunks, the files last
+  written first; a line over 2 MiB is skipped. Once 4 MiB have been read for the request, a file
+  stops as soon as it has `limit` entries, and the read stops at 32 MiB whatever was found, so a
+  log under 4 MiB is read and counted in full.
 - Entries: only `user` and `assistant` lines with a `timestamp`, not `isMeta` or `isSidechain`.
   A string content or a `text` block is a `text` entry; a `tool_use` block is a `tool_use` entry
   whose `tool` is the tool name and whose text is the first of the input's `command`,
@@ -1165,10 +1170,12 @@ Read-only, no subprocess, no stored state.
 - `at` is the line's timestamp in the stored format (B.0). Only entries at or after the worker's
   `started` count; they are sorted by `at` (stable), and the newest `limit` are kept.
 - Response: `{task_id, worktree, started, sessions:[short id], entries:[{at, session, role:
-  user|assistant, kind: text|tool_use|tool_result, tool, text}], total, truncated}`. `session`
-  is the first 8 chars of the session file name; `sessions` lists those with an entry, in order
-  of their first entry; `total` counts entries before the limit and `truncated` is `total >
-  entries.len()`.
+  user|assistant, kind: text|tool_use|tool_result, tool, text}], total, truncated, partial}`.
+  `session` is the first 8 chars of the session file name; `sessions` lists those with an entry,
+  in order of their first entry; `total` counts entries before the limit and `truncated` is
+  `total > entries.len()`. `partial` is true when a file was not read back to its start: `total`,
+  `sessions` and their order then cover only the part read. The modal's summary then reads `last
+  N entries shown, older ones not counted`.
 
 ## A.4 External command cheat sheet (exact)
 - `se agents list --worktree <path> --output json` -> `response.agents[]` fields: `label`,

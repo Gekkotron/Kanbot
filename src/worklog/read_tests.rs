@@ -134,3 +134,188 @@ fn the_claude_dir_is_claude_config_dir_else_dot_claude_in_home() {
     );
     assert_eq!(claude_dir(env(None), None), None);
 }
+
+const SINCE: &str = "2026-12-09T00:00:00+00:00";
+
+fn texts(log: &Log) -> Vec<&str> {
+    log.entries.iter().map(|e| e.text.as_str()).collect()
+}
+
+/// `n` messages a second apart from 10:00:00, each padded to about `pad` bytes.
+fn messages(n: usize, pad: usize) -> Vec<serde_json::Value> {
+    (0..n)
+        .map(|i| {
+            let at = format!(
+                "2026-12-09T{:02}:{:02}:{:02}Z",
+                10 + i / 3600,
+                i / 60 % 60,
+                i % 60
+            );
+            let mut m = said(&at, &format!("m{i}"));
+            m["pad"] = json!("x".repeat(pad));
+            m
+        })
+        .collect()
+}
+
+fn listed(claude: &Path, names: &[&str]) -> Vec<Listed> {
+    names
+        .iter()
+        .map(|n| Listed {
+            path: transcript_dir(claude, WT).join(n),
+            modified: None,
+        })
+        .collect()
+}
+
+const SMALL: Caps = Caps {
+    chunk: 4096,
+    max_line: 64 * 1024,
+    count_bytes: 64 * 1024,
+    max_bytes: 1024 * 1024,
+};
+
+#[test]
+fn a_long_session_is_read_only_from_its_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    // About 8 MiB: 8000 lines of 1 KiB.
+    write_session(tmp.path(), "aaaaaaaa.jsonl", &messages(8000, 1000));
+    let files = listed(tmp.path(), &["aaaaaaaa.jsonl"]);
+    let log = read_files(&files, SINCE, 10, SMALL).unwrap();
+    let want: Vec<String> = (7990..8000).map(|i| format!("m{i}")).collect();
+    assert_eq!(texts(&log), want);
+    assert!(log.partial);
+    assert!(
+        log.bytes_read <= SMALL.count_bytes + SMALL.chunk as u64,
+        "{}",
+        log.bytes_read
+    );
+    assert!(log.total >= 10 && log.total < 8000);
+    assert_eq!(log.sessions, ["aaaaaaaa"]);
+}
+
+#[test]
+fn the_default_caps_read_a_bounded_tail_of_a_large_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    // About 12 MiB, three times the counted part.
+    write_session(tmp.path(), "aaaaaaaa.jsonl", &messages(6000, 2000));
+    let log = read(tmp.path(), WT, SINCE, 200).unwrap();
+    assert_eq!(log.entries.len(), 200);
+    assert_eq!(log.entries[199].text, "m5999");
+    assert!(log.partial);
+    let cap = Caps::DEFAULT;
+    assert!(
+        log.bytes_read <= cap.count_bytes + cap.chunk as u64,
+        "{}",
+        log.bytes_read
+    );
+}
+
+#[test]
+fn reading_stops_at_the_byte_cap_even_without_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lines = messages(3, 10);
+    lines.extend((0..3000).map(|_| json!({"type": "progress", "pad": "y".repeat(1000)})));
+    write_session(tmp.path(), "aaaaaaaa.jsonl", &lines);
+    let files = listed(tmp.path(), &["aaaaaaaa.jsonl"]);
+    let log = read_files(&files, SINCE, 10, SMALL).unwrap();
+    assert!(log.entries.is_empty());
+    assert!(log.partial);
+    assert!(log.bytes_read <= SMALL.max_bytes + SMALL.chunk as u64);
+}
+
+#[test]
+fn a_line_over_the_cap_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut huge = said("2026-12-09T10:00:01Z", "huge");
+    huge["pad"] = json!("z".repeat(100_000));
+    write_session(
+        tmp.path(),
+        "aaaaaaaa.jsonl",
+        &[
+            said("2026-12-09T10:00:00Z", "before"),
+            huge,
+            said("2026-12-09T10:00:02Z", "after"),
+        ],
+    );
+    let files = listed(tmp.path(), &["aaaaaaaa.jsonl"]);
+    let log = read_files(&files, SINCE, 10, SMALL).unwrap();
+    assert_eq!(texts(&log), ["before", "after"]);
+    assert!(!log.partial);
+}
+
+#[test]
+fn a_file_gone_since_the_listing_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_session(
+        tmp.path(),
+        "bbbbbbbb.jsonl",
+        &[said("2026-12-09T10:00:00Z", "still here")],
+    );
+    let files = listed(tmp.path(), &["aaaaaaaa.jsonl", "bbbbbbbb.jsonl"]);
+    let log = read_files(&files, SINCE, 10, SMALL).unwrap();
+    assert_eq!(texts(&log), ["still here"]);
+    assert_eq!(log.sessions, ["bbbbbbbb"]);
+}
+
+#[test]
+fn a_small_log_is_read_and_counted_in_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_session(tmp.path(), "aaaaaaaa.jsonl", &messages(300, 10));
+    write_session(
+        tmp.path(),
+        "bbbbbbbb.jsonl",
+        &[said("2026-12-09T09:59:00Z", "earlier session")],
+    );
+    let log = read(tmp.path(), WT, SINCE, 5).unwrap();
+    assert_eq!(texts(&log), ["m295", "m296", "m297", "m298", "m299"]);
+    assert_eq!(log.total, 301);
+    assert!(!log.partial);
+    assert_eq!(log.sessions, ["bbbbbbbb", "aaaaaaaa"]);
+}
+
+#[test]
+fn equal_times_keep_the_file_and_line_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = "2026-12-09T10:00:00Z";
+    write_session(
+        tmp.path(),
+        "bbbbbbbb.jsonl",
+        &[said(at, "b1"), said(at, "b2")],
+    );
+    write_session(
+        tmp.path(),
+        "aaaaaaaa.jsonl",
+        &[said(at, "a1"), said(at, "a2")],
+    );
+    let log = read(tmp.path(), WT, SINCE, 3).unwrap();
+    assert_eq!(texts(&log), ["a2", "b1", "b2"]);
+    assert_eq!(log.total, 4);
+    assert_eq!(log.sessions, ["aaaaaaaa", "bbbbbbbb"]);
+}
+
+#[test]
+fn the_last_written_session_is_read_before_an_old_long_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_session(tmp.path(), "aaaaaaaa.jsonl", &messages(3000, 1000));
+    let mut late = said("2026-12-09T12:00:00Z", "resumed");
+    late["pad"] = json!("");
+    write_session(tmp.path(), "bbbbbbbb.jsonl", &[late]);
+    let dir = transcript_dir(tmp.path(), WT);
+    let old = SystemTime::now() - std::time::Duration::from_secs(60);
+    File::options()
+        .write(true)
+        .open(dir.join("aaaaaaaa.jsonl"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let files = list(&dir, SINCE).unwrap();
+    let caps = Caps {
+        max_bytes: 512 * 1024,
+        count_bytes: 0,
+        ..SMALL
+    };
+    let log = read_files(&files, SINCE, 1000, caps).unwrap();
+    assert_eq!(log.entries.last().unwrap().text, "resumed");
+    assert!(log.partial);
+}

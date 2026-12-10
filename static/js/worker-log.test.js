@@ -36,4 +36,8 @@ test("the summary counts entries, the cut and the sessions", () => {
     logSummary({ entries: [entry(), entry()], sessions: ["a", "b"], total: 412, truncated: true }),
     "412 entries, last 2 shown · 2 sessions",
   );
+  assert.equal(
+    logSummary({ entries: [entry(), entry()], sessions: ["a"], total: 3, truncated: true, partial: true }),
+    "last 2 entries shown, older ones not counted · 1 session",
+  );
 });

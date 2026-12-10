@@ -56,7 +56,8 @@ async fn the_log_lists_the_workers_entries_oldest_first() {
             "sessions",
             "entries",
             "total",
-            "truncated"
+            "truncated",
+            "partial"
         ]
     );
     assert_eq!(body["task_id"], json!(card));
@@ -67,6 +68,7 @@ async fn the_log_lists_the_workers_entries_oldest_first() {
         (body["total"].clone(), body["truncated"].clone()),
         (json!(4), json!(false))
     );
+    assert_eq!(body["partial"], json!(false));
     assert_eq!(
         body["entries"],
         json!([
