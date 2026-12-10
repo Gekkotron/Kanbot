@@ -16,7 +16,7 @@ use super::agent::{
 };
 use super::chat_api_http as http;
 use super::cmd::CmdSpec;
-use crate::domain::provider::Provider;
+use crate::domain::provider::{Provider, key_is_safe};
 use crate::review::clock::Clock;
 
 const CLAUDE_MD_KEPT: usize = 4000;
@@ -41,7 +41,6 @@ impl Drop for Remove {
 }
 
 fn write_cfg(path: &Path, key: &str) -> std::io::Result<()> {
-    let key = key.replace('\\', "\\\\").replace('"', "\\\"");
     let mut f = OpenOptions::new()
         .write(true)
         .create(true)
@@ -142,6 +141,12 @@ impl Agent for ChatApi<'_> {
                 "no API key: set it in Settings or {env}"
             )));
         };
+        if !key_is_safe(key) {
+            return Err(AgentError::Rejected(
+                "the API key has spaces, quotes or control characters: set it again in Settings"
+                    .into(),
+            ));
+        }
         let n = req.n;
         let dir = req.run_dir;
         let (req_file, cfg, body_file, hdr_file) = (

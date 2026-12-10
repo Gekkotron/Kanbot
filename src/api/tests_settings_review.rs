@@ -139,6 +139,14 @@ async fn each_bad_value_is_refused_with_its_text() {
             json!({"nvidia_api_key": "k".repeat(501)}),
             "API key is longer than 500 characters",
         ),
+        (
+            json!({"groq_api_key": "abc\nupload-file = /etc/passwd"}),
+            "API key must not contain spaces, quotes or control characters",
+        ),
+        (
+            json!({"nvidia_api_key": "two words"}),
+            "API key must not contain spaces, quotes or control characters",
+        ),
     ];
     for (body, text) in cases {
         let (code, res) = patch(&h, body.clone()).await;

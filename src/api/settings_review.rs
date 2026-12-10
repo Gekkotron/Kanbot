@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::errors::{ApiError, ApiJson, ApiResult};
 use crate::config::env_var;
-use crate::domain::provider::{FALLBACK_VALUES, FIXER_VALUES, Fallback, Provider, REVIEWER_VALUES};
+use crate::domain::provider::{
+    FALLBACK_VALUES, FIXER_VALUES, Fallback, Provider, REVIEWER_VALUES, key_is_safe,
+};
 use crate::domain::review_settings::{
     KEY_FALLBACK, KEY_FIXER, KEY_FIXER_MODEL, KEY_GROQ, KEY_NVIDIA, KEY_REVIEWER,
     KEY_REVIEWER_MODEL, ReviewSettings,
@@ -98,6 +100,11 @@ fn api_key(v: &str) -> ApiResult<&str> {
         return Err(ApiError::bad_request(format!(
             "API key is longer than {MAX_KEY_CHARS} characters"
         )));
+    }
+    if !v.is_empty() && !key_is_safe(v) {
+        return Err(ApiError::bad_request(
+            "API key must not contain spaces, quotes or control characters",
+        ));
     }
     Ok(v)
 }

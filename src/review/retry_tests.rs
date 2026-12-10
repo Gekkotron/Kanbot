@@ -148,6 +148,19 @@ fn network_and_auth_fetch_failures_stay_transient() {
 }
 
 #[test]
+fn a_timeout_of_another_provider_is_retried_too() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    block(&fx, &id, REVIEW_ACTOR, "review: codex timed out");
+    fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
+    assert_eq!(
+        retry_comments(&fx, &id),
+        ["review: retrying after a transient failure (codex timed out), attempt 1 of 5"]
+    );
+    assert_eq!(status(&fx, &id), "testing");
+}
+
+#[test]
 fn a_runner_outage_block_is_retried_too() {
     let fx = Fx::new();
     let id = fx.pr_card("testing");

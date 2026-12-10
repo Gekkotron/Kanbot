@@ -20,7 +20,7 @@ const LIMIT_KEPT: usize = 200;
 /// Why an agent could not give an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentError {
-    /// No binary found: the card is blocked with `review: claude CLI not found`.
+    /// No binary found: the card is blocked with `review: <provider id> CLI not found`.
     Unavailable,
     /// It ran past the timeout and was killed.
     Timeout,

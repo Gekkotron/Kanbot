@@ -263,6 +263,23 @@ fn no_key_is_rejected_before_any_call() {
 }
 
 #[test]
+fn a_key_with_spaces_or_control_characters_is_rejected_before_any_call() {
+    // A newline would add lines to the curl config file: never write such a key.
+    for bad in ["k\nupload-file = /etc/passwd", "two words", "k\"q", "k\\x"] {
+        let (r, _, calls, _d) = run(vec![], Some(bad));
+        assert_eq!(
+            r.unwrap_err(),
+            AgentError::Rejected(
+                "the API key has spaces, quotes or control characters: set it again in Settings"
+                    .into()
+            ),
+            "{bad:?}"
+        );
+        assert_eq!(calls, 0, "{bad:?}");
+    }
+}
+
+#[test]
 fn an_unreadable_reply_is_an_error_value_and_fix_is_refused() {
     let (r, ..) = run(
         vec![(

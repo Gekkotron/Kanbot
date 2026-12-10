@@ -24,7 +24,7 @@ pub const REVIEW_SETTINGS_KEYS: [&str; 7] = [
 
 /// The review provider settings with defaults filled in. An empty model means the
 /// provider's own default.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReviewSettings {
     pub reviewer: Provider,
     pub reviewer_model: String,
@@ -33,6 +33,21 @@ pub struct ReviewSettings {
     pub fallback: Fallback,
     pub groq_key: Option<String>,
     pub nvidia_key: Option<String>,
+}
+
+/// Like a derived `Debug`, but the keys only say whether they are set.
+impl std::fmt::Debug for ReviewSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReviewSettings")
+            .field("reviewer", &self.reviewer)
+            .field("reviewer_model", &self.reviewer_model)
+            .field("fixer", &self.fixer)
+            .field("fixer_model", &self.fixer_model)
+            .field("fallback", &self.fallback)
+            .field("groq_key_set", &self.groq_key.is_some())
+            .field("nvidia_key_set", &self.nvidia_key.is_some())
+            .finish()
+    }
 }
 
 impl Default for ReviewSettings {
@@ -113,6 +128,11 @@ mod tests {
         assert_eq!(s.fallback, Fallback::Fixer);
         assert_eq!(s.groq_key.as_deref(), Some("gsk_x"));
         assert_eq!(s.nvidia_key.as_deref(), Some("nv_y"));
+        let shown = format!("{s:?}");
+        assert!(
+            !shown.contains("gsk_x") && !shown.contains("nv_y"),
+            "{shown}"
+        );
     }
 
     #[test]

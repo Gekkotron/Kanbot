@@ -4,7 +4,7 @@
 //! review to the fixer once.
 
 use super::core;
-use super::flow::{EXIT_RETRY_LATER, Flow, Run, Stop};
+use super::flow::{EXIT_RETRY_LATER, Flow, NETWORK_BLOCK, Run, Stop};
 use crate::domain::provider::{Fallback, Provider};
 use crate::ext::agent::{Agent, AgentError, AgentOut, ReviewReq};
 use crate::ext::plain::head;
@@ -24,7 +24,8 @@ fn stop_for(p: Provider, e: AgentError) -> Stop {
         AgentError::Rejected(t) => {
             Stop::Block(format!("review: {} rejected the request: {t}", p.name()))
         }
-        AgentError::Network(t) => Stop::Crash(t),
+        // Whatever the wording, a network failure is the transient block (A.2.8).
+        AgentError::Network(t) => Stop::Block(format!("{NETWORK_BLOCK}: {t}")),
     }
 }
 

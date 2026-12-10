@@ -49,7 +49,9 @@ impl Provider {
     }
 
     pub fn parse(s: &str) -> Option<Provider> {
-        Provider::ALL.into_iter().find(|p| p.as_str() == s.trim())
+        Provider::ALL
+            .into_iter()
+            .find(|p| p.as_str().eq_ignore_ascii_case(s.trim()))
     }
 
     /// The name people read in comments and the UI.
@@ -125,6 +127,35 @@ impl Provider {
     }
 }
 
+/// An API key: its `Debug` never shows the value, so a logged config cannot leak it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: impl Into<String>) -> Self {
+        Secret(value.into())
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(<redacted>)")
+    }
+}
+
+/// An API key safe to write into a curl config file: no whitespace, no control characters,
+/// no quote or backslash (a newline would add a curl option).
+pub fn key_is_safe(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| !c.is_whitespace() && !c.is_control() && c != '"' && c != '\\')
+}
+
 impl Fallback {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -134,7 +165,7 @@ impl Fallback {
     }
 
     pub fn parse(s: &str) -> Option<Fallback> {
-        match s.trim() {
+        match s.trim().to_ascii_lowercase().as_str() {
             "stop" => Some(Fallback::Stop),
             "fixer" => Some(Fallback::Fixer),
             _ => None,
@@ -152,6 +183,8 @@ mod tests {
             assert_eq!(Provider::parse(p.as_str()), Some(p));
         }
         assert_eq!(Provider::parse(" groq "), Some(Provider::Groq));
+        assert_eq!(Provider::parse("Groq"), Some(Provider::Groq));
+        assert_eq!(Fallback::parse("Fixer"), Some(Fallback::Fixer));
         assert_eq!(Provider::parse("openai"), None);
         assert_eq!(Provider::parse(""), None);
     }
@@ -170,6 +203,21 @@ mod tests {
         }
         assert_eq!(Provider::Groq.key_env(), Some("GROQ_API_KEY"));
         assert_eq!(Provider::Nvidia.name(), "NVIDIA");
+    }
+
+    #[test]
+    fn a_secret_never_shows_in_debug() {
+        let s = Secret::new("gsk_live");
+        assert_eq!(s.expose(), "gsk_live");
+        assert!(!format!("{s:?}").contains("gsk_live"));
+    }
+
+    #[test]
+    fn only_one_word_keys_are_safe() {
+        assert!(key_is_safe("gsk_abc-123.XYZ"));
+        for bad in ["", "a b", "a\nb", "a\tb", "a\"b", "a\\b", "a\u{7f}b"] {
+            assert!(!key_is_safe(bad), "{bad:?}");
+        }
     }
 
     #[test]

@@ -268,6 +268,19 @@ fn a_network_failure_is_the_network_block() {
 }
 
 #[test]
+fn any_network_failure_of_an_agent_is_the_network_block() {
+    // Whatever curl said: the A.2.8 retry must bring the card back, never a crash.
+    let h = Harness::new();
+    let groq = FakeAgent::failing(
+        Provider::Groq,
+        AgentError::Network("Groq: curl failed".into()),
+    );
+    let fixer = FakeAgent::clean(Provider::Claude);
+    assert_eq!(h.run_with_agents(Mode::Auto, None, &groq, &fixer), 0);
+    blocked(&h, "review: network error: Groq: curl failed");
+}
+
+#[test]
 fn review_only_comments_a_limit_and_leaves_the_card() {
     let h = Harness::new();
     let groq = FakeAgent::failing(Provider::Groq, AgentError::Limited("slow down".into()));

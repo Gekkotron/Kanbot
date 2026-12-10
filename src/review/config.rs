@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::autopilot::config::DEFAULT_COAUTHOR;
 use crate::config::{env_var, expand_home};
-use crate::domain::provider::{Fallback, Provider};
+use crate::domain::provider::{Fallback, Provider, Secret};
 
 /// Where node, package managers and claude live when the board runs without a login shell,
 /// relative to the home dir for the first one.
@@ -40,9 +40,9 @@ pub struct ReviewConfig {
     /// `KANBAN_REVIEW_FALLBACK`; unset or unknown is `stop`.
     pub fallback: Fallback,
     /// `GROQ_API_KEY`.
-    pub groq_key: Option<String>,
+    pub groq_key: Option<Secret>,
     /// `NVIDIA_API_KEY`.
-    pub nvidia_key: Option<String>,
+    pub nvidia_key: Option<Secret>,
     /// `CODEX_BIN`.
     pub codex_bin: Option<String>,
     /// `GEMINI_BIN`.
@@ -108,8 +108,8 @@ impl ReviewConfig {
             fallback: set("KANBAN_REVIEW_FALLBACK")
                 .and_then(|v| Fallback::parse(&v))
                 .unwrap_or_default(),
-            groq_key: set("GROQ_API_KEY"),
-            nvidia_key: set("NVIDIA_API_KEY"),
+            groq_key: set("GROQ_API_KEY").map(Secret::new),
+            nvidia_key: set("NVIDIA_API_KEY").map(Secret::new),
             codex_bin: set("CODEX_BIN"),
             gemini_bin: set("GEMINI_BIN"),
             path: env("PATH").unwrap_or_default(),
@@ -310,8 +310,13 @@ mod tests {
         assert_eq!(c.reviewer_model_env.as_deref(), Some("openai/gpt-oss-20b"));
         assert_eq!(c.fixer_model_env.as_deref(), Some("gpt-x"));
         assert_eq!(c.fallback, Fallback::Fixer);
-        assert_eq!(c.groq_key.as_deref(), Some("gk"));
-        assert_eq!(c.nvidia_key.as_deref(), Some("nk"));
+        assert_eq!(c.groq_key.as_ref().map(Secret::expose), Some("gk"));
+        assert_eq!(c.nvidia_key.as_ref().map(Secret::expose), Some("nk"));
+        let shown = format!("{c:?}");
+        assert!(
+            !shown.contains("\"gk\"") && !shown.contains("\"nk\""),
+            "{shown}"
+        );
         assert_eq!(c.codex_bin.as_deref(), Some("/x/codex"));
         assert_eq!(c.gemini_bin.as_deref(), Some("/x/gemini"));
     }

@@ -83,9 +83,9 @@ fn build_agent<'a>(
         }
         Provider::Groq | Provider::Nvidia => {
             let key = if p == Provider::Groq {
-                cfg.groq_key.clone()
+                cfg.groq_key.as_ref().map(|k| k.expose().to_string())
             } else {
-                cfg.nvidia_key.clone()
+                cfg.nvidia_key.as_ref().map(|k| k.expose().to_string())
             };
             Box::new(ChatApi::new(cmd, p, key, model.unwrap_or_default(), clock))
         }
