@@ -168,6 +168,32 @@ fn a_runner_outage_block_is_retried_too() {
 }
 
 #[test]
+fn a_github_network_error_block_is_retried_too() {
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    block(
+        &fx,
+        &id,
+        REVIEW_ACTOR,
+        "review: network error: gh pr view failed: net/http: TLS handshake timeout",
+    );
+    assert!(
+        fx.svc
+            .retry_transient_blocks_at(after_block(&fx, &id, 4))
+            .is_empty()
+    );
+    fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
+    assert_eq!(
+        retry_comments(&fx, &id),
+        [
+            "review: retrying after a transient failure (network error: gh pr view failed: net/http: TLS handshake timeout), attempt 1 of 5"
+        ]
+    );
+    assert_eq!(status(&fx, &id), "testing");
+    assert_eq!(fx.spawned(), [format!("/opt/kanbot review {id} button")]);
+}
+
+#[test]
 fn the_second_attempt_waits_ten_minutes() {
     let fx = Fx::new();
     let id = blocked_card(&fx);

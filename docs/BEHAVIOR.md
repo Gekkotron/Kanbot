@@ -696,8 +696,10 @@ finish with NO merge (card stays Testing). Auto and project.auto_merge now off -
 Testing, not merging`. Merge: `gh pr merge <url> --<merge|squash> --match-head-commit <reviewed
 sha>`; failure text matching `head branch was modified|head commit` (case-insens.) => head_moved
 path; failure text containing `merge commit cannot be cleanly created` (case-insens.) => conflict
-detour (below); else Block `review: merge refused: <text[:400]>` (branch protection, required
-reviews, ...).
+detour (below); (Kanbot) a network error (below) => Block `review: network error: gh pr merge
+failed: <text[:300]>`, the merge is never sent twice (it may have gone through: the A.2.8 retry
+reads the PR again and finds it merged); else Block `review: merge refused: <text[:400]>` (branch
+protection, required reviews, ...).
 
 Conflict detour (**Kanbot change from the Python runner**, which blocked with `review: merge
 refused: ...` when another PR merged between the review and the merge): taken when the fresh PR
@@ -718,7 +720,16 @@ counts `✅ merged #%` comments.)
 Block(reason): `POST move {"to_status":"blocked","comment":reason,"expected_from":"testing"}`; if
 refused, plain comment. Other terminal handlers: ClaudeUnavailable -> Block `review: <e>`;
 ClaudeTimeout -> Block `review: claude timed out`; unexpected exception -> comment `review: runner
-crashed: <e>`, exit 1.
+crashed: <e>`, exit 1. (Kanbot) An unexpected error that is a network error (below) -> Block
+`review: network error: <e>` instead, which the A.2.8 retry brings back to Testing.
+
+(Kanbot) Network errors of the review's `gh` calls: stderr matching (case-insens.) `tls handshake
+timeout`, `i/o timeout`, `operation timed out`, `connection timed out`, `connection reset`,
+`connection refused`, `could not resolve host`, `no such host`, `network is unreachable`,
+`unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout` or
+`5\d\d internal server error`. Every `gh` call of the runner except `gh pr merge` is run again
+after 2 s and then 5 s when it fails with one; the board's GitHub sweeps do not retry (they run
+again within a minute).
 
 ### A.2.4 Claude invocations (headless, cwd = checkout)
 - Binary resolution: `$CLAUDE_BIN`, else `~/.local/bin/claude` if executable, else `which claude`,
@@ -784,7 +795,8 @@ if no checks ever seen).
 Nothing happens while `automation_paused` is set; `autopilot_enabled` is not needed.
 - Candidates: cards in `blocked`, not archived, whose latest move into `blocked` was made by
   `agent:review` with the comment `review: claude timed out` or a comment starting with
-  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`.
+  `review: could not check out the PR branch` or (Kanbot) `review: CI never got a GitHub runner`
+  or (Kanbot) `review: network error` (A.2.3).
   The reason is that comment without `review: `. (Kanbot) A checkout block whose comment
   contains `couldn't find remote ref` is not transient (the branch is gone from the remote and
   waiting won't bring it back), nor is `review: the PR branch <head> is missing on the remote`

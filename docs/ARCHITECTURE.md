@@ -225,6 +225,7 @@ src/
     cli.rs                `kanbot review <card> <button|auto>`
     core.rs               pure: prompts, verdict, comment texts
     flow.rs               green CI, review, fix rounds, merge or block
+    clock.rs              time for the runner, faked in tests
     ci.rs                 waiting for CI, re-running jobs that never got a runner
     fix.rs                fix rounds
     merge.rs              merge step and auto-merge gate
@@ -249,6 +250,7 @@ src/
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
     gh_pr.rs              `gh` for the review runner
+    gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
@@ -456,7 +458,8 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   whose process died while the server was down is queued again once (a `fix` job is dropped).
   `review` and `fix` are on-demand runs a person asks for (BEHAVIOR.md, A.2.10): one review or
   one fix round, never a merge or a card move; Force replaces the card's job.
-- **Transient review blocks** (`claude timed out`, a failed checkout) are retried by the 60 s
+- **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error
+  that outlasted the runner's `gh` retries) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.

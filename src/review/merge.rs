@@ -2,8 +2,9 @@
 //! way back to the conflict step when the base moved between the review and the merge.
 
 use super::Mode;
-use super::flow::{Flow, POLL_SEC, Run, STALE_POLLS, Stop};
+use super::flow::{Flow, NETWORK_BLOCK, POLL_SEC, Run, STALE_POLLS, Stop};
 use crate::domain::glob::sensitive;
+use crate::ext::gh_net::is_network_error;
 use crate::ext::gh_pr::{MergeOutcome, Pr};
 
 /// `gh pr merge` refused because the base moved and the PR no longer merges cleanly.
@@ -134,6 +135,13 @@ merging {base} again",
                 Ok(false)
             }
             MergeOutcome::Refused(text) if conflict_refusal(&text) => Ok(self.conflict_detour(&pr)),
+            // The merge may have gone through: the retry (A.2.8) reads the PR again.
+            MergeOutcome::Refused(text) if is_network_error(&text) => {
+                let short: String = text.chars().take(300).collect();
+                Err(Stop::Block(format!(
+                    "{NETWORK_BLOCK}: gh pr merge failed: {short}"
+                )))
+            }
             MergeOutcome::Refused(text) => {
                 let short: String = text.chars().take(400).collect();
                 Err(Stop::Block(format!("review: merge refused: {short}")))

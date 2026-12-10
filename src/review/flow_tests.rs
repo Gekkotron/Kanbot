@@ -370,7 +370,7 @@ fn an_unexpected_error_comments_and_exits_1() {
     assert_eq!(h.run(Mode::Button), 1);
     assert_eq!(
         h.comments(),
-        ["review: runner crashed: gh pr view failed: HTTP 502"]
+        ["review: runner crashed: gh pr view failed: GraphQL: Could not resolve to a PullRequest"]
     );
     assert!(h.moves().is_empty());
 }
