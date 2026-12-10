@@ -557,6 +557,19 @@ parts come from variables, not constants:
   comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
   columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
   then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
+- Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the merged-PR
+  sweep and the GitHub sweep, while automation is not paused, looks at every unarchived Testing
+  and UAT card of every (unarchived) project, Auto-merge or not, that has no PR (no agent status
+  `pr_url`, no `pr` link) and is a record card: no agent status row, no `workers` row, and no
+  history row naming a column other than Testing or UAT (it was created straight into one of
+  them). A card an agent or a person worked on may cite a PR only as context, so it is never
+  linked here. If its description names exactly one GitHub PR URL
+  (`https://github.com/<o>/<r>/pull/<n>`, cut after the number; the project repo's only when
+  the origin of the project path is known, any repo otherwise), the sweep adds it as a `pr`
+  link and comments (actor `agent:review`) `🔗 PR #<n> linked from the description`, then
+  pushes the `task` message with action `link`. None or several such URLs: nothing. The card
+  then has a PR for the merged-PR sweep above (in the same tick), the GitHub sweep, the auto
+  review and Review & merge.
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also
