@@ -142,7 +142,9 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     let question = open_question(ctx, w)?;
     let text = prompt(ctx, &w.task_id, question.as_ref().map(|q| q.0.as_str()));
     let answered = question.is_some_and(|q| q.1);
-    let answer = match ctx.se().layout_run_tabs(wt, &w.label, &text) {
+    // The same model as the lost agent: the card was started on it.
+    let model = w.model.as_deref();
+    let answer = match ctx.se().layout_run_tabs(wt, model, &w.label, &text) {
         Ok(a) => a,
         Err(e) if is_refusal(&e) => return Err(e),
         Err(e) => {

@@ -65,13 +65,21 @@ Kanbot-specific behavior in one place:
 - `KANBAN_COAUTHOR` default `Claude <noreply@anthropic.com>`: used in the `Co-Authored-By` line
   of the worker brief and the review fix prompt.
 - `KANBAN_AUTOPILOT_EXCLUDE`: comma list of board project ids to skip.
+- `KANBAN_WORKER_MODELS` (Kanbot): the worker's model per card size, as `S=haiku,M=sonnet,
+  L=opus,XL=opus` (the default). Entries override the default for the sizes they name; an
+  empty model (`S=`) and `off` (every size) leave the choice to the provider (no `--model`).
+  Entries with an unknown size, whitespace in the model or a model starting with `-` are
+  ignored with a warning. `KANBAN_WORKER_MODEL`: the model of a card not sized yet; unset, the
+  provider's default. See A.1.8, Launch.
 - `FALLBACK_TOTAL=4`, `FALLBACK_PER_PROJECT=2` (used when settings cannot be read).
 - Subprocess env: copy of the environment with `PATH = "<dir of se bin>:/opt/homebrew/bin:/usr/bin:/bin"`.
 - Board URL: `http://${KANBAN_HOST:-127.0.0.1}:${KANBAN_PORT:-7777}`.
 - Settings table keys (ints stored as text, `PATCH /api/settings`): `max_workers_total` (default 4),
   `max_workers_per_project` (default 2), `max_reviewers` (default from env
   `KANBAN_REVIEW_MAX_CONCURRENT` clamped 1..20, junk -> 1), `max_load` (Kanbot, 0..1000,
-  0 = off; no row = twice the CPU count; the load hold of A.1.6), `autopilot_enabled` (0/1),
+  0 = off; no row = twice the CPU count; the load hold of A.1.6), `usage_hold_5h` (Kanbot,
+  0..100, default 90, 0 = off), `usage_hold_week` (Kanbot, 0..100, default 98, 0 = off),
+  `usage_pace` (Kanbot, 0/1, default 1; the usage gate of A.1.6), `autopilot_enabled` (0/1),
   `automation_paused` (0/1, set only through `POST /api/automation/pause`). Per-project:
   `projects.max_workers` (nullable int override), `projects.priority` (high|normal|low; anything
   else = normal), `projects.auto_merge` (0/1), `projects.path`, `description`, `goal`.
@@ -245,8 +253,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
 - `workers` (schema v14) holds one row per worker start. Fields: `id`, `task_id`, `project_id`,
   `label`, `worktree` (abs path), `branch`, `target` (se stable id), `pr`, `state`
   (running|done|blocked|cancelled), `started`, `ended`, `released_by`, `worktree_cleanup`
-  (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`. A card started again gets a new
-  row; its current worker is its newest row.
+  (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`, `model` (the `--model` it was
+  launched with, NULL for the provider's default; added to the v14 table later, like
+  `worker_sync.resumed`). A card started again gets a new row; its current worker is its newest
+  row.
 - `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
   `pr_number`, `ci`, `resumed` (kind of the transient error last resumed after; added to the v14
@@ -307,6 +317,35 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   `last_result` then ends `held: load 75.0 > 20 (N card(s) waiting)` (between the two
   thresholds: `held: load 18.0, resumes below 16.0`). Each change of the gate is logged and
   publishes live `{"type":"autopilot"}`; `GET /api/agents` shows it as `hold` (A.3.1).
+- Usage gate (Kanbot, T-523; `src/usage.rs`, rules in `src/domain/usage.rs`, the read in
+  `src/ext/usage.rs`): the Claude subscription usage, shared by the dispatcher and the review
+  queue. It reads `GET https://api.anthropic.com/api/oauth/usage` (header `anthropic-beta:
+  oauth-2025-04-20`) with Claude Code's own login token: on macOS the keychain item
+  `Claude Code-credentials` of `$USER` (`security find-generic-password -s … -a … -w`), else, or
+  when that fails, `$CLAUDE_CONFIG_DIR/.credentials.json` or `~/.claude/.credentials.json`
+  (`claudeAiOauth.accessToken`, `expiresAt` in ms). Kanbot never refreshes the token: an
+  expired or missing one, or a failed request, is an `error` and holds nothing. The token goes
+  to `curl` in a header file (mode 0600, deleted after the call), never in argv, a log line or
+  an answer. `five_hour` and `seven_day` give each window's percentage (`utilization_precise`,
+  else `utilization`) and `resets_at`; a window whose reset time has passed counts as 0 %.
+  Reads: at most every 5 min (a failure too), one at a time, from a 60 s background tick (the
+  first one 60 s after start) and from `GET /api/usage`, and only while a rule is on or the
+  board looked in the last 10 min (`GET /api/agents`, `GET /api/usage`). A reading older than
+  30 min counts as unknown. Rules (running workers and reviews are never stopped; forced
+  starts still go):
+  - Hold: 5-hour usage >= `usage_hold_5h`, or weekly usage >= `usage_hold_week` (0 = off).
+    While held the dispatcher claims no card and the review queue starts no review, as with the
+    load hold (the load hold's text wins when both hold). Texts: `held: 5-hour usage 92% >= 90%`,
+    `held: weekly usage 99% >= 98%`; the dispatcher's `last_result` ends `<text> (N card(s)
+    waiting)`.
+  - Pace (`usage_pace` 1): 30 min or more into the 5-hour window, projected end-of-window usage
+    = used % x 5 h / elapsed. Above 100 % the dispatcher's total cap for the run drops to
+    `max(1, floor(max_workers_total x 100 / projected))`, and a result line that says
+    something else (started, held, skipped...) gets the part `usage: 5-hour usage on pace for
+    150% (60% used, 2h00 into the window): at most 2 of 4 workers`; an empty run stays `nothing
+    to start`. While a hold is on the pace cap is not applied (nothing starts anyway).
+  A change of the hold or of the pace cap is logged and publishes live `{"type":"autopilot"}`.
+  `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
   `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a
@@ -395,7 +434,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    as `cancelled`.
 3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
    allow; otherwise skip the rest of that project, or stop at the total cap. While the load
-   hold is on (A.1.6) no card is claimed. Forced cards
+   hold or the usage hold is on (A.1.6) no card is claimed; the usage gate's pace cap lowers
+   the total cap of the run. Forced cards
    (below) come first, in pick order, and their claim skips the caps, the hold rule and the
    back-off window.
 4. **Start one card.**
@@ -415,10 +455,11 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer; else `se workspace list --json`, the item of the project with `project_id ==
      <se_project>` and `worktree == <name>`: its `path` and `branch`. The list is read up to 3
      times, 1 s apart.
-   - Launch (step two): `se layout run tabs --worktree <path> --provider claude --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused. A launch failure blocks the card (below) and ends the pass.
-   - On success: store the worktree path, the `stable_target_id` of the launch answer, and the
-     branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`), and comment
-     `autopilot: worker started in worktree <basename> (label "<label>")`.
+   - Launch (step two): `se layout run tabs --worktree <path> --provider claude [--model <model>] --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). Kanbot: the model comes from the card's size when the card is claimed (`KANBAN_WORKER_MODELS`, A.1.1: S haiku, M sonnet, L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else no `--model`, so the provider's default. When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused. A launch failure blocks the card (below) and ends the pass.
+   - On success: store the worktree path, the `stable_target_id` of the launch answer, the
+     branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
+     and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
+     model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
    - On failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
@@ -445,7 +486,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    `in_progress` are considered.
    - **Resume.** A worker whose agent is gone (`gone_since` set) and whose worktree is still a
      directory on disk gets a new agent in the same worktree: `se layout run tabs --worktree
-     <wt> --provider claude --label "<row label>" --prompt "<resume prompt>" --output json`.
+     <wt> --provider claude [--model <row model>] --label "<row label>" --prompt "<resume
+     prompt>" --output json`, on the model the row was launched with.
      The prompt says the earlier agent was lost, points to the card and its history
      (`<board>/api/tasks/<card>`) and `git log`, then appends the brief from
      `<data dir>/briefs/<card>.md` when there is one. On success the row's `target` becomes the
@@ -606,11 +648,17 @@ parts come from variables, not constants:
   origin is a known GitHub repo (`git -C <path> remote get-url origin`, read once per project
   per sweep) the first candidate of that repo, else the first candidate; none, or not a GitHub
   PR URL -> skipped. So a card with PRs in two repos counts as merged only when the project
-  repo's PR is. `gh pr view <url> --json state` == `MERGED` (an error or another state changes
-  nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
+  repo's PR is. The card's memo `pr_denied` (A.1.3 step 5) is shared with the sync: while it is
+  under 1 h old the PR is not read (no gh call, nothing logged). `gh pr view <url> --json state`
+  == `MERGED` (an error or another state changes nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
   comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
   columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
   then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
+  A gh error saying the account cannot see the repository (as A.1.3 step 5 classifies it) sets
+  the memo's `pr_denied` to the time (a card without a memo gets one) and logs one WARN; the
+  first refusal of an episode (`pr_denied` empty) posts A.1.3 step 5's comment once, actor
+  `agent:review`. A read that works clears `pr_denied`. Any other gh error logs a WARN and is
+  retried on the next sweep.
 - Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the merged-PR
   sweep and the GitHub sweep, while automation is not paused, looks at every unarchived Testing
   and UAT card of every (unarchived) project, Auto-merge or not, that has no PR (no agent status
@@ -640,8 +688,8 @@ parts come from variables, not constants:
   move the card out of Blocked, or a person must click Review & merge."` (Kanbot; agent-kanban
   ended with `Move the card out of Blocked to allow new runs.`). Else
   queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent,
-  or (Kanbot) the load hold of A.1.6 is on; else start. The drain (every 2 s tick, after a
-  finish, a limit change) also starts nothing while the load hold is on.
+  or (Kanbot) the load hold or the usage hold of A.1.6 is on; else start. The drain (every 2 s
+  tick, after a finish, a limit change) also starts nothing while either hold is on.
 - Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
   (survives a server restart), stdin devnull, stdout+stderr appended to the log file, env =
   server env + LANG fallback `en_US.UTF-8` + job env. Persist the `command_jobs` row state=running
@@ -1147,9 +1195,16 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 Read-only, no subprocess. Reads the `workers` table, the store and the job queue.
 - `running_slots`: task id -> `{project_id,title,label,branch,worktree(basename),started}` for
   running workers whose card exists in THAT project and status not in {done, uat, cancelled}.
-- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null}`.
+- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null, "usage":{...}}`.
   There is no `main` field. `hold` (Kanbot) is the load hold of A.1.6 as last seen, shown only
   when it was looked at in the last 150 s; `text` is the dispatcher's wording (`held: load 75.0 > 20`).
+  `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
+  the board as looking): `{"five_hour":{"pct","resets_at"}|null,"week":{"pct","resets_at"}|null,
+  "hold":text|null,"cap":{"cap","of","projected","text"}|null,"error":text|null,"checked_at":iso|null,
+  "limits":{"hold_5h","hold_week","pace"}}`; `pct` and `projected` have one decimal, `pct` is 0
+  once `resets_at` passed. A reading older than 30 min shows `five_hour`, `week`, `hold` and
+  `cap` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
+  good read) stay.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
     state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
     error), and not stale. Workers sorted needs-me first, then `started`.
@@ -1278,7 +1333,7 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
     when it differs from the previous pass of the same kind;
   - sync: worker found or re-opened, worktree cleanup (`sync: <card>: worktree <name>
     <result>`), PR lookup failures (once an hour per card when the account cannot see the
-    repository);
+    repository, for the sync and the merged-PR sweep alike);
   - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
     `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
     `review retry: <card>: back to Testing, review submitted`;
@@ -1399,7 +1454,7 @@ counter is global across projects.
 - ATTACHMENT_MAX_BYTES 10 MiB; ATTACHMENT_MAX_PER_TASK 20.
 - SETTINGS_KEYS and defaults: max_workers_total=4, max_workers_per_project=2, max_reviewers=env
   KANBAN_REVIEW_MAX_CONCURRENT (junk→1, clamped 1..20, default 1), max_load=twice the CPU count
-  (Kanbot), autopilot_enabled=0, plus
+  (Kanbot), usage_hold_5h=90, usage_hold_week=98, usage_pace=1 (Kanbot), autopilot_enabled=0, plus
   `automation_paused`=0 (A.1.1). Stored as text ints; rows not in the table fall back to the
   defaults; update is an upsert.
 - MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
@@ -1568,9 +1623,21 @@ kept as is) and returns the path.
   (plan-import,maintenance), KANBAN_MCP_HUMAN_ONLY, CLAUDE_BIN, KANBAN_URL, KANBAN_LOG_DIR, plus the
   review and autopilot variables (KANBAN_REVIEW_MODEL, KANBAN_MERGE_METHOD, KANBAN_SE_BIN,
   KANBAN_AUTOPILOT_ROOT/EXCLUDE, KANBAN_GH_USER, KANBAN_GIT_NAME/EMAIL, KANBAN_COAUTHOR,
-  KANBAN_RUNS_DIR, KANBAN_REVIEW_MAX_CONCURRENT). KANBAN_GH_USER, KANBAN_GIT_NAME and
+  KANBAN_RUNS_DIR, KANBAN_REVIEW_MAX_CONCURRENT, KANBAN_WORKER_MODELS, KANBAN_WORKER_MODEL).
+  KANBAN_GH_USER, KANBAN_GIT_NAME and
   KANBAN_GIT_EMAIL have no default. Variables for features Kanbot does not include (rules file,
   webhooks file, inbox dir and intervals, rule loop limit, main-agent fresh start) are ignored.
+- Host and Origin guard (Kanbot; every route, `/ws` and `/mcp` included, before the handler): the
+  board has no auth, so a web page must not reach it.
+  - A present `Host` must be a loopback name (`localhost`, `127.0.0.1`, `[::1]`, any port, case
+    ignored) or a configured host: the listen host (KANBAN_HOST or `--host`) and the host of
+    KANBAN_URL. A wildcard listen host (`0.0.0.0`, `::`) accepts any `Host`. Otherwise 403
+    `{"detail": "host not allowed: <Host>"}`. This stops DNS rebinding. No `Host` header passes.
+  - On every method but GET/HEAD/OPTIONS, a present `Origin` must have the request's `Host` as its
+    host:port (same origin) or be listed in KANBAN_CORS_ORIGINS (trailing slash ignored); otherwise
+    403 `{"detail": "origin not allowed: <Origin>"}` (`null` included). This stops a cross-site
+    `<form method=post>` or fetch. No `Origin` (agents, curl, `kanbot mcp`, MCP clients) passes.
+    GET keeps its CORS-only behavior; `/ws` keeps its own Origin check (B.2.5).
 - Actor resolution (`_actor`): header `X-Kanban-Actor` (trimmed; must match `^[\w.:@()\- ]{1,64}$`
   unicode else 400 "X-Kanban-Actor: 1-64 chars of letters, digits, . : @ ( ) - _ or space") → if
   header `X-Kanban-Via: mcp-http` then `agent:mcp-http` → env KANBAN_ACTOR → "user". The header is
@@ -1615,9 +1682,10 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/projects/{id}/source/plan-new | none | 201 `{ok,plan_md,claude_md,source}` | 404; 400 no path; 400 dir missing. Creates `PLAN.md` (template, not overwritten if it exists) in the project dir; writes the CLAUDE.md block (plan_files ["PLAN.md"]; alias = detected or "agent-kanban"); source=plan_md `{file:"PLAN.md",absolute}` |
 | POST /api/projects/{id}/source/plan-local | `{files:[rel...], file?:rel}` | 201 `{ok,imported:{created,skipped},per_file:[{file,created,skipped}],source}` | 404; 400 no path; 400 "specify at least one file in `files`"; 400 file name is claude.md/agents.md (case-insens) `{rel} holds agent instructions, not a plan — pick a plan/backlog file`; 400 outside the project dir `file must be inside project directory: {rel}`; 400 not exists `plan file does not exist: {rel}`. Leading `/` stripped. Imports tasks with actor `plan-import` (quiet actor), updates the CLAUDE.md block listing files, source=plan_md `{files,absolute:[...]}`, sets last_sync_at |
 | POST /api/projects/{id}/connect | `{alias?,actor?}` | connect result (B.3.5): `{mcp_json,alias,db,project_id,dry_run:false,claude_md:[paths]}` | 404; 400 no path; 400 on a bad value or bad JSON (e.g. not a directory, unknown project) |
-| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,autopilot_enabled(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored | |
-| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off), autopilot_enabled strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap or `max_load` changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle publishes `autopilot` |
+| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,usage_hold_5h,usage_hold_week,usage_pace(bool),autopilot_enabled(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored; the `usage_*` keys (Kanbot) are the usage gate of A.1.6 | |
+| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off; `usage_hold_5h` and `usage_hold_week` 0..100, 0 = off), autopilot_enabled and usage_pace strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap, `max_load` or a `usage_*` key changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle or a `usage_*` change publishes `autopilot` |
 | GET /api/settings/review, PATCH /api/settings/review | (Kanbot) see A.2.11 | | 400 texts in A.2.11 |
+| GET /api/usage | | the usage gate (A.1.6) as `GET /api/agents` shows it in `usage` | Kanbot only; reads the usage first when the last read is 5 min old or more |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
 | GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
 | GET /api/tasks/{id}/worker/log | q: limit (1..1000, default 200) | worker log (A.3.4) | 404 card, 404 no worker; 422 limit; read-only |
@@ -1669,7 +1737,7 @@ Body shapes: Task = the task JSON in B.1.6.
 ### B.2.5 Live updates (browser)
 - Mechanism: WebSocket `/ws` (push-only; client messages ignored; no auth). Origin check: no Origin
   OK; Origin host equals the Host header OK; else must be in KANBAN_CORS_ORIGINS; else close code
-  1008.
+  1008. A foreign `Host` is refused with 403 before the upgrade (B.2.1 guard).
 - On accept the server sends `{"type":"hello"}`. Per-client queue max 200, send timeout 2 s; a
   stalled client is dropped.
 - Messages carry no data; the page refetches by REST: `{type:"task",id,project_id,action}` (action
@@ -1826,8 +1894,8 @@ immediately).
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min | GET/PATCH /api/settings; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
-| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …` | GET /api/agents |
+| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Slow down when the 5-hour window runs ahead of pace"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the pace cap is on) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause |
 | Live | WebSocket /ws (B.2.5) | GET /ws |
@@ -1888,7 +1956,8 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
 ## B.6 Compatibility checklist (must-keep)
 - DB file opened in place; migrations v2..v14 semantics; `meta.schema_version`, `meta.next_id`.
 - All REST paths above, status codes and `{"detail": ...}` error bodies, the 409 StatusConflict
-  contract, `X-Kanban-Actor`/`X-Kanban-Via` handling and the 403 human-only guard.
+  contract, `X-Kanban-Actor`/`X-Kanban-Via` handling and the 403 human-only guard; requests
+  without `Origin` from a loopback `Host` behave as before the Host and Origin guard (B.2.1).
 - 16 MCP tool names with `{ok,data|error}` envelopes, strict argument checking and the human-only
   rule, over stdio and `/mcp`.
 - WebSocket `/ws` hello + message types; the DB-tail loop so MCP-process writes reach the

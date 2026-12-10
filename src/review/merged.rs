@@ -2,7 +2,9 @@
 //! GitHub"). The review moves a card to Done only when it merges the PR itself or finds it
 //! already merged; a PR a person merges after `🛡 ... needs your merge` would otherwise leave
 //! its card in Testing for good. Each 60 s sweep reads the project PR of every Testing and UAT
-//! card and moves the merged ones to Done; the sync then cleans up their worktrees.
+//! card and moves the merged ones to Done; the sync then cleans up their worktrees. A PR in a
+//! repository the board's GitHub account cannot see is read hourly, as the sync's lookup does,
+//! sharing its record (the memo's `pr_denied`, `autopilot/pr_lookup.rs`).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,13 +12,25 @@ use std::path::Path;
 use super::REVIEW_KEY;
 use super::queue::ReviewService;
 use super::start::{pr_number, split_prs};
+use crate::autopilot::pr_lookup::{clear_denial, is_repo_denied, lookup_due, record_denial};
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::time::now_iso;
 use crate::ext::checkout::ReviewGit;
 use crate::store::tasks::{ListQuery, Task};
-use crate::store::{Result, StoreError, command_ops, projects, settings, task_ops, tasks};
+use crate::store::{
+    Result, StoreError, command_ops, projects, settings, task_ops, tasks, worker_sync,
+};
 
 /// The columns a card leaves for Done when its PR is merged.
 const WATCHED: [&str; 2] = ["testing", "uat"];
+
+/// A watched card to read: the card, its project's local path, and when the board's GitHub
+/// account was last refused its repository.
+struct Candidate {
+    task: Task,
+    path: Option<String>,
+    denied: Option<String>,
+}
 
 /// Every PR of the card: the agent status first, then the `pr` links, without repeats (the
 /// order the review runner takes them in).
@@ -41,7 +55,12 @@ impl ReviewService {
     /// Skipped while automation is paused or without a GitHub user. Never fails. Blocking:
     /// runs `gh` (and `git remote get-url` once per project).
     pub fn sweep_merged_prs(&self) -> Vec<String> {
-        match self.try_sweep_merged() {
+        self.sweep_merged_prs_at(&now_iso())
+    }
+
+    /// [`Self::sweep_merged_prs`] at the time `now` (ISO 8601).
+    pub(crate) fn sweep_merged_prs_at(&self, now: &str) -> Vec<String> {
+        match self.try_sweep_merged(now) {
             Ok(moved) => moved,
             Err(e) => {
                 tracing::warn!("merged PR sweep failed: {e}");
@@ -51,8 +70,8 @@ impl ReviewService {
     }
 
     /// The watched cards with a PR and no review queued or running (that review finds a
-    /// merged PR itself), with the local path of their project.
-    fn merged_candidates(&self) -> Result<Vec<(Task, Option<String>)>> {
+    /// merged PR itself).
+    fn merged_candidates(&self) -> Result<Vec<Candidate>> {
         self.store.read(|c| {
             if settings::current(c)?.automation_paused {
                 return Ok(Vec::new());
@@ -85,14 +104,15 @@ impl ReviewService {
                             p
                         }
                     };
-                    out.push((task, path));
+                    let denied = worker_sync::get(c, &task.id)?.and_then(|m| m.pr_denied);
+                    out.push(Candidate { task, path, denied });
                 }
             }
             Ok(out)
         })
     }
 
-    fn try_sweep_merged(&self) -> Result<Vec<String>> {
+    fn try_sweep_merged(&self, now: &str) -> Result<Vec<String>> {
         if self.cfg.gh_user.is_none() {
             return Ok(Vec::new());
         }
@@ -104,7 +124,7 @@ impl ReviewService {
         let git = ReviewGit::new(&*self.cmd, Path::new("."), Vec::new());
         let mut repos: HashMap<String, Option<String>> = HashMap::new();
         let mut moved = Vec::new();
-        for (task, path) in cards {
+        for Candidate { task, path, denied } in cards {
             let repo = match path {
                 Some(p) => repos
                     .entry(p)
@@ -120,9 +140,30 @@ impl ReviewService {
             let Some(number) = pr_number(&url) else {
                 continue;
             };
+            // The account cannot see the repository: wait the hour, as the sync does.
+            if !lookup_due(denied.as_deref(), now) {
+                continue;
+            }
             match gh.pr_state(&url) {
-                Ok(Some(s)) if s.eq_ignore_ascii_case("MERGED") => {}
-                Ok(_) => continue,
+                Ok(s) => {
+                    if denied.is_some() {
+                        self.store.write(|tx| clear_denial(tx, &task.id))?;
+                    }
+                    if !s.is_some_and(|s| s.eq_ignore_ascii_case("MERGED")) {
+                        continue;
+                    }
+                }
+                Err(e) if is_repo_denied(&e) => {
+                    tracing::warn!(
+                        "merged PR sweep: {} {url}: the GitHub account cannot see the \
+                         repository; next try in 1 h: {e}",
+                        task.id
+                    );
+                    let user = self.cfg.gh_user.as_deref();
+                    self.store
+                        .write(|tx| record_denial(tx, &task.id, now, user, &e, REVIEW_ACTOR))?;
+                    continue;
+                }
                 Err(e) => {
                     tracing::warn!("merged PR sweep: {} {url}: {e}", task.id);
                     continue;
@@ -158,3 +199,7 @@ impl ReviewService {
 #[cfg(test)]
 #[path = "merged_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "merged_denied_tests.rs"]
+mod denied_tests;

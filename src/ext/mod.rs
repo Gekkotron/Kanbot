@@ -1,7 +1,8 @@
 //! External programs. Nothing outside this module spawns processes (docs/ARCHITECTURE.md,
 //! "Conventions"); typed wrappers for `se`, `gh` and `git` sit on top of [`cmd::Cmd`], and
 //! the review phase adds `claude`, the PR calls of `gh` and the PR checkout. [`load`] reads
-//! the machine's load, which needs no process but is faked the same way.
+//! the machine's load, which needs no process but is faked the same way; [`usage`] reads the
+//! Claude subscription usage through `security` and `curl`.
 
 pub mod agent;
 pub mod awake;
@@ -24,6 +25,7 @@ pub mod plain;
 pub mod se;
 pub mod se_agent;
 pub mod se_workspace;
+pub mod usage;
 
 pub use cmd::{Cmd, CmdOutput, CmdSpec, Detached, SystemCmd};
 pub use fake::FakeCmd;

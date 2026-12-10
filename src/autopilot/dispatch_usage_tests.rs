@@ -1,0 +1,159 @@
+//! The usage gate in the dispatcher (T-523, docs/BEHAVIOR.md, A.1.6): above a usage limit no
+//! Approved card is claimed (a forced start still goes, running workers stay); when the
+//! 5-hour window runs ahead of pace the total cap of the run is lower.
+
+use super::tests::{answer_creates, creates, enabled, se_list};
+use super::*;
+use crate::autopilot::testutil::Fixture;
+use crate::domain::time::format_iso;
+use crate::domain::worker::WorkerState;
+use crate::store::workers;
+
+/// A usage answer: the 5-hour window at `p5` % resetting in `in5` s, the week at `pw` %.
+fn answer(p5: f64, in5: i64, pw: f64) -> Result<String, String> {
+    let t = |d: i64| format_iso(chrono::Utc::now() + chrono::Duration::seconds(d));
+    Ok(format!(
+        r#"{{"five_hour":{{"utilization":{p5},"resets_at":"{}"}},
+            "seven_day":{{"utilization":{pw},"resets_at":"{}"}}}}"#,
+        t(in5),
+        t(86_400)
+    ))
+}
+
+/// Read the usage now, as the background tick would.
+fn read(f: &Fixture, r: Result<String, String>) {
+    f.usage.set(r);
+    let s = f.ctx.store.read(store_settings::current).unwrap();
+    f.ctx.usage.refresh(&s);
+}
+
+/// Project `demo` with room for four workers, every create answered.
+fn board() -> Fixture {
+    let f = Fixture::new();
+    enabled(&f);
+    f.settings(&[("max_workers_total", 4), ("max_workers_per_project", 4)]);
+    let repo = f.project("demo", "normal");
+    f.fake.on(
+        "/fake/bin/se workspace list",
+        se_list(&[(&repo, "se-demo")]),
+    );
+    answer_creates(&f);
+    f
+}
+
+#[test]
+fn no_card_starts_while_the_five_hour_usage_is_over_the_limit() {
+    let f = board();
+    let a = f.card_in("demo", "a", "approved", "normal");
+    let b = f.card_in("demo", "b", "approved", "normal");
+    read(&f, answer(95.0, 3600, 10.0));
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(
+        r.result,
+        "held: 5-hour usage 95% >= 90% (2 card(s) waiting)"
+    );
+    assert_eq!(r.error, None, "a hold is not an error");
+    assert!(creates(&f).is_empty());
+    assert_eq!(
+        (f.status(&a), f.status(&b)),
+        ("approved".into(), "approved".into())
+    );
+}
+
+#[test]
+fn the_weekly_limit_holds_too_and_a_new_reading_releases_it() {
+    let f = board();
+    let a = f.card_in("demo", "a", "approved", "normal");
+    read(&f, answer(10.0, 3600, 99.0));
+    assert_eq!(
+        run_dispatch(&f.ctx).result,
+        "held: weekly usage 99% >= 98% (1 card(s) waiting)"
+    );
+    f.ctx
+        .store
+        .write(|tx| crate::store::settings::update_settings(tx, &[("usage_hold_week", 0)]))
+        .unwrap();
+    assert_eq!(run_dispatch(&f.ctx).result, format!("started {a}"));
+}
+
+#[test]
+fn the_load_hold_wins_when_both_hold() {
+    let f = board();
+    f.settings(&[("max_load", 20)]);
+    f.card_in("demo", "a", "approved", "normal");
+    f.load.set(Some(75.0));
+    read(&f, answer(95.0, 3600, 10.0));
+    assert_eq!(
+        run_dispatch(&f.ctx).result,
+        "held: load 75.0 > 20 (1 card(s) waiting)"
+    );
+}
+
+#[test]
+fn running_workers_stay_and_a_forced_start_still_goes() {
+    let f = board();
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    let waiting = f.card_in("demo", "waiting", "approved", "critical");
+    let forced = f.card_in("demo", "forced", "approved", "low");
+    f.ctx.forced.add(&forced);
+    read(&f, answer(95.0, 3600, 10.0));
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(
+        r.result,
+        format!("started {forced}; held: 5-hour usage 95% >= 90% (1 card(s) waiting)")
+    );
+    assert_eq!(f.status(&waiting), "approved");
+    let running = f.ctx.store.read(workers::running).unwrap();
+    assert!(running.iter().any(|w| w.task_id == busy));
+}
+
+#[test]
+fn an_unreadable_usage_holds_nothing() {
+    let f = board();
+    let a = f.card_in("demo", "a", "approved", "normal");
+    read(&f, Err("no Claude login found: log in with claude".into()));
+    assert_eq!(run_dispatch(&f.ctx).result, format!("started {a}"));
+}
+
+#[test]
+fn a_pace_ahead_of_the_window_lowers_the_total_cap() {
+    let f = board();
+    // 60 % used 2 h into the window: on pace for 150 %, so 2 of 4 workers.
+    let ids: Vec<String> = (0..4)
+        .map(|i| f.card_in("demo", &format!("c{i}"), "approved", "normal"))
+        .collect();
+    read(&f, answer(60.0, 3 * 3600, 10.0));
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 2);
+    assert!(
+        r.result.ends_with(
+            "usage: 5-hour usage on pace for 150% (60% used, 2h00 into the window): at most 2 of 4 workers"
+        ),
+        "{}",
+        r.result
+    );
+    assert!(r.result.starts_with("started "), "{}", r.result);
+    let started = ids.iter().filter(|id| f.status(id) != "approved").count();
+    assert_eq!(started, 2);
+}
+
+#[test]
+fn the_pace_rule_can_be_turned_off() {
+    let f = board();
+    f.settings(&[("usage_pace", 0)]);
+    for i in 0..4 {
+        f.card_in("demo", &format!("c{i}"), "approved", "normal");
+    }
+    read(&f, answer(60.0, 3 * 3600, 10.0));
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 4);
+    assert!(!r.result.contains("usage:"), "{}", r.result);
+}
+
+#[test]
+fn an_empty_queue_says_nothing_about_the_usage() {
+    let f = board();
+    read(&f, answer(60.0, 3 * 3600, 10.0));
+    assert_eq!(run_dispatch(&f.ctx).result, "nothing to start");
+}

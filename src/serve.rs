@@ -7,13 +7,16 @@ use crate::api::{ApiConfig, AppState, router, split_list};
 use crate::autopilot::runner::{AutopilotHooks, Runner};
 use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::config::{Config, env_var};
+use crate::ext::usage::ClaudeUsage;
 use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Combined, Hooks};
 use crate::live::Tail;
 use crate::review::ReviewConfig;
 use crate::review::hooks::ReviewHooks;
 use crate::review::queue::ReviewService;
+use crate::store::settings as store_settings;
 use crate::store::{OpenMode, Store, import};
+use crate::usage::UsageGate;
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7777;
@@ -69,7 +72,10 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         Ok(report) => tracing::info!("worker import: {report:?}"),
         Err(e) => return Err(format!("worker import failed: {e}")),
     }
-    let state = AppState::new(store.clone(), ApiConfig::from_env(&config));
+    let state = AppState::new(
+        store.clone(),
+        ApiConfig::from_env(&config).with_listen_addr(&addr),
+    );
     let mut autopilot_cfg = AutopilotConfig::from_env(&config.data_dir);
     if env_var("KANBAN_URL").is_none() {
         autopilot_cfg.board_url = board_url_for(&addr);
@@ -80,6 +86,9 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     }
     let log_dir = review_cfg.log_dir.clone();
     let cmd: Arc<dyn Cmd> = Arc::new(SystemCmd);
+    let source = ClaudeUsage::from_process(Arc::clone(&cmd), config.data_dir.clone());
+    let gate = Arc::new(UsageGate::new(Arc::new(source), state.hub.clone()));
+    let state = state.with_usage(gate);
     let review = ReviewService::new(
         store.clone(),
         Arc::clone(&cmd),
@@ -87,6 +96,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         review_cfg,
         config.attachments_dir.clone(),
         state.load.clone(),
+        state.usage.clone(),
     );
     let review_hooks: Arc<dyn Hooks> = Arc::new(ReviewHooks::new(Arc::clone(&review)));
     let runner = Runner::standard(Ctx {
@@ -102,6 +112,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         forced: Arc::default(),
         awake: Arc::default(),
         load: state.load.clone(),
+        usage: state.usage.clone(),
     });
     let hooks = Combined {
         review: review_hooks,
@@ -127,6 +138,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let runner_task = tokio::spawn(Arc::clone(&runner).run());
     let review_task = tokio::spawn(crate::review::serve::run(review));
     let rotate_task = tokio::spawn(crate::logging::rotate::run(log_dir));
+    let usage_task = tokio::spawn(usage_tick(state.usage.clone(), store.clone()));
     tracing::info!(
         "kanbot: board at http://{addr} (database {})",
         config.db_path.display()
@@ -141,7 +153,26 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     review_task.abort();
     tail_task.abort();
     rotate_task.abort();
+    usage_task.abort();
     served.map_err(|e| e.to_string())
+}
+
+/// How often the usage gate looks whether a read is due (it reads at most every 5 min).
+const USAGE_TICK: Duration = Duration::from_secs(60);
+
+/// Keep the usage gate fresh while a rule is on or the board looks at it. The first tick
+/// comes after [`USAGE_TICK`], not at start.
+async fn usage_tick(gate: Arc<UsageGate>, store: Store) {
+    let mut every = tokio::time::interval_at(tokio::time::Instant::now() + USAGE_TICK, USAGE_TICK);
+    loop {
+        every.tick().await;
+        let (gate, store) = (gate.clone(), store.clone());
+        let _ = tokio::task::spawn_blocking(move || match store.read(store_settings::current) {
+            Ok(s) => gate.refresh(&s),
+            Err(e) => tracing::warn!("usage: settings unavailable: {e}"),
+        })
+        .await;
+    }
 }
 
 #[cfg(test)]

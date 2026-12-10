@@ -14,6 +14,7 @@ pub mod discover;
 pub mod dispatch;
 pub mod forced;
 pub mod launch;
+pub mod model;
 pub mod pass_log;
 pub mod plan;
 pub mod pr;
@@ -101,6 +102,9 @@ pub struct Ctx {
     pub awake: Arc<awake::Awake>,
     /// No new worker while the machine is overloaded (shared with the review queue).
     pub load: Arc<crate::load::LoadGate>,
+    /// No new worker while the Claude usage is over a limit, and fewer while the 5-hour
+    /// window runs ahead of pace (`crate::usage`; shared with the review queue).
+    pub usage: Arc<crate::usage::UsageGate>,
 }
 
 impl Ctx {

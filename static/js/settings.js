@@ -1,6 +1,7 @@
 /* The Settings dialog: agent limits, autopilot, snapshot, update, profile and theme. */
 
 import { catchUpBoard } from "./board.js";
+import { usageLine } from "./usage.js";
 import { initUpdate, refreshUpdate } from "./update.js";
 import { reviewPatch, modelOptions, fixerChoices } from "./review-settings.js";
 import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage } from "./core.js";
@@ -10,18 +11,20 @@ export const SETTINGS_FIELDS = {
   max_workers_per_project: "#s-max-per-project",
   max_reviewers: "#s-max-reviewers",
   max_load: "#s-max-load",
+  usage_hold_5h: "#s-usage-hold-5h",
+  usage_hold_week: "#s-usage-hold-week",
 };
 
 // The range each field accepts (PATCH /api/settings); max_load 0 turns the hold off.
-const FIELD_RANGE = { max_load: [0, 1000] };
+const FIELD_RANGE = { max_load: [0, 1000], usage_hold_5h: [0, 100], usage_hold_week: [0, 100] };
 
 // "" when `v` fits field `k`, else the message to show.
 export function limitError(k, v) {
   const [lo, hi] = FIELD_RANGE[k] || [1, 20];
   if (Number.isInteger(v) && v >= lo && v <= hi) return "";
-  return k === "max_load"
-    ? "The load limit must be a whole number from 0 to 1000"
-    : "Limits must be whole numbers from 1 to 20";
+  if (k === "max_load") return "The load limit must be a whole number from 0 to 1000";
+  if (k.startsWith("usage_hold")) return "The usage limit must be a whole number from 0 to 100";
+  return "Limits must be whole numbers from 1 to 20";
 }
 let loadedSettings = null;
 let loadedReview = null;
@@ -98,15 +101,26 @@ export async function openSettings() {
   paintReview();
   for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
   $("#s-autopilot-enabled").checked = !!loadedSettings.autopilot_enabled;
+  $("#s-usage-pace").checked = !!loadedSettings.usage_pace;
   const sel = $("#s-profile");
   sel.innerHTML = PROFILES.map(p => `<option value="${p}">${PROFILE_LABELS[p]}</option>`).join("");
   sel.value = currentProfile();
   $("#settings-modal").hidden = false;
   $("#s-max-total").focus();
   refreshAutopilot();
+  refreshUsageLine();
   refreshUpdate();
   stopAutopilotPoll();
   autopilotTimer = setInterval(refreshAutopilot, 5000);
+}
+
+// The usage line under the usage limits; empty when the read fails.
+async function refreshUsageLine() {
+  const el = $("#s-usage-line");
+  el.textContent = "";
+  try {
+    el.textContent = usageLine(await api("GET", "/api/usage"));
+  } catch { /* nothing to show */ }
 }
 
 export function closeSettings() {
@@ -205,6 +219,8 @@ export async function saveSettings() {
     if (err) { toast(err, "err"); return; }
     if (!loadedSettings || v !== loadedSettings[k]) body[k] = v;
   }
+  const pace = $("#s-usage-pace").checked ? 1 : 0;
+  if (!loadedSettings || pace !== (loadedSettings.usage_pace ? 1 : 0)) body.usage_pace = pace;
   const review = loadedReview ? reviewPatch(reviewForm(), loadedReview) : {};
   if (Object.keys(body).length === 0 && Object.keys(review).length === 0) { closeSettings(); return; }
   try {

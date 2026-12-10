@@ -9,6 +9,7 @@ use super::{AutopilotConfig, Ctx, SeCache};
 use crate::domain::worker::WorkerState;
 use crate::ext::FakeCmd;
 use crate::ext::load::FakeLoad;
+use crate::ext::usage::FakeUsage;
 use crate::hooks::Hooks;
 use crate::live::ws::Hub;
 use crate::load::LoadGate;
@@ -16,6 +17,7 @@ use crate::store::projects::{self, NewProject, ProjectPatch};
 use crate::store::task_ops::{self, NewTask};
 use crate::store::workers::{self, NewWorker};
 use crate::store::{DefaultProject, OpenMode, Store};
+use crate::usage::UsageGate;
 
 /// Counts the hook calls the autopilot makes.
 #[derive(Default)]
@@ -37,6 +39,8 @@ pub struct Fixture {
     pub hooks: Arc<RecordingHooks>,
     /// The machine's load as the gate reads it: 0 on 8 CPUs unless a test sets it.
     pub load: Arc<FakeLoad>,
+    /// The Claude usage as the gate reads it: unreadable unless a test sets it.
+    pub usage: Arc<FakeUsage>,
 }
 
 impl Fixture {
@@ -57,13 +61,15 @@ impl Fixture {
         let fake = Arc::new(FakeCmd::new());
         let hooks = Arc::new(RecordingHooks::default());
         let load = Arc::new(FakeLoad::new(Some(0.0), 8));
-        let ctx = Self::ctx(store, &fake, &hooks, &load, Arc::new(cfg), &dir);
+        let usage = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
+        let ctx = Self::ctx(store, &fake, &hooks, &load, &usage, Arc::new(cfg), &dir);
         Fixture {
             dir,
             ctx,
             fake,
             hooks,
             load,
+            usage,
         }
     }
 
@@ -72,6 +78,7 @@ impl Fixture {
         fake: &Arc<FakeCmd>,
         hooks: &Arc<RecordingHooks>,
         load: &Arc<FakeLoad>,
+        usage: &Arc<FakeUsage>,
         cfg: Arc<AutopilotConfig>,
         dir: &TempDir,
     ) -> Ctx {
@@ -89,7 +96,8 @@ impl Fixture {
             forced: Arc::default(),
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
-            load: Arc::new(LoadGate::new(load.clone(), hub)),
+            load: Arc::new(LoadGate::new(load.clone(), hub.clone())),
+            usage: Arc::new(UsageGate::new(usage.clone(), hub)),
         }
     }
 
@@ -104,7 +112,15 @@ impl Fixture {
         )
         .expect("reopen store");
         let cfg = self.ctx.cfg.clone();
-        self.ctx = Self::ctx(store, &self.fake, &self.hooks, &self.load, cfg, &self.dir);
+        self.ctx = Self::ctx(
+            store,
+            &self.fake,
+            &self.hooks,
+            &self.load,
+            &self.usage,
+            cfg,
+            &self.dir,
+        );
     }
 
     /// A card in project `default`.

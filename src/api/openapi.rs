@@ -5,7 +5,7 @@ use utoipa::OpenApi;
 
 use super::{
     agents, attachments, autopilot, board, connect, projects, review, settings, settings_review,
-    sources, stats, system, system_update, task_extras, tasks, worker_log,
+    sources, stats, system, system_update, task_extras, tasks, usage, worker_log,
 };
 
 #[derive(OpenApi)]
@@ -16,6 +16,7 @@ use super::{
         board::post_snapshot,
         board::kick,
         agents::get_agents,
+        usage::get_usage,
         projects::list_projects,
         projects::create_project,
         projects::update_project,

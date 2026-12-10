@@ -178,7 +178,10 @@ async fn the_plain_settings_route_is_unchanged() {
             "max_load",
             "max_reviewers",
             "max_workers_per_project",
-            "max_workers_total"
+            "max_workers_total",
+            "usage_hold_5h",
+            "usage_hold_week",
+            "usage_pace"
         ]
     );
 }

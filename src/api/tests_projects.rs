@@ -256,6 +256,9 @@ async fn settings_get_and_patch() {
             "max_workers_per_project",
             "max_reviewers",
             "max_load",
+            "usage_hold_5h",
+            "usage_hold_week",
+            "usage_pace",
             "autopilot_enabled"
         ]
     );

@@ -12,6 +12,7 @@ mod autopilot;
 mod board;
 mod connect;
 mod errors;
+mod guard;
 mod openapi;
 mod pages;
 mod projects;
@@ -24,6 +25,7 @@ mod system;
 mod system_update;
 mod task_extras;
 mod tasks;
+mod usage;
 mod worker_log;
 
 use std::path::PathBuf;
@@ -53,6 +55,7 @@ use crate::review::queue::ReviewService;
 use crate::selfupdate::{UpdateEnv, Updater};
 use crate::store::DefaultProject;
 use crate::store::Store;
+use crate::usage::UsageGate;
 
 /// Settings the handlers read, resolved once at start-up.
 #[derive(Debug, Clone)]
@@ -63,6 +66,10 @@ pub struct ApiConfig {
     pub human_only: Option<String>,
     /// `KANBAN_CORS_ORIGINS`, split.
     pub cors_origins: Vec<String>,
+    /// Host names besides the loopback ones that requests may carry in `Host`: the listen
+    /// host (`KANBAN_HOST` or `--host`) and the host of `KANBAN_URL`. A wildcard (`0.0.0.0`,
+    /// `::`) lets any `Host` in.
+    pub hosts: Vec<String>,
     pub attachments_dir: PathBuf,
     pub data_dir: PathBuf,
     pub db_path: PathBuf,
@@ -80,6 +87,15 @@ pub struct ApiConfig {
 }
 
 impl ApiConfig {
+    /// Also let in the host the board listens on (`addr` is `host:port` or `[v6]:port`).
+    pub fn with_listen_addr(mut self, addr: &str) -> Self {
+        let host = guard::host_name(addr);
+        if !host.is_empty() && !self.hosts.contains(&host) {
+            self.hosts.push(host);
+        }
+        self
+    }
+
     /// Read the environment, with paths from `config`.
     pub fn from_env(config: &Config) -> Self {
         ApiConfig {
@@ -88,6 +104,10 @@ impl ApiConfig {
             cors_origins: env_var("KANBAN_CORS_ORIGINS")
                 .map(|raw| split_list(&raw))
                 .unwrap_or_default(),
+            hosts: env_var("KANBAN_HOST")
+                .into_iter()
+                .chain(env_var("KANBAN_URL").and_then(|u| guard::url_host(&u)))
+                .collect(),
             attachments_dir: config.attachments_dir.clone(),
             data_dir: config.data_dir.clone(),
             db_path: config.db_path.clone(),
@@ -109,6 +129,7 @@ impl ApiConfig {
             default_actor: "user".into(),
             human_only: None,
             cors_origins: Vec::new(),
+            hosts: Vec::new(),
             attachments_dir: dir.join("attachments"),
             data_dir: dir.to_path_buf(),
             db_path: dir.join("tasks.db"),
@@ -157,6 +178,8 @@ pub struct AppState {
     pub updater: Arc<Updater>,
     /// The load hold shared by the dispatcher and the review queue (`crate::load`).
     pub load: Arc<LoadGate>,
+    /// The Claude usage gate shared by the dispatcher and the review queue (`crate::usage`).
+    pub usage: Arc<UsageGate>,
 }
 
 impl AppState {
@@ -165,6 +188,7 @@ impl AppState {
         AppState {
             store,
             load: Arc::new(LoadGate::system(hub.clone())),
+            usage: UsageGate::off(),
             hub,
             kick: Arc::new(Notify::new()),
             hooks: Arc::new(NoHooks),
@@ -183,6 +207,11 @@ impl AppState {
 
     pub fn with_load(mut self, load: Arc<LoadGate>) -> Self {
         self.load = load;
+        self
+    }
+
+    pub fn with_usage(mut self, usage: Arc<UsageGate>) -> Self {
+        self.usage = usage;
         self
     }
 
@@ -275,6 +304,7 @@ pub fn router(state: AppState) -> Router {
         .merge(stats::routes())
         .merge(system::routes())
         .merge(system_update::routes())
+        .merge(usage::routes())
         .merge(worker_log::routes())
         .merge(crate::mcp::http::routes(&state))
         .route("/openapi.json", get(openapi::document))
@@ -294,7 +324,11 @@ pub fn router(state: AppState) -> Router {
                 .allow_headers(Any),
         );
     }
-    app.with_state(state)
+    app.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        guard::guard,
+    ))
+    .with_state(state)
 }
 
 #[cfg(test)]
@@ -307,6 +341,8 @@ mod tests_board_auto;
 mod tests_comment_edit;
 #[cfg(test)]
 mod tests_connect;
+#[cfg(test)]
+mod tests_guard;
 #[cfg(test)]
 mod tests_load;
 #[cfg(test)]
@@ -337,6 +373,8 @@ mod tests_task_extras;
 mod tests_tasks;
 #[cfg(test)]
 mod tests_update;
+#[cfg(test)]
+mod tests_usage;
 #[cfg(test)]
 mod tests_worker_log;
 #[cfg(test)]

@@ -10,6 +10,7 @@ use super::{Mode, REVIEW_KEY, ReviewConfig};
 use crate::ext::FakeCmd;
 use crate::ext::cmd::CmdOutput;
 use crate::ext::load::FakeLoad;
+use crate::ext::usage::FakeUsage;
 use crate::live::ws::Hub;
 use crate::load::LoadGate;
 use crate::store::agent_status::{self, NewAgentStatus};
@@ -17,6 +18,7 @@ use crate::store::projects::{self, ProjectPatch};
 use crate::store::task_ops::{self, NewTask};
 use crate::store::testutil::{add_task, temp_store};
 use crate::store::{Store, command_ops, jobs, settings as store_settings};
+use crate::usage::UsageGate;
 
 pub const PR: &str = "https://github.com/bot/r/pull/7";
 
@@ -31,6 +33,10 @@ pub struct Fx {
     pub hub: Hub,
     /// The machine's load as the queue reads it: 0 on 8 CPUs unless a test sets it.
     pub load: Arc<FakeLoad>,
+    /// The Claude usage as the queue reads it: unreadable unless a test sets it.
+    pub usage_src: Arc<FakeUsage>,
+    /// The usage gate over `usage_src`; tests call `refresh` on it.
+    pub usage: Arc<UsageGate>,
 }
 
 impl Fx {
@@ -42,7 +48,9 @@ impl Fx {
         let live = hub.subscribe();
         let load = Arc::new(FakeLoad::new(Some(0.0), 8));
         let gate = Arc::new(LoadGate::new(load.clone(), Hub::new()));
-        let svc = Self::service_with(&store, &fake, &hub, dir.path(), gate);
+        let usage_src = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
+        let usage = Arc::new(UsageGate::new(usage_src.clone(), Hub::new()));
+        let svc = Self::service_with(&store, &fake, &hub, dir.path(), gate, usage.clone());
         let fx = Fx {
             dir,
             store,
@@ -51,6 +59,8 @@ impl Fx {
             live,
             hub,
             load,
+            usage_src,
+            usage,
         };
         fx.set(&[("max_reviewers", 1)]);
         fx
@@ -63,7 +73,7 @@ impl Fx {
         hub: &Hub,
         dir: &std::path::Path,
     ) -> Arc<ReviewService> {
-        Self::service_with(store, fake, hub, dir, LoadGate::idle())
+        Self::service_with(store, fake, hub, dir, LoadGate::idle(), UsageGate::off())
     }
 
     fn service_with(
@@ -72,6 +82,7 @@ impl Fx {
         hub: &Hub,
         dir: &std::path::Path,
         load: Arc<LoadGate>,
+        usage: Arc<UsageGate>,
     ) -> Arc<ReviewService> {
         let mut cfg = ReviewConfig::for_tests(dir);
         cfg.exe = "/opt/kanbot".into();
@@ -84,6 +95,7 @@ impl Fx {
             cfg,
             dir.join("att"),
             load,
+            usage,
         )
     }
 

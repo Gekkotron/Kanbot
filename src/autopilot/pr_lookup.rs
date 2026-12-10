@@ -1,18 +1,22 @@
 //! The sync's PR and CI lookup (docs/BEHAVIOR.md, A.1.3 step 5), and the one that cannot
 //! succeed: when the board's GitHub account cannot see the card's repository, the sync tries
-//! again only hourly, logs once per try and comments on the card once.
+//! again only hourly, logs once per try and comments on the card once. The merged-PR sweep
+//! (`review/merged.rs`) shares that record: the memo's `pr_denied`.
 
 use std::path::Path;
 
+use rusqlite::Connection;
+
 use super::pr::{PrSources, resolve_pr_url};
-use super::sync::{checkpoint, post_comment};
 use super::{Ctx, es};
+use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::ci::ci_state;
 use crate::domain::time::parse_iso;
 use crate::ext::gh::Gh;
 use crate::store::tasks::Task;
-use crate::store::worker_sync::SyncMemo;
+use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
+use crate::store::{self, task_ops};
 
 /// Seconds between two lookups once the repository was found invisible.
 pub const RETRY_SECS: i64 = 3600;
@@ -49,6 +53,42 @@ pub fn comment(gh_user: Option<&str>, err: &str) -> String {
          the board with KANBAN_GH_USER set to an account that can see it. Until then the sync \
          tries again once an hour."
     )
+}
+
+/// Record that the account was refused the card's repository at `now`: the memo's
+/// `pr_denied` restarts the hour (a card without a memo gets one). The first refusal of an
+/// episode (no denial on record) also comments once, as `actor`. Returns whether it
+/// commented.
+pub fn record_denial(
+    conn: &Connection,
+    task_id: &str,
+    now: &str,
+    gh_user: Option<&str>,
+    err: &str,
+    actor: &str,
+) -> store::Result<bool> {
+    let mut memo = worker_sync::get(conn, task_id)?.unwrap_or_else(|| SyncMemo {
+        task_id: task_id.into(),
+        ..Default::default()
+    });
+    let first = memo.pr_denied.is_none();
+    if first {
+        task_ops::comment(conn, task_id, &comment(gh_user, err), actor)?;
+    }
+    memo.pr_denied = Some(now.into());
+    worker_sync::put(conn, &memo)?;
+    Ok(first)
+}
+
+/// Forget the card's denial: a lookup worked.
+pub fn clear_denial(conn: &Connection, task_id: &str) -> store::Result<()> {
+    match worker_sync::get(conn, task_id)? {
+        Some(mut memo) if memo.pr_denied.is_some() => {
+            memo.pr_denied = None;
+            worker_sync::put(conn, &memo)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What the lookup leaves for this pass: the PR, its number, the CI state, and when the
@@ -93,11 +133,10 @@ pub fn lookup(
                  next try in 1 h: {e}",
                 w.task_id
             );
-            if memo.pr_denied.is_none() {
-                post_comment(ctx, &w.task_id, &comment(ctx.cfg.gh_user.as_deref(), &e))?;
-                let at = now.to_string();
-                checkpoint(ctx, &w.task_id, move |m| m.pr_denied = Some(at)).map_err(es)?;
-            }
+            let user = ctx.cfg.gh_user.as_deref();
+            ctx.store
+                .write(|tx| record_denial(tx, &w.task_id, now, user, &e, SYNC_ACTOR))
+                .map_err(es)?;
             Ok(last(Some(now.to_string())))
         }
         Err(e) => {

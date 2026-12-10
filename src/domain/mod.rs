@@ -18,6 +18,7 @@ pub mod settings;
 pub mod status;
 pub mod stopped;
 pub mod time;
+pub mod usage;
 pub mod worker;
 pub mod zone;
 

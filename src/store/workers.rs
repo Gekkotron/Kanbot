@@ -24,6 +24,8 @@ pub struct Worker {
     pub worktree_cleanup: Option<String>,
     pub cleanup_checked: Option<String>,
     pub gone_since: Option<String>,
+    /// The model the worker was launched with; `None` for the provider's default.
+    pub model: Option<String>,
 }
 
 /// The fields of a row to insert.
@@ -66,7 +68,7 @@ impl NewWorker {
 }
 
 pub(super) const COLUMNS: &str = "id, task_id, project_id, label, worktree, branch, target, pr, state, \
-                       started, ended, released_by, worktree_cleanup, cleanup_checked, gone_since";
+                       started, ended, released_by, worktree_cleanup, cleanup_checked, gone_since, model";
 
 /// Insert a row; returns its id.
 pub fn insert(conn: &Connection, w: &NewWorker) -> Result<i64> {
@@ -158,6 +160,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Worker> {
         worktree_cleanup: r.get(12)?,
         cleanup_checked: r.get(13)?,
         gone_since: r.get(14)?,
+        model: r.get(15)?,
     })
 }
 
@@ -181,6 +184,7 @@ mod tests {
         assert_eq!(got.worktree.as_deref(), Some("/wt/a"));
         assert_eq!(got.state, WorkerState::Running);
         assert_eq!(got.gone_since, None);
+        assert_eq!(got.model, None);
     }
 
     #[test]

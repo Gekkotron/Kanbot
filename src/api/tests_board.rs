@@ -144,7 +144,7 @@ async fn agents_lists_workers_jobs_and_counts() {
         .unwrap();
     let (code, body) = h.get("/api/agents").await;
     assert_eq!(code, StatusCode::OK);
-    assert_eq!(keys(&body), ["workers", "jobs", "counts", "hold"]);
+    assert_eq!(keys(&body), ["workers", "jobs", "counts", "hold", "usage"]);
     let ids: Vec<_> = body["workers"]
         .as_array()
         .unwrap()

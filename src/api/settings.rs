@@ -29,6 +29,9 @@ pub fn settings_public(s: &Settings, load: &LoadGate) -> Value {
         "max_workers_per_project": s.max_workers_per_project,
         "max_reviewers": s.max_reviewers,
         "max_load": load.max_load(s),
+        "usage_hold_5h": s.usage_hold_5h,
+        "usage_hold_week": s.usage_hold_week,
+        "usage_pace": s.usage_pace,
         "autopilot_enabled": s.autopilot_enabled,
     })
 }
@@ -50,6 +53,9 @@ struct SettingsUpdate {
     max_workers_per_project: Option<i64>,
     max_reviewers: Option<i64>,
     max_load: Option<i64>,
+    usage_hold_5h: Option<i64>,
+    usage_hold_week: Option<i64>,
+    usage_pace: Option<bool>,
     autopilot_enabled: Option<bool>,
 }
 
@@ -71,6 +77,14 @@ pub async fn patch_settings(
     if let Some(v) = req.max_load {
         check_range("body", "max_load", v, 0, MAX_LOAD_LIMIT)?;
     }
+    for (name, v) in [
+        ("usage_hold_5h", req.usage_hold_5h),
+        ("usage_hold_week", req.usage_hold_week),
+    ] {
+        if let Some(v) = v {
+            check_range("body", name, v, 0, 100)?;
+        }
+    }
     state
         .blocking(move |st| {
             let before = st.store.read(store_settings::current)?;
@@ -83,6 +97,17 @@ pub async fn patch_settings(
             }
             if let Some(n) = req.max_load {
                 values.push(("max_load", n));
+            }
+            for (k, v) in [
+                ("usage_hold_5h", req.usage_hold_5h),
+                ("usage_hold_week", req.usage_hold_week),
+            ] {
+                if let Some(n) = v {
+                    values.push((k, n));
+                }
+            }
+            if let Some(on) = req.usage_pace {
+                values.push(("usage_pace", i64::from(on)));
             }
             let after = st.store.write(|tx| {
                 store_settings::update_settings(tx, &values)?;
@@ -97,15 +122,18 @@ pub async fn patch_settings(
                 // A new limit holds or releases at once; the review tick drains the queue.
                 st.load.check(&after);
             }
+            let usage_changed = after.usage_limits() != before.usage_limits();
             let caps_changed = after.max_workers_total != before.max_workers_total
                 || after.max_workers_per_project != before.max_workers_per_project
-                || load_changed;
+                || load_changed
+                || usage_changed;
             if turned_on || caps_changed {
                 st.hooks.wake_dispatcher();
             }
-            if req
-                .autopilot_enabled
-                .is_some_and(|on| on != before.autopilot_enabled)
+            if usage_changed
+                || req
+                    .autopilot_enabled
+                    .is_some_and(|on| on != before.autopilot_enabled)
             {
                 st.publish(json!({"type": "autopilot"}));
             }

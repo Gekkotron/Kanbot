@@ -24,8 +24,13 @@ pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[
     ),
     (
         "/api/system/update",
-        "Kanbot only (docs/BEHAVIOR.md): agent-kanban has no self-update route to record; \
-         src/api/tests_update.rs covers it",
+        "Kanbot only (docs/ARCHITECTURE.md, Update Kanbot in Settings): agent-kanban has no \
+         such route to record; src/api/tests_update.rs covers it",
+    ),
+    (
+        "/api/usage",
+        "Kanbot only (docs/BEHAVIOR.md A.1.6): agent-kanban has no such route; \
+         src/api/tests_usage.rs covers it",
     ),
     (
         "/api/tasks/{id}/worker/log",

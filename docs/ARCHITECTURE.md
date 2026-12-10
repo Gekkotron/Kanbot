@@ -100,6 +100,7 @@ src/
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
+  usage.rs                the usage gate: Claude subscription usage holds or slows new work
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -128,6 +129,7 @@ src/
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
+    usage.rs              usage gate rules: hold, pace cap, the usage answer parsed
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
     mod.rs                pool, `BEGIN IMMEDIATE` tx helper
@@ -158,6 +160,7 @@ src/
     mod.rs                `AppState`, router assembly
     errors.rs             one error type -> status + `{"detail": ...}`
     actor.rs              `X-Kanban-Actor` and the HTTP-MCP guard
+    guard.rs              Host and Origin check (DNS rebinding, cross-site POST)
     board.rs              board, snapshots, tail kick
     tasks.rs              card routes: read, create, patch, move, comment, ...
     task_extras.rs        links, blockers, agent status
@@ -171,6 +174,7 @@ src/
     review.rs             `POST /api/tasks/{id}/review`
     settings_review.rs    `GET/PATCH /api/settings/review`: providers, write-only keys
     stats.rs              `GET /api/stats`
+    usage.rs              `GET /api/usage`: the usage gate
     system.rs             `/api/system/*`: claude login helpers, native pickers
     system_update.rs      `/api/system/update`: start the self-update, report it
     worker_log.rs         `GET /api/tasks/{id}/worker/log`
@@ -202,6 +206,7 @@ src/
     plan.rs               pure core of the sync: worker state, plan per card
     pr.rs                 the one pr_url resolver
     pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
+                          (the denial record the merged-PR sweep shares)
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -216,6 +221,7 @@ src/
     forced.rs             forced start requests
     start.rs              claim, brief, create
     launch.rs             the two-step worker start
+    model.rs              the worker's model from the card's size
     brief.rs              `templates/worker-brief.md`, filled
     backoff.rs            back-off after a failed start
     awake.rs              sleep assertion while workers run
@@ -268,6 +274,7 @@ src/
     gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot
     load.rs               the 1-minute load average and the CPU count (no process; faked in tests)
+    usage.rs              Claude usage: the login token (keychain or file), then `curl` the usage endpoint
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
     claude_auth.rs        binary lookup, auth
@@ -420,9 +427,12 @@ one is active, it runs once more after it.
    - **Locate.** The worktree path from the answer, else from `se workspace list --json`
      (the project's item with `worktree == <name>`, read up to 3 times, 1 s apart), which
      also gives the branch.
-   - **Launch.** `se layout run tabs --worktree <path> --provider claude --label "<label>"
-     --prompt "<brief text>" --output json` (its `--from-file` takes a JSON-lines layout, not
-     a prompt). A worktree of that name left by an earlier attempt is reused. A transient
+   - **Launch.** `se layout run tabs --worktree <path> --provider claude [--model <model>]
+     --label "<label>" --prompt "<brief text>" --output json` (its `--from-file` takes a
+     JSON-lines layout, not a prompt). The model follows the card's size, to spend fewer
+     tokens on small cards (`autopilot/model.rs`, `KANBAN_WORKER_MODELS`: S haiku, M sonnet,
+     L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else the provider's
+     default. The row keeps the model, and a resumed worker gets the same one. A worktree of that name left by an earlier attempt is reused. A transient
      `se` error launches again in the same worktree after 5, 10 and 20 s. A launch failure
      that remains blocks the card and stops the pass: the launch is the same for every card.
    - **On success:** store the worktree path, the target (`stable_target_id`) and the branch
@@ -503,6 +513,8 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   whose PR it merges or finds merged, so a PR a person merges after `needs your merge` would
   leave its card in Testing. The 60 s sweep reads the project PR of every Testing and UAT card
   with no review job and moves the merged ones to Done; the sync's worktree cleanup follows.
+  A repository the GitHub account cannot see is read hourly, sharing the sync's memo
+  `pr_denied` (`autopilot/pr_lookup.rs`).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
 - **CI watch** (`review/waiting.rs`, `review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review
   waits for green CI and the CI fix round only runs inside a review, so a PR that is not green

@@ -4,6 +4,7 @@ import { catchUpBoard } from "./board.js";
 import { $, $$, state, api, toast, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
+import { usageLine, usageNotice } from "./usage.js";
 
 // ----------------------------------------------------------- Agents panel
 
@@ -26,7 +27,8 @@ export function renderAgentsButton(data) {
   const needs = c.needs_me || 0;
   const st = needs > 0 ? "needs" : n > 0 ? "running" : "idle";
   btn.dataset.state = st;
-  const held = holdTitle(data.hold);
+  const held = holdTitle(data.hold) ||
+    (data.usage?.hold ? `New workers and reviews wait: ${data.usage.hold}` : "");
   btn.dataset.held = held ? "1" : "";
   btn.querySelector(".agents-btn__label").textContent =
     (st === "needs" ? `${needs} needs you` : st === "running" ? `${n} running` : "idle") +
@@ -48,8 +50,12 @@ export function renderAgentsPanel(data) {
   }
   const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   const parts = [];
+  const line = usageLine(data.usage);
+  if (line) parts.push(`<div class="agents__usage">${escapeHTML(line)}</div>`);
   const notice = holdNotice(data.hold);
   if (notice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(notice)}</div>`);
+  const unotice = usageNotice(data.usage);
+  if (unotice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(unotice)}</div>`);
 
   const ws = data.workers || [];
   parts.push(`<section class="agents__sec"><h3>Workers</h3>` + (ws.length ? ws.map((w) => {

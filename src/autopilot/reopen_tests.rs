@@ -26,6 +26,7 @@ fn released(state: WorkerState) -> Worker {
         worktree_cleanup: None,
         cleanup_checked: None,
         gone_since: None,
+        model: None,
     }
 }
 
