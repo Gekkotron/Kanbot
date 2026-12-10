@@ -331,8 +331,8 @@ pub fn update_fields(conn: &Connection, id: &str, patch: &TaskPatch, actor: &str
         notes.push(if *show {
             format!(
                 "{col}: {} → {}",
-                current[i].as_deref().unwrap_or("None"),
-                new.as_deref().unwrap_or("None")
+                shown(current[i].as_deref()),
+                shown(new.as_deref())
             )
         } else {
             (*col).to_string()
@@ -350,6 +350,15 @@ pub fn update_fields(conn: &Connection, id: &str, patch: &TaskPatch, actor: &str
         (None, None),
         Some(&notes.join("; ")),
     )
+}
+
+/// A value in an update note: `None` when absent, `—` when blank (a card not sized yet).
+fn shown(value: Option<&str>) -> &str {
+    match value {
+        None => "None",
+        Some("") => "—",
+        Some(v) => v,
+    }
 }
 
 /// Hide a card from the board (or bring it back) without changing its status. No-op when
