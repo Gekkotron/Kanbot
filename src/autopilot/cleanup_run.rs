@@ -8,12 +8,13 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::cleanup::{self, FINAL, Outcome};
+use super::cleanup_retry::Verdict;
 use super::pr::{PrSources, all_pr_urls, known_pr_url};
 use super::sync::post_comment;
 use super::{Ctx, basename, es};
 use crate::ext::gh::Gh;
 use crate::ext::git;
-use crate::ext::se::{WORKTREE_TIMEOUT, workspace_items};
+use crate::ext::se::{WORKTREE_TIMEOUT, is_transient, workspace_items};
 use crate::store::tasks::{self, Task};
 use crate::store::workers::Worker;
 use crate::store::{projects, worker_ops};
@@ -84,7 +85,8 @@ fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
 
 /// Clean up every pending released worktree. Returns `(card, worktree name, result)` for
 /// each result that changed. A `closed` or `failed` result is looked at again after an
-/// hour and reported only when it changes.
+/// hour and reported only when it changes. A first attempt that fails on a transient `se`
+/// error is tried again quietly, with back-off, before it is reported as `failed`.
 pub fn cleanup_released(
     ctx: &Ctx,
     gh: &Gh,
@@ -98,6 +100,9 @@ pub fn cleanup_released(
     let mut repos: Option<HashMap<String, String>> = None;
     let mut items: Option<Result<Vec<Value>, String>> = None;
     for w in pending {
+        if ctx.cleanup_retry.waiting(w.id, now) {
+            continue;
+        }
         let wt = w.worktree.clone().unwrap_or_default();
         let name = basename(&wt);
         let seen = w.worktree_cleanup.clone();
@@ -160,7 +165,7 @@ pub fn cleanup_released(
         let outcome = cleanup::evaluate(&wt, repo, items, &card.status, seen.as_deref(), || {
             merged_on_github(gh, &w, &card)
         });
-        let (mut result, reason) = match outcome {
+        let (mut result, mut reason) = match outcome {
             Outcome::Result(r, why) => (r, why),
             Outcome::Act {
                 action,
@@ -172,6 +177,20 @@ pub fn cleanup_released(
         };
         if seen.as_deref() == Some("closed") && result == "failed" {
             result = "closed";
+        }
+        if seen.is_none() && result == "failed" && is_transient(&reason) {
+            match ctx.cleanup_retry.failed(w.id, now) {
+                Verdict::Later(n) => {
+                    tracing::warn!(
+                        "sync: {}: worktree {name} cleanup failed ({reason}), try {n}, again later",
+                        w.task_id
+                    );
+                    continue;
+                }
+                Verdict::GiveUp(n) => reason = format!("{reason} (tried {n} times)"),
+            }
+        } else {
+            ctx.cleanup_retry.clear(w.id);
         }
         ctx.store
             .write(|tx| worker_ops::record_cleanup(tx, w.id, &wt, seen.as_deref(), result, now))
@@ -205,3 +224,7 @@ mod tests;
 #[cfg(test)]
 #[path = "cleanup_force_tests.rs"]
 mod force_tests;
+
+#[cfg(test)]
+#[path = "cleanup_retry_tests.rs"]
+mod retry_tests;
