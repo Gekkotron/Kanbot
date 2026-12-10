@@ -36,10 +36,12 @@ pub mod worker_sync;
 pub mod workers;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use scheduled_thread_pool::ScheduledThreadPool;
 
 use crate::domain::Invalid;
 
@@ -49,6 +51,18 @@ pub use migrate::{DefaultProject, SCHEMA_VERSION};
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Most connections one process keeps open.
 const POOL_MAX: u32 = 8;
+
+/// The r2d2 helper threads, shared by every store in the process. Without it each pool
+/// starts three threads of its own, and many open stores (parallel tests) exhaust the
+/// per-process thread limit on macOS.
+static POOL_THREADS: LazyLock<Arc<ScheduledThreadPool>> = LazyLock::new(|| {
+    Arc::new(
+        ScheduledThreadPool::builder()
+            .num_threads(3)
+            .thread_name_pattern("r2d2-worker-{}")
+            .build(),
+    )
+});
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
@@ -131,6 +145,7 @@ impl Store {
         let pool = r2d2::Pool::builder()
             .max_size(POOL_MAX)
             .min_idle(Some(1))
+            .thread_pool(Arc::clone(&POOL_THREADS))
             .build(manager)?;
         let store = Store {
             pool,
