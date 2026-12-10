@@ -1,11 +1,15 @@
 //! Waiting for CI in the review runner (docs/BEHAVIOR.md, A.2.3, `_wait_ci`). A failing
 //! job that never got a runner is a GitHub outage, not a code failure: it is re-run, at
-//! most [`MAX_RUNNER_RERUNS`] times per run, and never handed to a fix round.
+//! most [`MAX_RUNNER_RERUNS`] times per run, and never handed to a fix round. A job still
+//! queued with no runner after [`QUEUED_NO_RUNNER_SEC`] is the same outage: it is
+//! cancelled and re-run on that budget (T-557).
+
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
 use super::flow::{CI_DEADLINE_SEC, EXIT_RETRY_LATER, Flow, POLL_SEC, RERUN_GRACE_SEC, Run, Stop};
-use crate::domain::ci::{actions_job, ci_state_buckets, failing, never_ran};
+use crate::domain::ci::{actions_job, ci_state_buckets, failing, never_ran, queued_no_runner};
 
 const FAILURE_TEXT_CHARS: usize = 3000;
 /// Re-runs of CI jobs that never got a runner, per review run.
@@ -15,11 +19,40 @@ pub const NO_RUNNER_BLOCK: &str = "review: CI never got a GitHub runner (runner 
 /// After the run's own push, how long a PR that never had checks still waits for them to
 /// register before `none` is final (T-518).
 pub const NO_CHECKS_GRACE_SEC: f64 = 120.0;
+/// How long every pending check must have been queued with no runner before the run takes
+/// it as a runner outage and cancels it to re-run it (T-557).
+pub const QUEUED_NO_RUNNER_SEC: f64 = 600.0;
 
-/// Failing checks that never got a runner: their names and the runs to re-run.
+/// Checks that never got a runner: their names and the runs to re-run (or cancel).
+#[derive(Default)]
 struct NeverRan {
     names: Vec<String>,
     runs: Vec<i64>,
+}
+
+impl NeverRan {
+    fn add(&mut self, check: &Value, run: i64) {
+        let name = check.get("name").and_then(Value::as_str).unwrap_or("?");
+        self.names.push(name.to_string());
+        if !self.runs.contains(&run) {
+            self.runs.push(run);
+        }
+    }
+}
+
+/// What one CI wait knows of its pending checks (T-557).
+#[derive(Default)]
+struct Queued {
+    /// When each pending check (by link) was first seen pending.
+    since: HashMap<String, f64>,
+    /// Pending checks whose job has a runner: waited on, never read again.
+    running: HashSet<String>,
+    /// Runs this wait cancelled: their re-run was already counted.
+    cancelled: Vec<i64>,
+}
+
+fn link(check: &Value) -> &str {
+    check.get("link").and_then(Value::as_str).unwrap_or("")
 }
 
 impl Run<'_> {
@@ -32,6 +65,7 @@ impl Run<'_> {
     pub(super) fn wait_ci(&mut self) -> Flow<(&'static str, Vec<Value>)> {
         let mut deadline = self.t.clock.now() + CI_DEADLINE_SEC;
         let mut grace_until: Option<f64> = None;
+        let mut queued = Queued::default();
         loop {
             self.check_deadline()?;
             let pr = self.fresh_pr()?;
@@ -57,7 +91,15 @@ impl Run<'_> {
                     continue;
                 }
                 if let Some(never) = self.never_ran(&checks) {
-                    self.rerun_never_ran(&never)?;
+                    if !queued.cancelled.is_empty()
+                        && never.runs.iter().all(|r| queued.cancelled.contains(r))
+                    {
+                        // Its own cancel: that re-run was counted then.
+                        queued.cancelled.retain(|r| !never.runs.contains(r));
+                        self.rerun_runs(&never.runs);
+                    } else {
+                        self.rerun_never_ran(&never)?;
+                    }
                     let now = self.t.clock.now();
                     grace_until = Some(now + RERUN_GRACE_SEC);
                     deadline = now + CI_DEADLINE_SEC;
@@ -75,7 +117,9 @@ impl Run<'_> {
             if state == "success" || state == "none" {
                 return Ok((state, checks));
             }
-            if self.t.clock.now() >= deadline {
+            if state == "pending" && self.cancel_queued(&mut queued, &checks)? {
+                deadline = self.t.clock.now() + CI_DEADLINE_SEC;
+            } else if self.t.clock.now() >= deadline {
                 self.say("review: CI still pending after 30 min, click Review & merge to retry");
                 return Err(Stop::Exit(EXIT_RETRY_LATER));
             }
@@ -92,13 +136,9 @@ impl Run<'_> {
     /// `Some` when every failing check is an Actions job with no runner and no steps. A
     /// check of another CI, or a job that cannot be read, is a real failure.
     fn never_ran(&self, checks: &[Value]) -> Option<NeverRan> {
-        let mut never = NeverRan {
-            names: Vec::new(),
-            runs: Vec::new(),
-        };
+        let mut never = NeverRan::default();
         for check in failing(checks) {
-            let link = check.get("link").and_then(Value::as_str).unwrap_or("");
-            let (run, job) = actions_job(link)?;
+            let (run, job) = actions_job(link(check))?;
             match self.t.gh.job(&self.url, job) {
                 Ok(j) if never_ran(&j) => {}
                 Ok(_) => return None,
@@ -107,13 +147,84 @@ impl Run<'_> {
                     return None;
                 }
             }
-            let name = check.get("name").and_then(Value::as_str).unwrap_or("?");
-            never.names.push(name.to_string());
-            if !never.runs.contains(&run) {
-                never.runs.push(run);
-            }
+            never.add(check, run);
         }
         (!never.names.is_empty()).then_some(never)
+    }
+
+    /// With CI pending: when every pending check is an Actions job queued with no runner
+    /// for [`QUEUED_NO_RUNNER_SEC`] (the other checks are done, or CI would be failing),
+    /// cancel its runs to re-run them, on the [`MAX_RUNNER_RERUNS`] budget, and return true;
+    /// Block once that budget is spent. A job with a runner is waited on as usual.
+    fn cancel_queued(&mut self, q: &mut Queued, checks: &[Value]) -> Flow<bool> {
+        let now = self.t.clock.now();
+        let pending: Vec<&Value> = checks
+            .iter()
+            .filter(|c| c.get("bucket").and_then(Value::as_str) == Some("pending"))
+            .collect();
+        q.since.retain(|l, _| pending.iter().any(|c| link(c) == l));
+        for check in &pending {
+            q.since.entry(link(check).to_string()).or_insert(now);
+        }
+        let waited = |c: &&Value| q.since[link(c)] + QUEUED_NO_RUNNER_SEC <= now;
+        if pending.is_empty()
+            || !pending.iter().all(waited)
+            || pending.iter().any(|c| q.running.contains(link(c)))
+        {
+            return Ok(false);
+        }
+        let mut stuck = NeverRan::default();
+        for check in &pending {
+            let Some((run, job)) = actions_job(link(check)) else {
+                return Ok(false);
+            };
+            match self.t.gh.job(&self.url, job) {
+                Ok(j) if queued_no_runner(&j) => stuck.add(check, run),
+                Ok(j) => {
+                    if !never_ran(&j) {
+                        q.running.insert(link(check).to_string());
+                    }
+                    return Ok(false);
+                }
+                Err(e) => {
+                    self.log(&format!("could not read CI job {job}: {e}"));
+                    return Ok(false);
+                }
+            }
+        }
+        let names = stuck.names.join(", ");
+        if self.runner_reruns >= MAX_RUNNER_RERUNS {
+            return Err(Stop::Block(format!(
+                "{NO_RUNNER_BLOCK} after {MAX_RUNNER_RERUNS} re-runs: {names}"
+            )));
+        }
+        self.runner_reruns += 1;
+        for run in &stuck.runs {
+            if let Err(e) = self.t.gh.cancel_run(&self.url, *run) {
+                self.log(&format!("could not cancel CI run {run}: {e}"));
+            }
+            q.cancelled.push(*run);
+        }
+        for check in &pending {
+            q.since.insert(link(check).to_string(), now);
+        }
+        let it = if stuck.names.len() == 1 { "it" } else { "them" };
+        self.say(&format!(
+            "review: {names} waited over {} min in the queue with no GitHub runner, cancelling \
+and re-running {it} ({} of {MAX_RUNNER_RERUNS})",
+            (QUEUED_NO_RUNNER_SEC / 60.0) as u32,
+            self.runner_reruns
+        ));
+        Ok(true)
+    }
+
+    /// `gh run rerun <run> --failed` for each run; a refusal is logged.
+    fn rerun_runs(&self, runs: &[i64]) {
+        for run in runs {
+            if let Err(e) = self.t.gh.rerun_run(&self.url, *run) {
+                self.log(&format!("could not re-run CI run {run}: {e}"));
+            }
+        }
     }
 
     /// Re-run the runs of jobs that never got a runner, with a card comment; Block once
@@ -126,11 +237,7 @@ impl Run<'_> {
             )));
         }
         self.runner_reruns += 1;
-        for run in &never.runs {
-            if let Err(e) = self.t.gh.rerun_run(&self.url, *run) {
-                self.log(&format!("could not re-run CI run {run}: {e}"));
-            }
-        }
+        self.rerun_runs(&never.runs);
         let it = if never.names.len() == 1 { "it" } else { "them" };
         self.say(&format!(
             "review: {names} never got a GitHub runner (no steps ran), re-running {it} ({} of \
@@ -159,3 +266,7 @@ impl Run<'_> {
 #[cfg(test)]
 #[path = "ci_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ci_queued_tests.rs"]
+mod queued_tests;
