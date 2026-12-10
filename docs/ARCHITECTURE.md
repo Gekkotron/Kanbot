@@ -242,6 +242,7 @@ src/
     cli.rs                `kanbot review <card> <button|auto>`
     core.rs               pure: prompts, verdict, comment texts
     flow.rs               green CI, review, fix rounds, merge or block
+    rereview.rs           which review a round runs: full, or only the fix since the last round
     clock.rs              time for the runner, faked in tests
     ci.rs                 waiting for CI, re-running jobs that never got a runner
     fix.rs                fix rounds
