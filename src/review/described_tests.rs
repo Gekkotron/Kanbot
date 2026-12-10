@@ -283,3 +283,94 @@ fn a_described_pr_already_merged_ends_in_done_in_the_same_tick() {
         .unwrap();
     assert_eq!(task.status, "done");
 }
+
+// --- only record cards: a PR cited by a worked card is context, not its PR ------------------
+
+const CITED: &str = "follow-up of https://github.com/bot/r/pull/2";
+
+fn agent_status_without_pr(fx: &Fx, id: &str) {
+    fx.store
+        .write(|tx| {
+            let s = crate::store::agent_status::NewAgentStatus {
+                state: "idle".into(),
+                ci: "none".into(),
+                ..Default::default()
+            };
+            crate::store::agent_status::set(tx, id, &s, "worker").map(|_| ())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_card_with_an_agent_status_is_left_alone() {
+    let fx = Fx::new();
+    // The worker moved to Testing and links its PR right after.
+    let id = card(&fx, "testing", CITED);
+    agent_status_without_pr(&fx, &id);
+    assert!(fx.svc.link_described_prs().is_empty());
+    assert!(pr_links(&fx, &id).is_empty());
+    assert!(review_comments(&fx, &id).is_empty());
+}
+
+#[test]
+fn a_card_with_a_worker_row_is_left_alone() {
+    let fx = Fx::new();
+    let id = card(&fx, "testing", CITED);
+    fx.store
+        .write(|tx| {
+            let w = crate::store::workers::NewWorker::claim(&id, "default", "2026-01-01T00:00:00");
+            crate::store::workers::insert(tx, &w).map(|_| ())
+        })
+        .unwrap();
+    assert!(fx.svc.link_described_prs().is_empty());
+    assert!(pr_links(&fx, &id).is_empty());
+}
+
+#[test]
+fn a_card_that_sat_in_another_column_is_left_alone() {
+    let fx = Fx::new();
+    // Worked on by hand or by an interactive session: no worker row, no agent status.
+    for from in ["backlog", "todo", "in_progress", "blocked", "done"] {
+        let id = card(&fx, from, CITED);
+        fx.store
+            .write(|tx| task_ops::move_to(tx, &id, "testing", "tester", None, None, None))
+            .unwrap();
+        assert!(fx.svc.link_described_prs().is_empty(), "{from}");
+        assert!(pr_links(&fx, &id).is_empty(), "{from}");
+    }
+}
+
+#[test]
+fn a_record_card_moved_between_testing_and_uat_is_still_linked() {
+    let fx = Fx::new();
+    let id = card(&fx, "testing", "PR #2: https://github.com/bot/r/pull/2");
+    fx.store
+        .write(|tx| task_ops::move_to(tx, &id, "uat", "tester", None, None, None))
+        .unwrap();
+    assert_eq!(fx.svc.link_described_prs(), vec![id.clone()]);
+    assert_eq!(pr_links(&fx, &id), vec![MINE.to_string()]);
+}
+
+#[test]
+fn a_merged_pr_cited_by_a_worked_card_does_not_close_it() {
+    let fx = Fx::new();
+    fx.fake
+        .on("gh auth token --user bot", CmdOutput::ok("tok\n"));
+    fx.fake.on(
+        &format!("gh pr view {MINE} --json state"),
+        CmdOutput::ok(r#"{"state":"MERGED"}"#),
+    );
+    let id = card(&fx, "in_progress", CITED);
+    fx.store
+        .write(|tx| task_ops::move_to(tx, &id, "testing", "worker", None, None, None))
+        .unwrap();
+    // The order of the 60 s sweep (review/serve.rs).
+    assert!(fx.svc.link_described_prs().is_empty());
+    assert!(fx.svc.sweep_merged_prs().is_empty());
+    let task = fx
+        .store
+        .read(|c| tasks::get_required(c, &fx.svc.att_dir, &id, Some(0)))
+        .unwrap();
+    assert_eq!(task.status, "testing");
+    assert!(pr_links(&fx, &id).is_empty());
+}

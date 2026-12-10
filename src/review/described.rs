@@ -4,12 +4,17 @@
 //! agent status and the links, so such a card stays in its column for good. Each 60 s sweep,
 //! on every project, links that PR; the CI sweep, the review and the merged-PR check then
 //! treat the card like any other.
+//!
+//! Only record cards get it: a card an agent or a person worked on may cite a PR as context
+//! ("follow-up of <url>"), and linking that one would let the merged-PR sweep close the card,
+//! or the auto review merge a PR that is not the card's. See [`is_record`].
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use regex::Regex;
+use rusqlite::Connection;
 use serde_json::json;
 
 use super::auto::pr_url_for;
@@ -17,7 +22,7 @@ use super::queue::ReviewService;
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::ext::checkout::ReviewGit;
 use crate::store::tasks::{ListQuery, Task};
-use crate::store::{Result, projects, settings, task_ops, tasks};
+use crate::store::{Result, history, projects, settings, task_ops, tasks, workers};
 
 /// The columns whose cards get the PR of their description.
 const WATCHED: [&str; 2] = ["testing", "uat"];
@@ -51,6 +56,19 @@ pub fn described_pr(text: &str, project_repo: Option<&str>) -> Option<String> {
     }
 }
 
+/// Whether the card is a record of work done elsewhere: no agent ever reported on it (no agent
+/// status, no worker row) and it never sat in a column other than Testing and UAT, so it was
+/// created straight into one of them. Any other card gets its PR from whoever worked on it.
+fn is_record(conn: &Connection, task: &Task) -> Result<bool> {
+    if task.agent.is_some() || workers::current(conn, &task.id)?.is_some() {
+        return Ok(false);
+    }
+    let watched = |s: &Option<String>| s.as_deref().is_none_or(|s| WATCHED.contains(&s));
+    Ok(history::for_task(conn, &task.id, None)?
+        .iter()
+        .all(|row| watched(&row.from_status) && watched(&row.to_status)))
+}
+
 /// The card comment once its PR is linked.
 fn linked_comment(url: &str) -> String {
     let number = url.rsplit('/').next().unwrap_or("?");
@@ -71,7 +89,8 @@ impl ReviewService {
         }
     }
 
-    /// The watched cards with no PR whose description mentions GitHub, by project path.
+    /// The watched record cards with no PR whose description mentions GitHub, by project
+    /// path.
     fn described_candidates(&self) -> Result<Vec<(Option<String>, Vec<Task>)>> {
         self.store.read(|c| {
             if settings::current(c)?.automation_paused {
@@ -94,7 +113,7 @@ impl ReviewService {
                         let Some(task) = tasks::get(c, &self.att_dir, &listed.id, Some(0))? else {
                             continue;
                         };
-                        if pr_url_for(&task).is_none() {
+                        if pr_url_for(&task).is_none() && is_record(c, &task)? {
                             cards.push(task);
                         }
                     }
@@ -136,14 +155,17 @@ impl ReviewService {
         Ok(linked)
     }
 
-    /// Add the `pr` link and say so on the card; `false` when it got a PR or left its
-    /// column meanwhile.
+    /// Add the `pr` link and say so on the card; `false` when it got a PR, left its column
+    /// or was taken by an agent meanwhile.
     fn link_pr(&self, task: &Task, url: &str) -> Result<bool> {
         let added = self.store.write(|tx| {
             let Some(now) = tasks::get(tx, &self.att_dir, &task.id, Some(0))? else {
                 return Ok(false);
             };
-            if now.status != task.status || now.archived_at.is_some() || pr_url_for(&now).is_some()
+            if now.status != task.status
+                || now.archived_at.is_some()
+                || pr_url_for(&now).is_some()
+                || !is_record(tx, &now)?
             {
                 return Ok(false);
             }

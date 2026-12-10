@@ -557,7 +557,10 @@ parts come from variables, not constants:
 - Kanbot: PR in the description (`review/described.rs`). Each 60 s sweep, before the merged-PR
   sweep and the GitHub sweep, while automation is not paused, looks at every unarchived Testing
   and UAT card of every (unarchived) project, Auto-merge or not, that has no PR (no agent status
-  `pr_url`, no `pr` link). If its description names exactly one GitHub PR URL
+  `pr_url`, no `pr` link) and is a record card: no agent status row, no `workers` row, and no
+  history row naming a column other than Testing or UAT (it was created straight into one of
+  them). A card an agent or a person worked on may cite a PR only as context, so it is never
+  linked here. If its description names exactly one GitHub PR URL
   (`https://github.com/<o>/<r>/pull/<n>`, cut after the number; the project repo's only when
   the origin of the project path is known, any repo otherwise), the sweep adds it as a `pr`
   link and comments (actor `agent:review`) `🔗 PR #<n> linked from the description`, then

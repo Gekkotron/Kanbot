@@ -484,7 +484,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   or imported as a record of a PR name it only in their description, and every sweep reads the
   agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR
   and CI sweeps, on every project, the 60 s sweep links the one PR of the project repo such a
-  description names; those sweeps and the review then handle the card as usual.
+  description names; those sweeps and the review then handle the card as usual. Only record
+  cards get it (no agent status, no worker row, never in a column other than Testing or UAT):
+  a card someone worked on may cite a PR as context, and linking that one would let the
+  merged-PR sweep close the card.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 
