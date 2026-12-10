@@ -29,6 +29,7 @@ Kanbot-specific behavior in one place:
 | Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 | Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
+| Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
 ---
@@ -83,8 +84,9 @@ Kanbot-specific behavior in one place:
 - While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
   dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
   enabled and due, a pass runs unless that kind is already running.
-- Review sweep (`sweep_github_ci`): every 60 s regardless of `autopilot_enabled` (Auto-merge is
-  a per-project opt-in; the sweep itself honors `automation_paused`).
+- Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
+  (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
+  (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`. Each record publishes live
@@ -535,6 +537,21 @@ parts come from variables, not constants:
   `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
   or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
   commented on.
+- Kanbot: merged on GitHub (`review/merged.rs`, `sweep_merged_prs`). A review moves a card to
+  Done only when it merges the PR or finds it merged, so a PR a person merges on GitHub (the end
+  of `🛡 ... needs your merge`) would leave its card in Testing. Each 60 s sweep, unless
+  `automation_paused` is set or `KANBAN_GH_USER` is unset: every unarchived card of any project
+  in `testing` or `uat` with a PR and no review job (`builtin:review`) queued or running (that
+  review finds a merged PR itself, A.2.3 step 5). Its PR is the one the review would take (A.2.3
+  step 2): candidates are the agent status's `pr_url`, then every `pr` link; when the project's
+  origin is a known GitHub repo (`git -C <path> remote get-url origin`, read once per project
+  per sweep) the first candidate of that repo, else the first candidate; none, or not a GitHub
+  PR URL -> skipped. So a card with PRs in two repos counts as merged only when the project
+  repo's PR is. `gh pr view <url> --json state` == `MERGED` (an error or another state changes
+  nothing) -> move `<column> -> done` (`expected_from` = that column, actor `agent:review`,
+  comment `✅ PR #N was merged on GitHub`); a card moved meanwhile is left. Cards in other
+  columns are never read (the Blocked column has the Recheck button, A.2.9). The worktree is
+  then cleaned up by the sync as for a board merge (A.1.7: card done, PR merged).
 - Job keys: `REVIEW_KEY="builtin:review"` keys the job queue and run counters;
   `AUTO_KEY="builtin:review-auto"` only keys the `rule_firings` dedupe. Persisted review jobs
   survive a restart (A.2.2); a job queued under `builtin:review` by an agent-kanban server also

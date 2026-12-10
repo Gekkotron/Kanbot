@@ -213,13 +213,14 @@ src/
     mod.rs                `Mode`, pending brief path
     queue.rs              jobs: one per card, FIFO, cap, restart re-attach
     start.rs              first phase: which card, which PR
-    serve.rs              queue loop, CI sweep
+    serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
     requeue.rs            a review lost at a restart
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
+    merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
     manual.rs             Review button modes besides Review & merge
     ondemand.rs           Review only, Fix now, Force
     cli.rs                `kanbot review <card> <button|auto>`
@@ -464,6 +465,10 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
   review block is retried at once instead of after its delay, and the rest stay blocked. The
   board shows each blocked card's reason (its latest move into Blocked).
+- **Merged on GitHub** (`review/merged.rs`; BEHAVIOR.md, A.2.1): a review only finishes a card
+  whose PR it merges or finds merged, so a PR a person merges after `needs your merge` would
+  leave its card in Testing. The 60 s sweep reads the project PR of every Testing and UAT card
+  with no review job and moves the merged ones to Done; the sync's worktree cleanup follows.
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
 - **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
   CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.
