@@ -22,8 +22,7 @@ fn review_line_is_the_documented_one() {
     let out = claude(&fake)
         .review(
             Path::new("/wt"),
-            "https://github.com/o/r/pull/7",
-            7,
+            &core::review_prompt("https://github.com/o/r/pull/7", 7),
             dir.path(),
             1,
         )
