@@ -1,6 +1,6 @@
 /* The Statistics dialog: tiles, daily chart, per-project table and review tokens by card. */
 
-import { $, $$, LS, lsGet, state, api, escapeHTML } from "./core.js";
+import { $, $$, LS, lsGet, state, api, escapeHTML, trapFocus, releaseFocus } from "./core.js";
 import { reviewTokensTable } from "./review-tokens.js";
 
 // ----------------------------------------------------------- Statistics (T-335)
@@ -168,6 +168,7 @@ export function paintStatsBody(html) {
 
 export async function openStats() {
   $("#stats-modal").hidden = false;
+  trapFocus($("#stats-modal"));
   renderStats();
   await loadStats();
 }
@@ -177,6 +178,7 @@ export function closeStats() {
   clearTimeout(statsView.timer);
   statsView.timer = null;
   $("#stats-modal").hidden = true;
+  releaseFocus($("#stats-modal"));
 }
 
 export function setStatsProject(id) {

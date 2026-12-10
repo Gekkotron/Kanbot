@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   oneLine, taskPatch, assigneeChange, taskUrl, isStaleReload, approveErrorText, archiveToast,
+  statusOptions, statusOptionsHTML, moveErrorText, statusEventAction,
 } from "./task-modal.js";
 
 test("oneLine joins wrapped lines with one space and trims", () => {
@@ -57,4 +58,47 @@ test("an approve refused because the card moved says so", () => {
 test("the archive toast says which way the card went", () => {
   assert.equal(archiveToast({ id: "T-1", archived_at: null }), "T-1 archived");
   assert.equal(archiveToast({ id: "T-1", archived_at: "2026-01-01T00:00:00Z" }), "T-1 restored to the board");
+});
+
+test("the status control lists the board's columns in order", () => {
+  const cols = [{ id: "backlog", title: "Backlog" }, { id: "testing", title: "Testing" }];
+  assert.deepEqual(statusOptions(cols, "testing"), cols);
+});
+
+test("a status the board does not show is still offered, so the control shows it", () => {
+  const cols = [{ id: "backlog", title: "Backlog" }];
+  assert.deepEqual(statusOptions(cols, "cancelled"), [...cols, { id: "cancelled", title: "Cancelled" }]);
+  assert.deepEqual(statusOptions(cols, "odd"), [...cols, { id: "odd", title: "odd" }]);
+});
+
+test("before the board has loaded the control falls back to every known status", () => {
+  const opts = statusOptions(undefined, "backlog");
+  assert.equal(opts[0].id, "backlog");
+  assert.ok(opts.some((o) => o.id === "done" && o.title === "Done"));
+});
+
+test("the status options mark the current one and escape titles", () => {
+  const html = statusOptionsHTML([{ id: "a", title: "<A>" }, { id: "b", title: "B" }], "b");
+  assert.equal(html, '<option value="a">&lt;A&gt;</option><option value="b" selected>B</option>');
+});
+
+test("a move refused because the card moved meanwhile says so", () => {
+  assert.equal(moveErrorText("T-1", new Error("HTTP 409: moved")), "T-1 was moved meanwhile, not moved");
+  assert.equal(moveErrorText("T-1", new Error("HTTP 500: boom")), "Error: HTTP 500: boom");
+});
+
+test("a keyboard change of the status is held, not sent as a move", () => {
+  assert.equal(statusEventAction("change", { keyed: true }), "hold");
+  assert.equal(statusEventAction("keydown", { key: "ArrowDown" }), null);
+  assert.equal(statusEventAction("keydown", { key: "t" }), null);
+});
+
+test("a held status moves the card on Enter or blur, and Escape puts it back", () => {
+  assert.equal(statusEventAction("keydown", { key: "Enter" }), "commit");
+  assert.equal(statusEventAction("blur"), "commit");
+  assert.equal(statusEventAction("keydown", { key: "Escape" }), "revert");
+});
+
+test("a pick with the pointer moves the card at once", () => {
+  assert.equal(statusEventAction("change", { keyed: false }), "commit");
 });

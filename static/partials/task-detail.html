@@ -1,10 +1,12 @@
   <div class="modal modal--task" id="modal" hidden>
     <div class="modal__backdrop"></div>
-    <div class="modal__panel td" id="m-panel" role="dialog" aria-modal="true" aria-labelledby="m-title">
+    <div class="modal__panel td" id="m-panel" role="dialog" aria-modal="true" aria-labelledby="m-title" tabindex="-1">
       <header class="td__head">
         <div class="td__bar">
           <button type="button" class="td__id" id="m-id">T-???</button>
-          <span class="td__status" id="m-status">…</span>
+          <label class="td__status" id="m-status-pill" title="Move the card to another column (keyboard: pick, then Enter)">
+            <select id="m-status" aria-label="Status (pick, then Enter to move the card)"></select>
+          </label>
           <span class="td__flag" id="m-archived" hidden>Archived</span>
           <button class="btn btn--icon" data-close aria-label="Close">×</button>
         </div>
