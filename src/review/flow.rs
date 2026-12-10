@@ -16,6 +16,7 @@ use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
 use super::fix::Budget;
+use super::rereview::Rereview;
 use crate::ext::agent::Agent;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::gh::Gh;
@@ -86,6 +87,10 @@ pub struct Run<'a> {
     pub(super) merge_conflict: bool,
     /// The PR's diff as last reviewed clean, kept by a conflict at merge time.
     pub(super) reviewed_diff: Option<String>,
+    /// The last review's blocking findings and the sha it reviewed, while a code fix round
+    /// for them is under way: the next review checks only the change since then (T-529).
+    /// A merge round clears it.
+    pub(super) rereview: Option<Rereview>,
     pub(super) url: String,
     pub(super) head: String,
     pub(super) repo_path: PathBuf,
@@ -127,6 +132,7 @@ impl<'a> Run<'a> {
             pushed_at: None,
             merge_conflict: false,
             reviewed_diff: None,
+            rereview: None,
             url: String::new(),
             head: String::new(),
             repo_path: PathBuf::new(),
@@ -288,7 +294,9 @@ impl<'a> Run<'a> {
                 continue;
             }
             self.reviews += 1;
-            let out = self.review_step(pr.number, &pr.base_ref_name)?;
+            let rereview = self.rereview.take();
+            let prompt = self.review_prompt(pr.number, rereview.as_ref(), &reviewed);
+            let out = self.review_step(pr.number, &pr.base_ref_name, &prompt)?;
             let findings = match core::parse_verdict(&out.value) {
                 Verdict::Findings(f) => f,
                 Verdict::Unreadable(why) => {
@@ -301,6 +309,11 @@ impl<'a> Run<'a> {
             let must_fix = core::blocking(&findings);
             if !must_fix.is_empty() {
                 let listed = core::findings_text(&must_fix);
+                self.rereview = Some(Rereview {
+                    sha: reviewed,
+                    findings: listed.clone(),
+                    count: must_fix.len(),
+                });
                 self.fix_round(
                     Budget::Code,
                     &format!("Fix these blocking review findings on this PR:\n{listed}"),

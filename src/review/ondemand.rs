@@ -40,7 +40,8 @@ impl Run<'_> {
     fn review_once(&mut self) -> Flow<()> {
         let pr = self.fresh_pr()?;
         self.reviews += 1;
-        let out = self.review_step(pr.number, &pr.base_ref_name)?;
+        let prompt = self.review_prompt(pr.number, None, "");
+        let out = self.review_step(pr.number, &pr.base_ref_name, &prompt)?;
         match core::parse_verdict(&out.value) {
             Verdict::Findings(f) => {
                 self.say(&core::findings_comment(self.reviews, &f));

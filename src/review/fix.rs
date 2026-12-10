@@ -129,6 +129,8 @@ and resolve them."
         self.rounds += 1;
         if budget == Budget::Merge {
             self.merge_rounds += 1;
+            // The merge result was never reviewed: the next review is a full one (T-529).
+            self.rereview = None;
         }
         let n = self.rounds;
         self.deps();

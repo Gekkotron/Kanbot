@@ -76,6 +76,9 @@ pub struct ReviewReq<'r> {
     pub run_dir: &'r Path,
     pub n: u32,
     pub diff: &'r str,
+    /// The review prompt the runner built (a full review or a re-review); the agents that
+    /// read the PR themselves use it, the ones given the diff text use their own.
+    pub prompt: &'r str,
 }
 
 /// A reviewer and fixer the runner can call.

@@ -71,6 +71,7 @@ impl Run<'_> {
         agent: &dyn Agent,
         number: i64,
         base: &str,
+        prompt: &str,
     ) -> Flow<Result<AgentOut, AgentError>> {
         let diff = if agent.wants_diff() {
             self.t.git.review_diff(self.wt(), base)?
@@ -84,6 +85,7 @@ impl Run<'_> {
             run_dir: &self.run_dir,
             n: self.reviews,
             diff: &diff,
+            prompt,
         }))
     }
 
@@ -120,10 +122,11 @@ impl Run<'_> {
         ))
     }
 
-    /// The review of the PR with the configured reviewer; `base` is the PR's base branch.
-    pub(super) fn review_step(&mut self, number: i64, base: &str) -> Flow<AgentOut> {
+    /// The review of the PR with the configured reviewer; `base` is the PR's base branch,
+    /// `prompt` the review round's prompt (full review or re-review).
+    pub(super) fn review_step(&mut self, number: i64, base: &str, prompt: &str) -> Flow<AgentOut> {
         let reviewer = self.t.reviewer;
-        let r = self.call_review(reviewer, number, base)?;
+        let r = self.call_review(reviewer, number, base, prompt)?;
         let why = match self.settle(reviewer, r)? {
             Ok(out) => return Ok(out),
             Err(why) => why,
@@ -138,7 +141,7 @@ impl Run<'_> {
             rp.name(),
             fp.name()
         ));
-        let r = self.call_review(fixer, number, base)?;
+        let r = self.call_review(fixer, number, base, prompt)?;
         match self.settle(fixer, r)? {
             Ok(out) => Ok(out),
             Err(why) => Err(Self::cannot_review(fp, &why)),

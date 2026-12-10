@@ -80,6 +80,34 @@ Do not edit any file and do not post anything to GitHub."
     )
 }
 
+/// The prompt of a review round after a fix round (T-529): the findings the round before
+/// asked to fix and only the change since then, `git diff <old>..<new>`. The rest of the PR
+/// was reviewed already; a fresh full review would raise unrelated findings and spend a
+/// round on them.
+pub fn rereview_prompt(
+    pr_url: &str,
+    pr_number: i64,
+    old: &str,
+    new: &str,
+    findings_text: &str,
+) -> String {
+    format!(
+        "Re-review pull request {pr_url} after a fix round. The previous review round \
+of PR #{pr_number}, at commit {old}, asked to fix these findings:\n{findings_text}\n\
+The fix is the change since then; the PR head ({new}) is checked out in the current \
+directory: read the change with `git diff {old}..{new}` and read the surrounding code as \
+needed. (1) confirm that each finding above is fixed: report one that is not fixed again, \
+with severity 'important'. (2) check that change for regressions: logic errors, broken \
+edge cases, crashes, races, data loss, security problems, and violations of the repo's \
+CLAUDE.md rules. Do not re-review code that change did not touch: the rest of the PR was \
+reviewed in the previous round. Verify each finding against the code before reporting it. \
+Report every finding in the structured output: severity 'important' for a bug that must be \
+fixed before merge, 'nit' for anything else (style, minor cleanups). An empty findings list \
+means the findings are fixed and the change is clean. \
+Do not edit any file and do not post anything to GitHub."
+    )
+}
+
 /// The fix prompt: the findings, then the standing instructions.
 pub fn fix_prompt(findings_text: &str, coauthor: &str) -> String {
     format!(

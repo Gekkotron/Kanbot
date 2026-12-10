@@ -66,6 +66,7 @@ fn req<'r>(wt: &'r Path, dir: &'r Path) -> ReviewReq<'r> {
         run_dir: dir,
         n: 1,
         diff: "diff --git a b",
+        prompt: "",
     }
 }
 

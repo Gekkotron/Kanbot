@@ -36,6 +36,7 @@ fn req<'r>(dir: &'r Path) -> ReviewReq<'r> {
         run_dir: dir,
         n: 2,
         diff: "diff --git a b",
+        prompt: "",
     }
 }
 

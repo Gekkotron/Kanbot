@@ -814,12 +814,26 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
 4. Failure: fix round with brief `CI is failing on this PR. Fix the failures below.\n\n<Failing
    checks: names (buckets fail/cancel)\n<gh run view <id> --log-failed -R <o/r> last 1500 chars
    each>>` (text capped 3000).
-5. Review: `reviewed = HEAD sha`; `reviews += 1`; run claude (A.2.4); usage-limit detect;
+5. Review: `reviewed = HEAD sha`; `reviews += 1`; run claude (A.2.4) with the full review
+   prompt, or (Kanbot, T-529) the re-review prompt when the review before asked for a fix
+   round (step 6) and no merge round came since; usage-limit detect;
    `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`.
    Comment `findings_comment(n, findings)`: `🔍 review round N: clean` or `🔍 review round N:` +
    lines `[important|nit] file[:line] — summary`.
 6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
    file:line — summary lines>`. Nits never block. Else `_merge`.
+
+Re-review (**Kanbot change from the Python runner**, T-529; agent-kanban reviewed the whole PR
+again each round, and a fresh full review tended to raise new, unrelated findings that cost
+another fix round): before step 6's fix round the run keeps `reviewed` and the blocking finding
+lines. The next review (step 5) uses them once: its prompt (A.2.4) lists those findings and the
+range `git diff <kept sha>..<HEAD sha>`, so CI fix rounds in between are part of the range.
+Any merge round (step 2, the conflict detour) drops them: the review after it is a full one,
+of the merge result. The first review of a run, a review after a clean review whose merge saw
+the head move, and Review only (A.2.10) are full reviews. The verdict schema, the
+`🔍 review round N` comment and the budgets do not change. `runner.log` (and so `review.log`)
+says which kind each round was: `review round N: full review of PR #<n>`, or `review round N:
+re-review of the fix, <old sha7>..<new sha7>, K finding(s) to confirm`.
 
 _fix_round(budget, brief): the conflict brief (step 2) takes a round from the merge budget
 (`MAX_MERGE_ROUNDS`); CI (step 4), review findings (step 6) and an on-demand `fix` brief take
@@ -915,6 +929,19 @@ again within a minute).
   for a bug that must be fixed before merge, 'nit' for anything else (style, minor cleanups). An
   empty findings list means the PR is clean. Do not edit any file and do not post anything to
   GitHub.`
+- Re-review (Kanbot, T-529; A.2.3 step 5): the same line with this prompt: `Re-review pull
+  request <url> after a fix round. The previous review round of PR #<n>, at commit <old sha>,
+  asked to fix these findings:\n<[sev] file:line — summary lines>\nThe fix is the change since
+  then; the PR head (<new sha>) is checked out in the current directory: read the change with
+  \`git diff <old sha>..<new sha>\` and read the surrounding code as needed. (1) confirm that
+  each finding above is fixed: report one that is not fixed again, with severity 'important'.
+  (2) check that change for regressions: logic errors, broken edge cases, crashes, races, data
+  loss, security problems, and violations of the repo's CLAUDE.md rules. Do not re-review code
+  that change did not touch: the rest of the PR was reviewed in the previous round. Verify each
+  finding against the code before reporting it. Report every finding in the structured output:
+  severity 'important' for a bug that must be fixed before merge, 'nit' for anything else
+  (style, minor cleanups). An empty findings list means the findings are fixed and the change is
+  clean. Do not edit any file and do not post anything to GitHub.`
 - VERDICT_SCHEMA: `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}`.
   `parse_verdict`: `is_error` -> fail with `result[:300]` (or "no structured_output");
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails

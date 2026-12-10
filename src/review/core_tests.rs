@@ -66,6 +66,40 @@ fn prompts_carry_the_url_number_and_coauthor() {
 }
 
 #[test]
+fn the_first_review_prompt_is_the_documented_one() {
+    assert_eq!(
+        review_prompt("https://github.com/o/r/pull/7", 7),
+        "Review pull request https://github.com/o/r/pull/7 for correctness bugs before it is \
+merged. The PR head is checked out in the current directory; read the diff with \
+`gh pr diff 7` and read the surrounding code as needed. Look for real defects: logic \
+errors, broken edge cases, crashes, races, data loss, security problems, and violations of \
+the repo's CLAUDE.md rules. Verify each finding against the code before reporting it. \
+Report every finding in the structured output: severity 'important' for a bug that must be \
+fixed before merge, 'nit' for anything else (style, minor cleanups). An empty findings list \
+means the PR is clean. Do not edit any file and do not post anything to GitHub."
+    );
+}
+
+#[test]
+fn a_re_review_names_the_findings_and_the_range_only() {
+    let p = rereview_prompt(
+        "https://github.com/o/r/pull/7",
+        7,
+        "aaa111",
+        "bbb222",
+        "[important] a.rs:3 — boom",
+    );
+    assert!(p.starts_with("Re-review pull request https://github.com/o/r/pull/7 after a fix"));
+    assert!(p.contains("\n[important] a.rs:3 — boom\n"));
+    assert!(p.contains("`git diff aaa111..bbb222`"));
+    assert!(p.contains("confirm that each finding above is fixed"));
+    assert!(p.contains("check that change for regressions"));
+    assert!(p.contains("Do not re-review code that change did not touch"));
+    assert!(!p.contains("gh pr diff"));
+    assert!(p.ends_with("Do not edit any file and do not post anything to GitHub."));
+}
+
+#[test]
 fn the_fix_prompt_keeps_checks_in_the_foreground() {
     let f = fix_prompt("[important] a.rs:3 — bad", "Co <c@x.test>");
     assert!(f.contains(

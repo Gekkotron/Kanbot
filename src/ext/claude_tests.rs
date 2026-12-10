@@ -22,8 +22,7 @@ fn review_line_is_the_documented_one() {
     let out = claude(&fake)
         .review(
             Path::new("/wt"),
-            "https://github.com/o/r/pull/7",
-            7,
+            &core::review_prompt("https://github.com/o/r/pull/7", 7),
             dir.path(),
             1,
         )
@@ -205,6 +204,7 @@ fn claude_is_an_agent_with_unchanged_behaviour() {
     let a: &dyn Agent = &c;
     assert_eq!(a.provider(), Provider::Claude);
     assert!(!a.wants_diff() && !a.runner_commits());
+    let prompt = core::review_prompt("https://github.com/o/r/pull/7", 7);
     let req = ReviewReq {
         wt: Path::new("/wt"),
         pr_url: "https://github.com/o/r/pull/7",
@@ -212,6 +212,7 @@ fn claude_is_an_agent_with_unchanged_behaviour() {
         run_dir: dir.path(),
         n: 1,
         diff: "ignored",
+        prompt: &prompt,
     };
     assert!(!a.review(&req).unwrap().failed());
     assert!(

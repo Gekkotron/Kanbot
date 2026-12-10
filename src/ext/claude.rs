@@ -100,18 +100,18 @@ impl<'a> Claude<'a> {
         }
     }
 
-    /// The review: reads the diff, answers with findings in the structured output.
+    /// A review with `prompt` (a full review or a re-review, `review::core`): reads the
+    /// diff, answers with findings in the structured output.
     pub fn review(
         &self,
         wt: &Path,
-        pr_url: &str,
-        number: i64,
+        prompt: &str,
         run_dir: &Path,
         n: u32,
     ) -> Result<ClaudeOut, ClaudeError> {
         let mut args = vec![
             "-p".to_string(),
-            core::review_prompt(pr_url, number),
+            prompt.to_string(),
             "--output-format".into(),
             "json".into(),
             "--json-schema".into(),
@@ -201,7 +201,7 @@ impl Agent for Claude<'_> {
     }
 
     fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {
-        Claude::review(self, req.wt, req.pr_url, req.number, req.run_dir, req.n)
+        Claude::review(self, req.wt, req.prompt, req.run_dir, req.n)
     }
 
     fn fix(

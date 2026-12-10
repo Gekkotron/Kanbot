@@ -28,6 +28,7 @@ pub mod queue;
 pub mod recheck;
 pub mod red_ci;
 pub mod requeue;
+pub mod rereview;
 pub mod retry;
 pub mod reviewer;
 pub mod serve;
