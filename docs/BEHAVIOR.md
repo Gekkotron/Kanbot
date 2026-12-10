@@ -1051,7 +1051,10 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 - The queue starts `kanbot review` with `KANBAN_REVIEWER` (this run's reviewer, else the setting),
   `KANBAN_FIXER` and `KANBAN_REVIEW_FALLBACK` always set; `KANBAN_REVIEWER_MODEL`,
   `KANBAN_FIXER_MODEL`, `GROQ_API_KEY` and `NVIDIA_API_KEY` only when the board stores a
-  non-empty value (otherwise the job inherits the server's environment). The runner reads them
+  non-empty value (otherwise the job inherits the server's environment). The stored reviewer
+  model belongs to the settings reviewer: when this run's reviewer is another provider,
+  `KANBAN_REVIEWER_MODEL` is set to `""` (hiding the server's too), so that reviewer uses its
+  default model. The runner reads them
   with `CODEX_BIN` and `GEMINI_BIN` (else `which codex` / `which gemini` on the tool PATH); an
   unset or unknown `KANBAN_REVIEWER`, `KANBAN_FIXER` (a non-agent counts as unknown) or
   `KANBAN_REVIEW_FALLBACK` means `claude`, `claude`, `stop`. Model of a provider: the setting,

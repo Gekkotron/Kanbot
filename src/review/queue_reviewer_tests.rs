@@ -109,6 +109,42 @@ fn the_reviewer_of_the_run_wins_over_the_setting() {
 }
 
 #[test]
+fn another_reviewer_of_the_run_gets_its_default_model_not_the_settings_one() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    store_rows(
+        &fx,
+        &[
+            ("review_provider", "groq"),
+            ("review_model", "openai/gpt-oss-20b"),
+        ],
+    );
+    submit_as(&fx, "T-1", Some(Provider::Claude));
+    let env = env_of(&fx.fake, 0);
+    assert_eq!(get(&env, "KANBAN_REVIEWER"), Some("claude"));
+    // Empty, not absent: it also hides a model set in the server's environment.
+    assert_eq!(get(&env, "KANBAN_REVIEWER_MODEL"), Some(""));
+}
+
+#[test]
+fn the_settings_reviewer_chosen_for_the_run_keeps_its_model() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    store_rows(
+        &fx,
+        &[
+            ("review_provider", "groq"),
+            ("review_model", "openai/gpt-oss-20b"),
+        ],
+    );
+    submit_as(&fx, "T-1", Some(Provider::Groq));
+    assert_eq!(
+        get(&env_of(&fx.fake, 0), "KANBAN_REVIEWER_MODEL"),
+        Some("openai/gpt-oss-20b")
+    );
+}
+
+#[test]
 fn a_queued_job_keeps_its_reviewer_until_it_starts() {
     let fx = Fx::new();
     for id in ["T-1", "T-2"] {
