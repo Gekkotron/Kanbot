@@ -50,3 +50,34 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
         "rows kept, version unchanged"
     );
 }
+
+#[test]
+fn a_v14_database_from_an_older_kanbot_gains_the_stats_indexes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    drop(Store::open_with(&path, OpenMode::Create, &DefaultProject::default()).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP INDEX idx_history_action; DROP INDEX idx_history_merged;")
+        .unwrap();
+    let store = open(&path);
+    let names: Vec<String> = store
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' \
+                 AND tbl_name = 'task_history' ORDER BY name",
+            )?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    assert_eq!(
+        names,
+        [
+            "idx_history_action",
+            "idx_history_merged",
+            "idx_history_task"
+        ]
+    );
+    assert_eq!(store.read(schema_version).unwrap(), 14);
+}

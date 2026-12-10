@@ -107,7 +107,9 @@ src/
     subscriber.rs         the `tracing` subscriber: one line per event
     rotate.rs             copy to `.1` and empty a log over 5 MiB
   stats.rs                pure computation; store/stats_rows.rs reads the facts
-  maintenance.rs          doctor, vacuum
+  stats_parts.rs          stats rows parsed once, whole and per project
+  maintenance.rs          doctor
+  maintenance_vacuum.rs   vacuum, and its --prune-archived-days retention
   maintenance_stale.rs    doctor: stale autopilot and review state
   domain/                 pure, no I/O
     mod.rs                one `parse_*` per value, shared by REST and MCP

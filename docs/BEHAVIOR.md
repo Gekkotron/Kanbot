@@ -1421,7 +1421,10 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   `merged` (history rows action in comment|move with comment LIKE '✅ merged #%'), `pr_cards`
   (distinct task ids with link type 'pr'), `moved_at`, `projects` (task->project); worker rows
   from `workers` for all projects including archived (every row, so restarted cards count once
-  per start).
+  per start). Kanbot reads moves and merged rows through the B.1.2 indexes (no scan of the
+  whole history), `moved_at` only for cards with an unended worker (the only ones it is used
+  for), and matches workers to their card's project in SQL; each project's rows are parsed once
+  for the per-project table.
 - Metrics (keys in order): `cards_done` (distinct cards with a move to done, exact),
   `workers_started` (worker rows with a parseable `started`, exact), `agent_hours` (sum of
   intervals, 1 decimal), `prs_opened` (cards with a PR link dated at the first move to testing;
@@ -1626,7 +1629,10 @@ num_turns NULL; indexes (task_id), (ts).
   `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14), and the same
   way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0),
   `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
-  defaulted columns only: an older server ignores them.
+  defaulted columns only: an older server ignores them. Also created on every open, version
+  unchanged (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
+  `task_history(action, id)` and the partial `idx_history_merged` on `task_history(id) WHERE
+  comment LIKE '✅ merged #%'`. An older server or agent-kanban simply maintains them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
   v14 adds tables only, so an older server can still be started on the same file as a rollback.
 
@@ -1788,7 +1794,7 @@ counter is global across projects.
 including archived; saving writes `<data dir>/snapshots/YYYY-MM-DD.json` (indent 2, non-ASCII
 kept as is) and returns the path.
 
-### B.1.11 Maintenance (`kanbot doctor [--db P]`, `kanbot vacuum [--db P]`)
+### B.1.11 Maintenance (`kanbot doctor [--db P]`, `kanbot vacuum [--db P] [--prune-archived-days N]`)
 - DB default: env KANBAN_DB (home expanded) else `<data dir>/tasks.db`. Opens through the store
   first (runs migrations); a missing file → exit "database not found".
 - `doctor` (read-only) JSON: db, size_mb (db + -wal), schema_version,
@@ -1819,6 +1825,15 @@ kept as is) and returns the path.
   `ps`, read-only.
 - `vacuum`: wal_checkpoint(TRUNCATE), VACUUM, checkpoint; prints before_mb/after_mb. Stop the
   server first.
+- `vacuum --prune-archived-days N` (Kanbot, opt-in retention): first, in one transaction, for
+  the cards whose `archived_at` is more than N days before now (compared as text; 0 = every
+  archived card): deletes their `task_history` rows except moves and `✅ merged #` comments,
+  their `workers` rows that are not running and whose worktree is absent, `deleted` or `gone`
+  (a `closed` or `failed` one stays for the cleanup, A.1.7), and their `worker_sync` row unless
+  the card has a running worker. Cards, moves and links stay: the card timeline and the stats'
+  cards finished and PR counts are unchanged; workers started and agent hours lose those
+  workers. The output then gains `pruned: {cards, history, workers, worker_sync}` (row counts;
+  `cards` = cards past the cutoff). Without the option the output is unchanged.
 - Output is JSON, indent 2, non-ASCII kept as is.
 
 ## B.2 HTTP API (default 127.0.0.1:7777)
