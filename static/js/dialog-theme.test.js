@@ -39,6 +39,11 @@ const dialogs = css("dialogs.css");
 const DARK = ':root:not([data-theme="light"])';
 const SURFACE = ["--card-bg", "--card-bg-2", "--card-line", "--card-line-strong", "--text", "--muted", "--field-bg", "--ink"];
 const HEX = /^#[0-9a-fA-F]{6}$/;
+// task-rail.css colours picked for the white sheet; each needs a dark-popup override.
+const WORKER_COLOURS = [
+  "worker__state--working", "worker__state--question", "worker__state--approval",
+  "worker__ci--success", "worker__ci--failure", "worker__ci--pending", "worker__stale",
+];
 
 // The popup surface in force for a profile: the dark standard one, then the profile's own.
 function surface(profile) {
@@ -64,6 +69,18 @@ for (const profile of ["standard", "cyberpunk", "horizon"]) {
       for (const fg of ["--text", "--muted"]) {
         const r = contrast(s[fg], s[bg]);
         assert.ok(r >= 4.5, `${profile} ${fg} on ${bg} is ${r.toFixed(2)}:1, under AA`);
+      }
+    }
+  });
+
+  test(`${profile}: worker states and CI read at AA on the dark popup`, () => {
+    const s = surface(profile);
+    for (const cls of WORKER_COLOURS) {
+      const color = decls(dialogs, `${DARK} .modal__panel .${cls}`).color;
+      assert.match(color ?? "", HEX, `${cls} has a dark-theme #RRGGBB colour`);
+      for (const bg of ["--card-bg", "--card-bg-2"]) {
+        const r = contrast(color, s[bg]);
+        assert.ok(r >= 4.5, `${profile} .${cls} on ${bg} is ${r.toFixed(2)}:1, under AA`);
       }
     }
   });

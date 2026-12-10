@@ -85,9 +85,13 @@
 
 /* Colours tuned for the white sheet, lifted for the dark one. */
 :root:not([data-theme="light"]) .modal__panel .tl::after { background: var(--card-line-strong); }
-:root:not([data-theme="light"]) .modal__panel .worker__state--working { color: #4CD39B; }
+:root:not([data-theme="light"]) .modal__panel .worker__state--working,
+:root:not([data-theme="light"]) .modal__panel .worker__ci--success { color: #4CD39B; }
+:root:not([data-theme="light"]) .modal__panel .worker__state--question,
 :root:not([data-theme="light"]) .modal__panel .worker__ci--pending,
 :root:not([data-theme="light"]) .modal__panel .worker__stale { color: #F2B04E; }
+:root:not([data-theme="light"]) .modal__panel .worker__state--approval,
+:root:not([data-theme="light"]) .modal__panel .worker__ci--failure { color: #F87171; }
 :root:not([data-theme="light"]) .modal__panel .source-hint code { background: rgba(255, 255, 255, 0.08); }
 :root:not([data-theme="light"]) .modal__panel .split__menu { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); }
 
