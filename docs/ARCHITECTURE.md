@@ -658,7 +658,11 @@ Plain JavaScript, embedded in the binary, no build step.
   with their reason in `ALLOW` (`src/contract_tests/mod.rs`) instead of in the recordings. A
   coverage test fails, naming the item, when a GET route of the OpenAPI document or a tool
   of `tools.json` has no fixture; a route that cannot have one is listed with its reason
-  in `src/contract_tests/coverage.rs`.
+  in `src/contract_tests/coverage.rs`. Since the OpenAPI document is a hand-kept list,
+  another test reads every `.route(...)` under `src/` (`src/contract_tests/routes.rs`) and
+  fails when the router serves a GET route that is neither in the document nor in
+  `NON_API_GET_ROUTES` (pages, static files, `/ws`, `/mcp`), or the document has a GET route
+  the router does not serve.
 - **CI** (GitHub Actions, ubuntu and macos):
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
