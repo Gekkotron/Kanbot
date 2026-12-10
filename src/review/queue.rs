@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::job_env::provider_env;
 pub(super) use super::job_env::reviewer_of;
+use super::job_env::{provider_env, stored_settings};
 use super::{Mode, REVIEW_KEY, REVIEW_MAX_RUNS, REVIEW_RULE, ReviewConfig};
 use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
@@ -205,14 +205,7 @@ interactive session must move the card out of Blocked, or a person must click Re
         let mut spec = CmdSpec::new(&self.cfg.exe)
             .args(["review", task_id, mode.as_str()])
             .env("KANBAN_URL", &self.cfg.board_url);
-        let chosen = self
-            .store
-            .read(settings::review_settings)
-            .unwrap_or_else(|e| {
-                tracing::warn!("review: could not read the review settings: {e}");
-                Default::default()
-            });
-        spec = provider_env(spec, chosen, reviewer);
+        spec = provider_env(spec, stored_settings(&self.store), reviewer);
         if self.cfg.lang_fallback {
             spec = spec.env("LANG", "en_US.UTF-8");
         }

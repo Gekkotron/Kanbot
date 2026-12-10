@@ -8,6 +8,7 @@ use crate::domain::provider::Provider;
 use crate::domain::review_settings::ReviewSettings;
 use crate::ext::cmd::CmdSpec;
 use crate::store::command_ops::JobRow;
+use crate::store::{Store, settings};
 
 /// `spec` with the provider variables: `reviewer` (this run's choice) wins over the setting.
 /// Models and keys are set only when the board stores them; otherwise the job inherits the
@@ -40,6 +41,14 @@ pub(super) fn provider_env(
         }
     }
     spec
+}
+
+/// The board's review settings; the defaults when they cannot be read.
+pub(super) fn stored_settings(store: &Store) -> ReviewSettings {
+    store.read(settings::review_settings).unwrap_or_else(|e| {
+        tracing::warn!("review: could not read the review settings: {e}");
+        ReviewSettings::default()
+    })
 }
 
 /// The reviewer chosen for a job's run, from its `ctx`; `None` follows the settings.
