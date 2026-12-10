@@ -4,6 +4,7 @@
 use serde_json::json;
 
 use crate::review::Mode;
+use crate::review::flow::EXIT_RETRY_LATER;
 use crate::review::testutil::*;
 
 fn blocked(h: &Harness, reason: &str) {
@@ -62,21 +63,27 @@ fn the_repo_method_preference_is_honoured() {
 }
 
 #[test]
-fn button_mode_merges_when_no_checks_exist_and_auto_does_not() {
-    let h = Harness::new();
-    h.world().checks = ["[]".to_string()].into();
-    assert_eq!(h.run(Mode::Button), 0);
-    assert_eq!(h.moves()[0].0, "done");
+fn a_pr_with_no_checks_is_merged_in_both_modes() {
+    // A repo without CI (T-518): the sweep starts the auto review only after the PR has
+    // reported no checks for 10 minutes, so the runner takes `none` as it finds it.
+    for mode in [Mode::Button, Mode::Auto] {
+        let h = Harness::new();
+        h.world().checks = ["[]".to_string()].into();
+        assert_eq!(h.run(mode), 0);
+        assert_eq!(h.moves()[0].0, "done", "{mode:?}");
+        assert_eq!(h.called("gh pr merge https"), 1);
+    }
+}
 
+#[test]
+fn a_pr_whose_checks_went_away_is_not_merged() {
+    // Checks seen once and then none: not a repo without CI, so never merged as green.
     let h = Harness::new();
-    h.world().checks = ["[]".to_string()].into();
-    assert_eq!(h.run(Mode::Auto), 0);
-    blocked(
-        &h,
-        "review: CI is no longer green (none) after the review, not merging",
-    );
+    h.world().checks = [PASS, "[]"].map(String::from).into();
+    // Read as checks not registered yet: pending until the CI deadline.
+    assert_eq!(h.run(Mode::Auto), EXIT_RETRY_LATER);
     assert_eq!(h.called("gh pr merge https"), 0);
-    assert_eq!(h.called("checkout --detach"), 1);
+    assert!(h.moves().is_empty());
 }
 
 #[test]

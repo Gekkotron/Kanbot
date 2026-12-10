@@ -30,6 +30,7 @@ pub mod requeue;
 pub mod retry;
 pub mod serve;
 pub mod start;
+pub mod waiting;
 
 pub use config::ReviewConfig;
 

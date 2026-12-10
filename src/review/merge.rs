@@ -105,7 +105,9 @@ merging {base} again",
         }
         let checks = self.t.gh.checks(&self.url)?;
         let state = crate::domain::ci::ci_state_buckets(&checks);
-        let none_ok = self.mode != Mode::Auto && !self.had_checks;
+        // No checks ever seen in this run: a repo without CI. The auto review of such a
+        // PR only starts once it has reported none for a while (T-518).
+        let none_ok = !self.had_checks;
         if state != "success" && !(state == "none" && none_ok) {
             self.head_moved(&format!("CI is no longer green ({state}) after the review"))?;
             return Ok(false);

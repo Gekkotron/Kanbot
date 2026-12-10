@@ -2,7 +2,9 @@
 
 use serde_json::{Value, json};
 
+use super::NO_CHECKS_GRACE_SEC;
 use crate::review::Mode;
+use crate::review::flow::POLL_SEC;
 use crate::review::testutil::*;
 
 const LINK: &str = "https://github.com/bot/r/actions/runs/900/job/501";
@@ -142,4 +144,49 @@ fn a_never_ran_rerun_restarts_the_thirty_minute_ci_wait() {
     assert_eq!(h.run(Mode::Button), 0);
     assert_eq!(h.moves()[0].0, "done");
     assert!(!h.comments().iter().any(|c| c.contains("still pending")));
+}
+
+/// Start reads MERGEABLE, then the loop finds the PR conflicting.
+fn conflicting_at_first(h: &Harness) {
+    h.world().mergeable = ["MERGEABLE", "CONFLICTING", "MERGEABLE"]
+        .map(String::from)
+        .into();
+}
+
+fn reviews(h: &Harness) -> usize {
+    h.fake
+        .specs()
+        .iter()
+        .filter(|s| s.program == "/fake/claude")
+        .filter(|s| s.args.iter().any(|a| a == "--json-schema"))
+        .count()
+}
+
+#[test]
+fn checks_slow_to_register_after_its_own_push_are_waited_for() {
+    // A conflicting PR with no checks (GitHub runs none on a conflict): the run merges the
+    // base and pushes; the checks of that push show up a minute later.
+    let h = Harness::new();
+    conflicting_at_first(&h);
+    h.world().checks = ["[]", "[]", PENDING, PASS].map(String::from).into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(reviews(&h), 1, "reviewed once, after green");
+    assert_eq!(h.moves()[0].0, "done");
+    assert!(h.called("gh pr checks") >= 4);
+}
+
+#[test]
+fn no_checks_after_its_own_push_count_as_none_once_the_grace_is_over() {
+    let h = Harness::new();
+    conflicting_at_first(&h);
+    h.world().checks = ["[]".to_string()].into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(h.moves()[0].0, "done");
+    // The grace after the push: polled until it ran out.
+    let polls = (NO_CHECKS_GRACE_SEC / POLL_SEC) as usize;
+    assert!(
+        h.called("gh pr checks") > polls,
+        "{}",
+        h.called("gh pr checks")
+    );
 }

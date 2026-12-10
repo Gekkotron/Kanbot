@@ -1,6 +1,7 @@
 //! When a review starts (docs/BEHAVIOR.md, A.2.1): the refusal reasons of Review & merge,
 //! the automatic review of a green Testing card in an Auto-merge project, and the GitHub
-//! CI sweep for cards whose worker never reported a status.
+//! CI sweep for cards whose worker never reported a status (the cards it does not start a
+//! review for go to [`super::waiting`]).
 
 use std::sync::Arc;
 
@@ -15,6 +16,10 @@ use crate::domain::ci::ci_state_buckets;
 use crate::ext::gh::Gh;
 use crate::store::tasks::{ListQuery, Task};
 use crate::store::{Result, command_ops, projects, settings, tasks};
+
+/// The CI state of a PR whose checks GitHub could not give: it never starts a review and
+/// never counts as "no checks".
+pub const UNREAD: &str = "unknown";
 
 /// The card's PR: the agent status's `pr_url`, else the first `pr` link.
 pub fn pr_url_for(task: &Task) -> Option<String> {
@@ -56,9 +61,10 @@ impl ReviewService {
         Ok(None)
     }
 
-    /// Whether the board will still review this card by itself once its PR's CI is green,
-    /// `has_pr` saying whether the card has a PR: the conditions of [`Self::maybe_auto_review`]
-    /// other than the CI state. `false` once the auto review of this stay in Testing has
+    /// Whether the board will still review this card by itself once its PR's CI is green
+    /// (or has reported no checks for a while, [`super::waiting`]), `has_pr` saying whether
+    /// the card has a PR: the conditions of [`Self::maybe_auto_review`] other than the CI
+    /// state. `false` once the auto review of this stay in Testing has
     /// fired, even when it ended without merging: from then on the card waits for a click.
     pub fn auto_review_open(
         &self,
@@ -110,6 +116,28 @@ impl ReviewService {
     }
 
     fn try_auto_review(&self, task_id: &str, github_ci: Option<(&str, &str)>) -> Result<bool> {
+        self.auto_review_if(task_id, |task, url| {
+            let worker_green = task
+                .agent
+                .as_ref()
+                .is_some_and(|a| a.ci.as_deref() == Some("success"));
+            worker_green || github_ci == Some((url, "success"))
+        })
+    }
+
+    /// Submit an `auto` review of the card whose current PR is `url`, on the conditions of
+    /// [`Self::maybe_auto_review`] but CI: the sweep found that PR conflicting, or without
+    /// checks for long enough ([`super::waiting`]). `true` when a review was submitted.
+    pub(super) fn start_auto_review(&self, task_id: &str, url: &str) -> Result<bool> {
+        self.auto_review_if(task_id, |_, current| current == url)
+    }
+
+    /// The auto review's conditions, with `ready(task, pr_url)` in place of green CI.
+    fn auto_review_if(
+        &self,
+        task_id: &str,
+        ready: impl FnOnce(&Task, &str) -> bool,
+    ) -> Result<bool> {
         let Some(task) = self.load(task_id)? else {
             return Ok(false);
         };
@@ -128,12 +156,7 @@ impl ReviewService {
         let Some(url) = pr_url_for(&task) else {
             return Ok(false);
         };
-        let worker_green = task
-            .agent
-            .as_ref()
-            .is_some_and(|a| a.ci.as_deref() == Some("success"));
-        let github_green = github_ci == Some((url.as_str(), "success"));
-        if !(worker_green || github_green) {
+        if !ready(&task, &url) {
             return Ok(false);
         }
         let (refused, fired) = self.store.read(|c| {
@@ -204,13 +227,13 @@ impl ReviewService {
     }
 
     /// GitHub's CI state and checks of each PR, failing closed: no `gh` login or an error
-    /// reads as `none` with no checks. Blocking: runs `gh`.
+    /// reads as [`UNREAD`] with no checks. Blocking: runs `gh`.
     fn github_ci(&self, gh: &Gh, urls: &[String]) -> Vec<(String, &'static str, Vec<Value>)> {
         if let Err(e) = gh.review_token() {
             tracing::warn!("auto review: no gh client: {e}");
             return urls
                 .iter()
-                .map(|u| (u.clone(), "none", Vec::new()))
+                .map(|u| (u.clone(), UNREAD, Vec::new()))
                 .collect();
         }
         urls.iter()
@@ -218,24 +241,16 @@ impl ReviewService {
                 Ok(checks) => (url.clone(), ci_state_buckets(&checks), checks),
                 Err(e) => {
                     tracing::warn!("auto review: gh pr checks {url} failed: {e}");
-                    (url.clone(), "none", Vec::new())
+                    (url.clone(), UNREAD, Vec::new())
                 }
             })
             .collect()
     }
 
-    /// GitHub's CI state of each PR, failing closed: no `gh` login or an error reads as
-    /// `none`. Blocking: runs `gh`.
-    pub fn github_ci_states(&self, urls: &[String]) -> Vec<(String, &'static str)> {
-        self.github_ci(&self.gh(), urls)
-            .into_iter()
-            .map(|(url, state, _)| (url, state))
-            .collect()
-    }
-
     /// Start an auto review for each candidate whose PR is green on GitHub, and watch the
-    /// ones that stay red (A.2.1, [`super::red_ci`]); the ids of the cards a review was
-    /// submitted for. Never fails.
+    /// others (A.2.1, [`super::waiting`]): conflicting or long without checks starts one
+    /// too, long red or pending gets a comment. The ids of the cards a review was submitted
+    /// for. Never fails.
     pub fn sweep_github_ci(&self, only: Option<&str>) -> Vec<String> {
         self.sweep_github_ci_at(only, Utc::now())
     }
@@ -261,11 +276,11 @@ impl ReviewService {
             let (state, checks) = reads
                 .iter()
                 .find(|(u, _, _)| *u == url)
-                .map_or(("none", &[][..]), |(_, s, c)| (*s, &c[..]));
-            if self.maybe_auto_review(&id, Some((&url, state))) {
+                .map_or((UNREAD, &[][..]), |(_, s, c)| (*s, &c[..]));
+            if self.maybe_auto_review(&id, Some((&url, state)))
+                || self.watch_pr(&gh, &id, &url, state, checks, now)
+            {
                 started.push(id);
-            } else {
-                self.watch_red_ci(&gh, &id, &url, state, checks, now);
             }
         }
         started

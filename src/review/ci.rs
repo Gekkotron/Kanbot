@@ -12,6 +12,9 @@ const FAILURE_TEXT_CHARS: usize = 3000;
 pub const MAX_RUNNER_RERUNS: u32 = 2;
 /// The start of the Block reason once those re-runs are spent (a transient block, A.2.8).
 pub const NO_RUNNER_BLOCK: &str = "review: CI never got a GitHub runner (runner outage)";
+/// After the run's own push, how long a PR that never had checks still waits for them to
+/// register before `none` is final (T-518).
+pub const NO_CHECKS_GRACE_SEC: f64 = 120.0;
 
 /// Failing checks that never got a runner: their names and the runs to re-run.
 struct NeverRan {
@@ -21,7 +24,9 @@ struct NeverRan {
 
 impl Run<'_> {
     /// Poll until CI is `success`, `none` or a `failure` that survived one rerun. A head
-    /// that moved is fetched and the wait goes on. Pending past 30 minutes ends the run
+    /// that moved is fetched and the wait goes on. No checks within
+    /// [`NO_CHECKS_GRACE_SEC`] of the run's own push still counts as pending, since GitHub
+    /// may not have registered that push's checks yet. Pending past 30 minutes ends the run
     /// with exit 75. Failing jobs that never got a runner are re-run instead, each re-run
     /// restarting those 30 minutes, and block once [`MAX_RUNNER_RERUNS`] are spent.
     pub(super) fn wait_ci(&mut self) -> Flow<(&'static str, Vec<Value>)> {
@@ -41,7 +46,7 @@ impl Run<'_> {
             if pr.head_ref_oid == sha {
                 if !checks.is_empty() {
                     self.had_checks = true;
-                } else if self.had_checks {
+                } else if self.had_checks || self.in_push_grace() {
                     // Checks not registered yet after a push.
                     state = "pending";
                 }
@@ -76,6 +81,12 @@ impl Run<'_> {
             }
             self.t.clock.sleep(POLL_SEC);
         }
+    }
+
+    /// Whether the run pushed less than [`NO_CHECKS_GRACE_SEC`] ago.
+    fn in_push_grace(&self) -> bool {
+        self.pushed_at
+            .is_some_and(|t| self.t.clock.now() < t + NO_CHECKS_GRACE_SEC)
     }
 
     /// `Some` when every failing check is an Actions job with no runner and no steps. A

@@ -79,6 +79,8 @@ pub struct Run<'a> {
     pub(super) reran: HashSet<String>,
     pub(super) runner_reruns: u32,
     pub(super) had_checks: bool,
+    /// When the run last pushed (clock seconds): the checks of that push may not show yet.
+    pub(super) pushed_at: Option<f64>,
     /// The PR conflicted at merge time: take the conflict step even if `mergeable` is stale.
     pub(super) merge_conflict: bool,
     /// The PR's diff as last reviewed clean, kept by a conflict at merge time.
@@ -121,6 +123,7 @@ impl<'a> Run<'a> {
             reran: HashSet::new(),
             runner_reruns: 0,
             had_checks: false,
+            pushed_at: None,
             merge_conflict: false,
             reviewed_diff: None,
             url: String::new(),

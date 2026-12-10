@@ -564,18 +564,32 @@ parts come from variables, not constants:
   one id) whose agent status ci != success, `review_refusal` None, no rule_firing for the current
   moved_at. `github_ci_states(urls)`: `core.ci_state(gh.checks(url))`, per-url failure => `none`
   (fail closed; no gh client => all `none`). Then `maybe_auto_review(..., github_ci=(url, state))`
-  per card.
-- Kanbot: red CI watch (`review/red_ci.rs`). A swept card whose review did not start: on state
-  `failure` the sweep reads the PR head (`gh pr view --json headRefOid`; an error says nothing)
-  and records when it first saw that head red (`rule_firings` key `builtin:review-ci-red`,
-  anchor = head sha; an earlier head's row is dropped). Once the same head has read red for 600 s
-  it comments (actor `agent:review`) `review: waiting, CI is failing: <failing check names, ", "
-  joined> (push a fix, or click Review & merge to let the review try one)` and records key
-  `builtin:review-ci-red-comment` with anchor = head sha: once per head, so a push that stays
-  red gets its own comment after its own 600 s. State `pending` or `success` clears the
-  `builtin:review-ci-red` rows of the card (a re-run starts the wait again); `none` (no checks,
-  or GitHub unreadable) changes nothing. A green PR is auto-reviewed as above and never
-  commented on.
+  per card. Kanbot: a failure to read the checks (or no gh client) reads as `unknown`, not
+  `none`: it starts nothing, says nothing and ends no wait below.
+- Kanbot: CI watch of a swept card whose review did not start (`review/waiting.rs`, T-518;
+  agent-kanban never reviewed a PR without green CI, so a conflicting PR, on which GitHub runs no
+  checks, or a repo without CI sat in Testing silently). On state `none`, `pending` or `failure`
+  the sweep reads the PR head (`gh pr view --json headRefOid,mergeable`; an error or no head
+  says nothing):
+  - `mergeable == CONFLICTING` -> the auto review is submitted at once, on the conditions of
+    `maybe_auto_review` but CI (same `builtin:review-auto` dedupe): the run's conflict step
+    merges the base on its merge budget (A.2.3).
+  - Else the sweep records when it first saw that head in that state (`rule_firings` keys
+    `builtin:review-ci-none`, `builtin:review-ci-pending`, `builtin:review-ci-red`; anchor = head
+    sha). A new head, or another state, starts the wait again: recording one state drops the
+    card's rows of the other two and the earlier heads' rows; `success` drops all three.
+  - `none` (no checks reported) for 600 s on the same head -> the auto review is submitted as
+    for a conflict: a repo without CI. Checks that are only slow to register show up within that
+    time (pending, then green or red) and end the wait.
+  - Red CI watch (`review/red_ci.rs`): `failure` for 600 s on the same head -> comment (actor
+    `agent:review`) `review: waiting, CI is failing: <failing check names, ", " joined> (push a
+    fix, or click Review & merge to let the review try one)` and record key
+    `builtin:review-ci-red-comment` with anchor = head sha: once per head, so a push that stays
+    red gets its own comment after its own 600 s.
+  - `pending` for 1800 s on the same head -> comment `review: waiting, CI still pending after 30
+    min: <names of the checks in bucket pending, ", " joined> (re-run it on GitHub, or click
+    Review & merge)`, key `builtin:review-ci-pending-comment`, once per head.
+  A green PR is auto-reviewed as above and never commented on.
 - Kanbot: merged on GitHub (`review/merged.rs`, `sweep_merged_prs`). A review moves a card to
   Done only when it merges the PR or finds it merged, so a PR a person merges on GitHub (the end
   of `🛡 ... needs your merge`) would leave its card in Testing. Each 60 s sweep, unless
@@ -648,7 +662,7 @@ parts come from variables, not constants:
 - Tables: `command_runs(rule_key, task_id, runs, last_started_at, last_rc, PK(rule_key,task_id))`;
   `command_jobs(rule_key, task_id, state queued|running, rule_name, ctx JSON, pid, proc_start,
   queued_at, started_at, PK(rule_key,task_id))`; `rule_firings(rule_key, task_id, anchor,
-  fired_at, PK(rule_key,task_id,anchor))` (review-auto with anchor=moved_at; Kanbot: the red CI
+  fired_at, PK(rule_key,task_id,anchor))` (review-auto with anchor=moved_at; Kanbot: the CI
   watch of A.2.1 with anchor=PR head sha). All
   cascade on task delete.
 - `GET /api/agents` includes `commands.running/queued`: `{running:[{rule,task_id,pid,started_at}],
@@ -715,7 +729,9 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    sha: `git fetch` + `git checkout --detach origin/<head>`, state pending; else `gh pr checks
    <url> --json name,state,bucket,link` (read stdout even on nonzero exit; "no checks reported" =>
    []; other failure raises), `core.ci_state`; once any checks seen, a later empty list counts as
-   pending}. On `failure`, within 120 s of a rerun -> keep polling. Kanbot: when every failing
+   pending; Kanbot: so does an empty list less than `NO_CHECKS_GRACE_SEC=120` s after the run's
+   own push (a fix round's, a base merge's), as GitHub may not have registered that push's checks
+   yet}. On `failure`, within 120 s of a rerun -> keep polling. Kanbot: when every failing
    check (bucket fail/cancel) links an Actions job (`.../actions/runs/<run>/job/<job>`) and `gh api
    repos/<o/r>/actions/jobs/<job>` shows no `runner_name` and no `steps`, the jobs never ran (a
    GitHub runner outage, not a code failure): no fix round. Up to `MAX_RUNNER_RERUNS=2` times per
@@ -772,6 +788,9 @@ later review finding was never fixed. Kanbot gives merge-only rounds their own b
 _merge(reviewed, method): fresh PR; if head != reviewed -> `_head_moved` (first time refresh the
 checkout and loop; second -> Block `review: PR head kept moving while merging, not merging`).
 Re-read checks: need `success`, or (`none` AND mode != auto AND no checks ever seen in this run);
+Kanbot: `none` with no checks ever seen in this run is enough in mode auto too (T-518: the sweep
+starts such a review only after the PR reported no checks for 600 s, or on a conflict, and
+`_wait_ci` waits out the grace after the run's own push);
 else head_moved path with `review: CI is no longer green (<state>) after the review`. In auto
 mode: sensitive-file gate (A.2.6); if hits OR `changedFiles - len(files) > 0` -> comment `🛡
 reviewed and green, but it touches <files joined ", " | "N+ files" | "more files than GitHub
@@ -870,13 +889,14 @@ escaped; anchored full-match. A path is sensitive if the regex matches the full 
 basename. Case-sensitive. Note `*migration*` and `*secret*` match anywhere in the path/basename.
 Also blocks when the PR lists fewer files than `changedFiles` (GitHub truncates at 100). Button
 mode (a human click) never applies the gate and may merge when no CI checks exist (`none` ok only
-if no checks ever seen).
+if no checks ever seen; Kanbot: mode `auto` too, see `_merge`).
 
 ### A.2.7 Card moves and comments summary (actor `agent:review`)
 - Moves: testing->done (merge or already-merged), testing->blocked (any Block),
   blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
-  plus the `automation` actor move to blocked on max_runs, and the server's red CI comment
-  `review: waiting, CI is failing: ...` (A.2.1).
+  plus the `automation` actor move to blocked on max_runs, and the server's CI watch comments
+  `review: waiting, CI is failing: ...` and `review: waiting, CI still pending after 30 min: ...`
+  (A.2.1).
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
   Modes `review` and `fix` never move the card (A.2.10).
 
@@ -1164,7 +1184,7 @@ to_status, comment); index (task_id, ts).
 `project_sources`(project_id PK FK CASCADE, type 'plan_md', config TEXT JSON, last_sync_at NULL,
 created_at). Rows of another type left by an existing database are ignored.
 `rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
-by the review auto-merge dedupe and (Kanbot) the red CI watch (A.2.1).
+by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1).
 `command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id)).
 `command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
 (`ps -o lstart=`), queued_at, started_at, PK(rule_key,task_id)). Both are used by the review job
@@ -1644,7 +1664,7 @@ immediately).
 |---|---|---|
 | Boot/routing | URL `/p/{slug}`, card links `/p/{slug}/t/{id}`, `/t/{id}`; last project in localStorage `kb.lastProject`; popstate; title falls back to the first active project; initial load of a linked card sets the project and shows archived if the card is archived | GET /api/projects?include_archived=true; GET /api/tasks/{id}?history_limit=0 |
 | Sidebar | Kanbot logo (a K of three cards; assembles once on load; its red card lifts in a loop while `counts.workers` or `counts.jobs_running` > 0; no animation under reduced motion), project list, per-project counts from `task_counts` (`◐ n` in progress = analyst + in_progress + testing + uat, `○ n` to do = backlog + approved; a tooltip lists the columns; zero counts hidden; done, blocked and cancelled not counted), running-worker badges, needs-me badges, an edit `⋯` button shown on hover in its own room (hovering hides no count or badge), autopilot problem warning (`⚠ autopilot: <problem>` from the project's `problem`), collapse (kb.sidebar), archive project toggle; drag-and-drop reorder of the active projects (SortableJS; the active list is renumbered 0..n-1 and only changed rows are sent; archived projects are not draggable) | GET /api/projects; (agents data); PATCH /api/projects/{id} `{sort_order}` per moved row |
-| Board | 9 columns, cards (priority chip, size (none when not sized yet), assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip, a `👉 Next: …` line when the card waits on a person (Testing with a PR, green or no CI, no review running or queued, no worker working: "press Review & merge", hidden only on a green card whose `auto_review` is set, so it shows in an Auto-merge project too when the PR has no CI, when the auto review already ran without merging, or while automation is paused; Testing with failing CI: "fix the failing CI (Fix now)"; Testing without a PR: "test it, then move it to Done"; UAT: "accept it and move it to Done"; none on archived cards or other columns)), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
+| Board | 9 columns, cards (priority chip, size (none when not sized yet), assignee, age labels for approved/analyst/in_progress/testing/uat/blocked, agent chip with icon and word (working, question, approval, waiting = idle, stopped = idle with an error `detail`, gone, unknown; waiting/gone/unknown only while a worker runs), the question or error line under the title, stale 5 min, CI icons, working animation only while the agent works (or a review job runs, or a worker just started before the first sync), queued/running chips, attachments count, on blocked cards the first line of `blocked_reason` with the full text, actor and time as tooltip, a `👉 Next: …` line when the card waits on a person (Testing with a PR, green or no CI, no review running or queued, no worker working: "press Review & merge", hidden on a green or no-CI card whose `auto_review` is set (the board reviews a PR without checks after 10 minutes, A.2.1), so it shows in an Auto-merge project when the auto review already ran without merging, or while automation is paused; Testing with failing CI: "fix the failing CI (Fix now)"; Testing without a PR: "test it, then move it to Done"; UAT: "accept it and move it to Done"; none on archived cards or other columns)), Blocked column Recheck button (shown when the column has cards; toast with the counts of done/retried/left), column collapse/expand (kb.collapsedCols/kb.expandedCols), per-column scroll preserved, archived toggle (kb.archiveOpen) | GET /api/board?project=&include_archived=; POST /api/projects/{id}/recheck-blocked |
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add (Kanbot: sends size "", not sized yet) | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
