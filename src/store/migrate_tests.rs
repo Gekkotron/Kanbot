@@ -154,6 +154,14 @@ fn v13_database_migrates_to_v14_and_keeps_every_row() {
                 assert!(b.iter().all(|row| a.contains(row)), "settings row lost");
                 assert_eq!(a.len(), b.len() + 1);
             }
+            // Kanbot's project columns come last, at their defaults: auto-refill off, min 5.
+            "projects" => {
+                let tail = [Value::Integer(0), Value::Integer(5)];
+                assert_eq!(a.len(), b.len());
+                for (ra, rb) in a.iter().zip(b) {
+                    assert_eq!((&ra[..rb.len()], &ra[rb.len()..]), (&rb[..], &tail[..]));
+                }
+            }
             _ => assert_eq!(a, b, "table {table} changed"),
         }
     }
@@ -367,41 +375,5 @@ fn deleting_a_card_cascades_to_its_worker_rows() {
     assert_eq!(n, 0);
 }
 
-#[test]
-fn a_v14_database_from_an_older_kanbot_gains_the_later_worker_sync_columns() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tasks.db");
-    {
-        let store = Store::open_with(&path, OpenMode::Create, &DefaultProject::default()).unwrap();
-        assert!(cols(&store, "worker_sync").contains("resumed"));
-    }
-    {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "ALTER TABLE worker_sync DROP COLUMN resumed;
-             ALTER TABLE worker_sync DROP COLUMN pr_denied;
-             ALTER TABLE workers DROP COLUMN model;
-             INSERT INTO tasks (id, title, created_at, moved_at)
-               VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
-             INSERT INTO worker_sync (task_id, q_key) VALUES ('T-001', 'k');",
-        )
-        .unwrap();
-    }
-    let store = open(&path);
-    assert!(cols(&store, "worker_sync").contains("resumed"));
-    assert!(cols(&store, "worker_sync").contains("pr_denied"));
-    assert!(cols(&store, "workers").contains("model"));
-    let (q_key, version): (String, i64) = store
-        .read(|c| {
-            Ok((
-                c.query_row("SELECT q_key FROM worker_sync", [], |r| r.get(0))?,
-                schema_version(c)?,
-            ))
-        })
-        .unwrap();
-    assert_eq!(
-        (q_key.as_str(), version),
-        ("k", 14),
-        "rows kept, version unchanged"
-    );
-}
+#[path = "migrate_later_tests.rs"]
+mod later;
