@@ -1490,6 +1490,17 @@ kept as is) and returns the path.
   KANBAN_GH_USER, KANBAN_GIT_NAME and
   KANBAN_GIT_EMAIL have no default. Variables for features Kanbot does not include (rules file,
   webhooks file, inbox dir and intervals, rule loop limit, main-agent fresh start) are ignored.
+- Host and Origin guard (Kanbot; every route, `/ws` and `/mcp` included, before the handler): the
+  board has no auth, so a web page must not reach it.
+  - A present `Host` must be a loopback name (`localhost`, `127.0.0.1`, `[::1]`, any port, case
+    ignored) or a configured host: the listen host (KANBAN_HOST or `--host`) and the host of
+    KANBAN_URL. A wildcard listen host (`0.0.0.0`, `::`) accepts any `Host`. Otherwise 403
+    `{"detail": "host not allowed: <Host>"}`. This stops DNS rebinding. No `Host` header passes.
+  - On every method but GET/HEAD/OPTIONS, a present `Origin` must have the request's `Host` as its
+    host:port (same origin) or be listed in KANBAN_CORS_ORIGINS (trailing slash ignored); otherwise
+    403 `{"detail": "origin not allowed: <Origin>"}` (`null` included). This stops a cross-site
+    `<form method=post>` or fetch. No `Origin` (agents, curl, `kanbot mcp`, MCP clients) passes.
+    GET keeps its CORS-only behavior; `/ws` keeps its own Origin check (B.2.5).
 - Actor resolution (`_actor`): header `X-Kanban-Actor` (trimmed; must match `^[\w.:@()\- ]{1,64}$`
   unicode else 400 "X-Kanban-Actor: 1-64 chars of letters, digits, . : @ ( ) - _ or space") → if
   header `X-Kanban-Via: mcp-http` then `agent:mcp-http` → env KANBAN_ACTOR → "user". The header is
@@ -1588,7 +1599,7 @@ Body shapes: Task = the task JSON in B.1.6.
 ### B.2.5 Live updates (browser)
 - Mechanism: WebSocket `/ws` (push-only; client messages ignored; no auth). Origin check: no Origin
   OK; Origin host equals the Host header OK; else must be in KANBAN_CORS_ORIGINS; else close code
-  1008.
+  1008. A foreign `Host` is refused with 403 before the upgrade (B.2.1 guard).
 - On accept the server sends `{"type":"hello"}`. Per-client queue max 200, send timeout 2 s; a
   stalled client is dropped.
 - Messages carry no data; the page refetches by REST: `{type:"task",id,project_id,action}` (action
@@ -1807,7 +1818,8 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
 ## B.6 Compatibility checklist (must-keep)
 - DB file opened in place; migrations v2..v14 semantics; `meta.schema_version`, `meta.next_id`.
 - All REST paths above, status codes and `{"detail": ...}` error bodies, the 409 StatusConflict
-  contract, `X-Kanban-Actor`/`X-Kanban-Via` handling and the 403 human-only guard.
+  contract, `X-Kanban-Actor`/`X-Kanban-Via` handling and the 403 human-only guard; requests
+  without `Origin` from a loopback `Host` behave as before the Host and Origin guard (B.2.1).
 - 16 MCP tool names with `{ok,data|error}` envelopes, strict argument checking and the human-only
   rule, over stdio and `/mcp`.
 - WebSocket `/ws` hello + message types; the DB-tail loop so MCP-process writes reach the

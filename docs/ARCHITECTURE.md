@@ -158,6 +158,7 @@ src/
     mod.rs                `AppState`, router assembly
     errors.rs             one error type -> status + `{"detail": ...}`
     actor.rs              `X-Kanban-Actor` and the HTTP-MCP guard
+    guard.rs              Host and Origin check (DNS rebinding, cross-site POST)
     board.rs              board, snapshots, tail kick
     tasks.rs              card routes: read, create, patch, move, comment, ...
     task_extras.rs        links, blockers, agent status
