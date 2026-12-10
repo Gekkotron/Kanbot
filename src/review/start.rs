@@ -10,6 +10,10 @@ use serde_json::Value;
 use super::Mode;
 use super::flow::{Flow, Run, Stop, text};
 
+/// What `git fetch` says when the branch is gone from the remote: waiting won't bring it back,
+/// so the block is not retried (A.2.8).
+pub(super) const MISSING_REMOTE_REF: &str = "couldn't find remote ref";
+
 fn pr_url_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -46,10 +50,18 @@ fn repo_of(url: &str) -> Option<String> {
         .map(|c| format!("{}/{}", &c[1], &c[2]))
 }
 
+/// The number of a GitHub PR URL.
+pub(super) fn pr_number(url: &str) -> Option<String> {
+    pr_url_re().captures(url).map(|c| c[3].to_string())
+}
+
 /// The PR to review and the PRs of other repos than `project_repo` (the project's origin).
 /// A card can carry PRs of several repos; only one of the project's own can be checked out
 /// and merged here. With no known project repo, the first PR, as before.
-fn split_prs(urls: &[String], project_repo: Option<&str>) -> (Option<String>, Vec<String>) {
+pub(super) fn split_prs(
+    urls: &[String],
+    project_repo: Option<&str>,
+) -> (Option<String>, Vec<String>) {
     let Some(project_repo) = project_repo else {
         return (urls.first().cloned(), Vec::new());
     };
@@ -66,7 +78,11 @@ impl Run<'_> {
         let card = self.t.board.task(&self.task_id)?;
         let status = text(&card, "status");
         let archived = !card["archived_at"].is_null();
-        if status != "testing" || archived {
+        if self.mode.on_demand() && archived {
+            self.say("review: card is archived, nothing to do");
+            return Err(Stop::Exit(0));
+        }
+        if !self.mode.on_demand() && (status != "testing" || archived) {
             let note = if archived { " (archived)" } else { "" };
             self.say(&format!("review: card is {status}{note}, not Testing"));
             return Err(Stop::Exit(0));
@@ -117,19 +133,29 @@ impl Run<'_> {
         if path.is_empty() {
             return Err(Stop::Block("review: project has no local path".into()));
         }
-        if !self.method.is_empty() && !matches!(self.method.as_str(), "merge" | "squash") {
-            return Err(Stop::Block(format!(
-                "review: invalid KANBAN_MERGE_METHOD '{}'",
-                self.method
-            )));
+        // On demand nothing is merged: no merge method needed.
+        if !self.mode.on_demand() {
+            if !self.method.is_empty() && !matches!(self.method.as_str(), "merge" | "squash") {
+                return Err(Stop::Block(format!(
+                    "review: invalid KANBAN_MERGE_METHOD '{}'",
+                    self.method
+                )));
+            }
+            self.method = self.pick_method()?;
         }
-        self.method = self.pick_method()?;
         self.repo_path = PathBuf::from(path);
         self.head = pr.head_ref_name;
         match self.t.git.checkout(&self.repo_path, &self.head) {
             Ok(wt) => self.wt = Some(wt),
+            Err(e) if e.contains(MISSING_REMOTE_REF) => {
+                return Err(Stop::Block(format!(
+                    "review: the PR branch {} is missing on the remote: check the PR (closed \
+with its branch deleted, or the wrong PR linked), re-link it, then move the card to Testing",
+                    self.head
+                )));
+            }
             Err(e) => {
-                let short: String = e.chars().take(300).collect();
+                let short = crate::ext::plain::head(&e, 300);
                 return Err(Stop::Block(format!(
                     "review: could not check out the PR branch: {short}"
                 )));

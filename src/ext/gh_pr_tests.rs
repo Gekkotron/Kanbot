@@ -103,18 +103,57 @@ fn checks_are_read_even_on_a_failing_exit_code() {
         "gh pr checks",
         CmdOutput::fail(1, "no checks reported on the 'x' branch"),
     );
-    fake.once("gh pr checks", CmdOutput::fail(1, "HTTP 502"));
+    fake.once(
+        "gh pr checks",
+        CmdOutput::fail(1, "HTTP 401: Bad credentials"),
+    );
     let g = gh(&fake);
     assert_eq!(g.checks(URL).unwrap().len(), 1);
     assert_eq!(
         fake.calls()[0],
-        format!("gh pr checks {URL} --json name,state,bucket")
+        format!("gh pr checks {URL} --json name,state,bucket,link")
     );
     assert!(g.checks(URL).unwrap().is_empty());
     assert_eq!(
         g.checks(URL).unwrap_err(),
-        "gh pr checks failed (rc=1): HTTP 502"
+        "gh pr checks failed (rc=1): HTTP 401: Bad credentials"
     );
+}
+
+#[test]
+fn a_job_is_read_from_the_actions_api_of_the_pr_repo() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "gh api repos/o/r/actions/jobs/55",
+        CmdOutput::ok(r#"{"id":55,"runner_name":null,"steps":[]}"#),
+    );
+    fake.on(
+        "gh api repos/o/r/actions/jobs/56",
+        CmdOutput::fail(1, "HTTP 404"),
+    );
+    let g = gh(&fake);
+    assert_eq!(g.job(URL, 55).unwrap()["id"], 55);
+    assert_eq!(
+        g.job(URL, 56).unwrap_err(),
+        "gh api repos/o/r/actions/jobs/56 failed: HTTP 404"
+    );
+}
+
+#[test]
+fn one_run_is_rerun_by_id() {
+    let fake = FakeCmd::new();
+    fake.on("gh run rerun", CmdOutput::ok(""));
+    gh(&fake).rerun_run(URL, 48340145591).unwrap();
+    assert_eq!(
+        fake.calls(),
+        ["gh run rerun 48340145591 --failed -R o/r".to_string()]
+    );
+    let fake = FakeCmd::new();
+    fake.on(
+        "gh run rerun",
+        CmdOutput::fail(1, "run is still in progress"),
+    );
+    assert!(gh(&fake).rerun_run(URL, 1).is_err());
 }
 
 #[test]
@@ -162,6 +201,24 @@ fn failed_logs_keep_the_last_1500_chars_of_each_run() {
     let logs = gh(&fake).failed_logs(URL).unwrap();
     assert_eq!(logs.chars().count(), 1500);
     assert!(logs.ends_with("END"));
+}
+
+#[test]
+fn failed_logs_are_plain_text() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    fake.on(
+        "gh run list",
+        CmdOutput::ok(r#"[{"databaseId":9,"conclusion":"failure","headSha":"abc1234def"}]"#),
+    );
+    fake.on(
+        "gh run view 9 --log-failed -R o/r",
+        CmdOutput::ok("test\tstep\t\u{1b}[31mFAIL\u{1b}[0m test_x\r\n"),
+    );
+    assert_eq!(
+        gh(&fake).failed_logs(URL).unwrap(),
+        "test\tstep\tFAIL test_x"
+    );
 }
 
 #[test]
@@ -215,4 +272,71 @@ fn merge_pins_the_reviewed_commit_and_classifies_failures() {
         MergeOutcome::Refused(_)
     ));
     assert_eq!(fake.calls().len(), 3);
+}
+
+const TLS: &str = r#"Post "https://api.github.com/graphql": net/http: TLS handshake timeout"#;
+
+fn quick(fake: &FakeCmd) -> Gh<'_> {
+    gh(fake).with_net_pauses(vec![std::time::Duration::ZERO; 2])
+}
+
+#[test]
+fn a_network_error_is_tried_again_and_the_answer_used() {
+    let fake = FakeCmd::new();
+    fake.once("gh pr view", CmdOutput::fail(1, TLS));
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    fake.once("gh pr checks", CmdOutput::fail(1, "HTTP 502: Bad Gateway"));
+    fake.on("gh pr checks", CmdOutput::ok("[]"));
+    let g = quick(&fake);
+    assert_eq!(g.pr(URL).unwrap().number, 7);
+    assert!(g.checks(URL).unwrap().is_empty());
+    assert_eq!(fake.calls().len(), 4);
+}
+
+#[test]
+fn a_network_error_that_lasts_fails_after_two_retries() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::fail(1, TLS));
+    let err = quick(&fake).pr(URL).unwrap_err();
+    assert_eq!(err, format!("gh pr view failed: {TLS}"));
+    assert_eq!(fake.calls().len(), 3);
+}
+
+#[test]
+fn other_failures_and_pending_checks_are_not_tried_again() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "gh pr view",
+        CmdOutput::fail(1, "GraphQL: Could not resolve"),
+    );
+    let pending = r#"[{"name":"t","state":"PENDING","bucket":"pending","link":""}]"#;
+    fake.on(
+        "gh pr checks",
+        CmdOutput {
+            code: Some(8),
+            stdout: pending.into(),
+            ..Default::default()
+        },
+    );
+    let g = quick(&fake);
+    assert!(g.pr(URL).is_err());
+    assert_eq!(g.checks(URL).unwrap().len(), 1);
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[test]
+fn a_merge_is_never_sent_twice() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr merge", CmdOutput::fail(1, TLS));
+    let out = quick(&fake).merge(URL, "merge", "abc").unwrap();
+    assert_eq!(out, MergeOutcome::Refused(TLS.into()));
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[test]
+fn the_board_sweeps_do_not_retry_a_network_error() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr checks", CmdOutput::fail(1, TLS));
+    assert!(gh(&fake).checks(URL).is_err());
+    assert_eq!(fake.calls().len(), 1);
 }

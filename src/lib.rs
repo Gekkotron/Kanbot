@@ -9,6 +9,7 @@ pub mod domain;
 pub mod ext;
 pub mod hooks;
 pub mod live;
+pub mod logging;
 pub mod maintenance;
 pub mod mcp;
 pub mod plan;
@@ -17,6 +18,7 @@ pub mod serve;
 pub mod service;
 pub mod stats;
 pub mod store;
+pub mod worklog;
 
 #[cfg(test)]
 mod contract_tests;

@@ -36,10 +36,12 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 5. **Easy install.** Prebuilt binaries for macOS (arm64, x86_64) and Linux (x86_64, arm64)
    on GitHub Releases, a one-line install script, and `cargo install kanbot`.
    `kanbot service install` sets up launchd (macOS) or a systemd user unit (Linux).
-6. **Small footprint**, measured before each release:
-   - board idle RSS under 20 MB and idle CPU near 0
-   - `kanbot mcp` RSS under 8 MB
-   - review runner under 10 MB, not counting the `claude` process it starts
+6. **Small footprint**, measured by `scripts/memcheck.sh` in CI (Linux and macOS):
+   - board idle RSS under 20 MB and idle CPU near 0: under 1% of one core on average over
+     the idle window (`BOARD_MAX_KB`, `BOARD_MAX_CPU_PCT`, `IDLE_SECS`)
+   - `kanbot mcp` RSS under 8 MB (`MCP_MAX_KB`)
+   - review runner under 10 MB while it waits on `claude`, not counting the `claude`
+     process it starts (`REVIEW_MAX_KB`; a stub `claude` and `gh` stand in)
 
 ### Constraints
 
@@ -76,57 +78,199 @@ are out of scope and will not be added:
 - A rewrite of the browser code in Rust/WASM. It stays plain JavaScript (ES modules, no build
   step, no Node for users).
 - Postgres, multi-user accounts, authentication, or any new product feature beyond the
-  dispatcher and the cleanups described here.
+  dispatcher and the cleanups described here. One exception: dictation in the card forms.
+  It runs only in the browser (Web Speech API, `static/js/dictation.js` and `mic.js`),
+  with no server route and no new dependency. A local speech model run through `src/ext/`
+  is not included.
 
 ## Layout
 
 One crate with a library and a binary (`src/main.rs` only parses the CLI). The modules mirror
-the areas, one file per concern:
+the areas, one file per concern (one line per file):
 
 ```
 src/
-  main.rs                 clap: serve | mcp | review | connect | doctor | vacuum | service
+  main.rs                 the binary: runs the parsed command (serve, mcp, review, ...)
+  cli.rs                  clap: serve | mcp | review | connect | doctor | vacuum | service
+  lib.rs                  the library root: declares the modules below
   config.rs               env + defaults + data dir
-  domain/                 pure, no I/O: status.rs (normalize, aliases), priority.rs,
-                          ids.rs, actor.rs, links.rs, ci.rs (ci_state, both inputs),
-                          glob.rs (sensitive patterns), question.rs (QUESTION FOR HUMAN),
-                          stopped.rs (API error stops, transient kinds),
-                          retry.rs (retry count and delays)
-  store/                  rusqlite: mod.rs (pool, tx helper), migrate.rs (v2..v14),
-                          tasks.rs, projects.rs, history.rs, attachments.rs,
-                          comment_edit.rs (a comment's first minute),
-                          blockers.rs, settings.rs, agent_status.rs, workers.rs, jobs.rs
-  api/                    axum routers: board.rs, tasks.rs, projects.rs, sources.rs,
-                          attachments.rs, settings.rs, autopilot.rs, review.rs,
-                          stats.rs, system.rs, errors.rs (detail bodies), actor.rs
-  live/                   ws.rs (hub, origin check), tail.rs (history tail -> messages)
-  mcp/                    tools.rs (16 tools), args.rs (strict args + hints), stdio.rs,
-                          http.rs, connect.rs (.mcp.json + CLAUDE.md block)
-  autopilot/              sync.rs (+ plan.rs, pure), relay.rs, release.rs, cleanup.rs (pure
-                          decide) + cleanup_run.rs, dispatch.rs, discover.rs (projects,
-                          problems), reconcile.rs (cancelled, dead workers), resume.rs (gone
-                          workers get a new agent), start.rs (claim,
-                          brief, create), brief.rs, pr.rs (pr_url resolver), config.rs,
-                          caps.rs (caps, pick order, hold rule), runner.rs (loops, hooks),
-                          backoff.rs, forced.rs (forced start requests), awake.rs (sleep
-                          assertion while workers run)
-  review/                 queue.rs (jobs: one per card, FIFO, cap, restart re-attach),
-                          start.rs (detached spawn), serve.rs (queue loop, CI sweep),
-                          hooks.rs + auto.rs (auto-review triggers, rule_firings dedupe),
-                          cli.rs + core.rs + flow.rs (`kanbot review` steps), ci.rs,
-                          fix.rs, merge.rs, deps.rs, board.rs (REST client), config.rs,
-                          retry.rs (transient blocks retried), recheck.rs (Recheck
-                          button: blocked cards with a merged PR to Done, retries now)
-  plan/                   parse.rs, import.rs, scan.rs (candidates), setup.rs (PLAN.md, CLAUDE.md)
+  serve.rs                `kanbot serve`: open the database, start the tail, serve the board
+  hooks.rs                the seam where review, autopilot and GitHub polling react to writes
+  logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
+    mod.rs                install the logger for `serve` or `review <card>`
+    line.rs               line format: time, level or card, per-line prefix, token masking
+    subscriber.rs         the `tracing` subscriber: one line per event
+    rotate.rs             copy to `.1` and empty a log over 5 MiB
   stats.rs                pure computation; store/stats_rows.rs reads the facts
-  ext/                    cmd.rs (Cmd trait + real impl), se.rs, gh.rs, git.rs, claude.rs,
-                          awake.rs (caffeinate, systemd-inhibit),
-                          claude_auth.rs (binary lookup, auth), picker.rs (osascript, zenity)
   maintenance.rs          doctor, vacuum
-  service.rs              launchd plist / systemd unit
+  maintenance_stale.rs    doctor: stale autopilot and review state
+  domain/                 pure, no I/O
+    mod.rs                one `parse_*` per value, shared by REST and MCP
+    status.rs             the nine columns, owners, normalize, aliases
+    priority.rs           card priority and size, project priority, dispatcher ranks
+    ids.rs                card ids `T-001` ... `T-1000`
+    actor.rs              people versus software (`is_machine_actor`)
+    agent.rs              worker agent status constants
+    links.rs              card links `[{"type", "value"}]`
+    ci.rs                 `ci_state` from both inputs, jobs that never got a runner
+    glob.rs               sensitive-file globs of the auto-merge gate
+    policy.rs             guard rails for AI agents, whatever the transport
+    question.rs           QUESTION FOR HUMAN and the relayed answer
+    stopped.rs            API error stops, transient kinds
+    retry.rs              retry count and delays
+    settings.rs           board-wide settings: ints stored as text
+    time.rs               `now_iso()` and the timestamp format
+    worker.rs             worker rows: one per worker start
+    zone.rs               IANA time zones read from the system tz database
+    pyrepr.rs             Python `repr()` of strings and JSON values
+  store/                  rusqlite, one file shared by the board and every `kanbot mcp`
+    mod.rs                pool, `BEGIN IMMEDIATE` tx helper
+    schema.sql            base schema, idempotent, run on every open
+    migrate.rs            schema creation and the v2..v14 chain
+    meta.rs               `meta`: schema version and the card id counter
+    tasks.rs              cards: public JSON and reads
+    task_ops.rs           card writes, on the caller's connection
+    claim.rs              claiming a card: Approved to Analyst
+    comment_edit.rs       editing a comment in its first minute
+    history.rs            `task_history`: one row per change
+    projects.rs           projects
+    sources.rs            a project's plan source, read-only
+    attachments.rs        card images
+    blockers.rs           `task_blockers`, informational only
+    settings.rs           `settings`, with range checks
+    snapshot.rs           board snapshots
+    agent_status.rs       `task_agent_status`: live worker state, ephemeral
+    workers.rs            `workers`: reads, a card's current worker
+    worker_ops.rs         autopilot writes to `workers` (launch, release, gone)
+    worker_sync.rs        `worker_sync`: the sync pass's memo per card
+    slots.rs              running workers as the board shows them
+    jobs.rs               review job queue (`command_jobs`), reads
+    command_ops.rs        review job queue and dedupe tables, writes
+    import.rs             one-time import of the JSON worker files
+    stats_rows.rs         raw facts for the statistics page
+  api/                    axum routers
+    mod.rs                `AppState`, router assembly
+    errors.rs             one error type -> status + `{"detail": ...}`
+    actor.rs              `X-Kanban-Actor` and the HTTP-MCP guard
+    board.rs              board, snapshots, tail kick
+    tasks.rs              card routes: read, create, patch, move, comment, ...
+    task_extras.rs        links, blockers, agent status
+    projects.rs           list, create, patch, archive
+    connect.rs            `POST /api/projects/{id}/connect`
+    sources.rs            plan sources and the candidate scan
+    attachments.rs        card image attachments
+    settings.rs           settings and the automation pause flag
+    autopilot.rs          sync and dispatcher status, manual run
+    agents.rs             `GET /api/agents`: worker slots and board jobs
+    review.rs             `POST /api/tasks/{id}/review`
+    stats.rs              `GET /api/stats`
+    system.rs             `/api/system/*`: claude login helpers, native pickers
+    worker_log.rs         `GET /api/tasks/{id}/worker/log`
+    pages.rs              `index.html` for every page path, embedded static files
+    openapi.rs            `GET /openapi.json` (utoipa)
+  live/                   live updates
+    mod.rs                module root: `Hub`, `Tail`
+    ws.rs                 `/ws` hub, origin check
+    tail.rs               history tail -> `task` messages
+  mcp/                    the 16 `kanban_*` tools
+    mod.rs                `Core`: shared by stdio and `/mcp`
+    tools.json            tool definitions
+    args.rs               strict args + hints
+    tools.rs              read tools and the dispatcher
+    tools_write.rs        write tools
+    handler.rs            the rmcp server handler
+    stdio.rs              `kanbot mcp`
+    http.rs               `/mcp`, streamable HTTP
+    kick.rs               `POST /api/_kick` after a write, plain socket
+    connect.rs            `.mcp.json` + CLAUDE.md block for one directory
+    connect_all.rs        `kanbot connect` command line
+    claude_md.rs          the CLAUDE.md (and AGENTS.md) block text
+  autopilot/              the 60 s sync, cleanup and the dispatcher
+    mod.rs                shared context (`Ctx`, `SeCache`), path helpers
+    runner.rs             loops, hooks
+    pass_log.rs           a pass's log line, only when its outcome changed
+    config.rs             settings from the environment
+    sync.rs               the sync pass
+    plan.rs               pure core of the sync: worker state, plan per card
+    pr.rs                 the one pr_url resolver
+    pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
+    relay.rs              answers, comments or a resume to a waiting worker
+    release.rs            auto-release of finished workers
+    reopen.rs             a released worker back when its card returns to work
+    reconcile.rs          cancelled cards, dead workers
+    resume.rs             gone workers get a new agent
+    cleanup.rs            pure `decide` for a released worktree
+    cleanup_run.rs        runs the cleanup
+    cleanup_retry.rs      quiet back-off for transient se failures
+    dispatch.rs           the dispatcher
+    discover.rs           projects, problems
+    caps.rs               caps, pick order, hold rule
+    forced.rs             forced start requests
+    start.rs              claim, brief, create
+    launch.rs             the two-step worker start
+    brief.rs              `templates/worker-brief.md`, filled
+    backoff.rs            back-off after a failed start
+    awake.rs              sleep assertion while workers run
+  review/                 Review & merge
+    mod.rs                `Mode`, pending brief path
+    queue.rs              jobs: one per card, FIFO, cap, restart re-attach
+    start.rs              first phase: which card, which PR
+    serve.rs              queue loop, merged-PR and CI sweeps
+    hooks.rs              the review's half of the board's hooks
+    auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
+    red_ci.rs             a Testing card whose PR CI stays red says so, once per head
+    described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
+    requeue.rs            a review lost at a restart
+    retry.rs              transient blocks retried
+    recheck.rs            Recheck button: blocked cards with a merged PR to Done
+    merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
+    manual.rs             Review button modes besides Review & merge
+    ondemand.rs           Review only, Fix now, Force
+    cli.rs                `kanbot review <card> <button|auto>`
+    core.rs               pure: prompts, verdict, comment texts
+    flow.rs               green CI, review, fix rounds, merge or block
+    clock.rs              time for the runner, faked in tests
+    ci.rs                 waiting for CI, re-running jobs that never got a runner
+    fix.rs                fix rounds
+    merge.rs              merge step and auto-merge gate
+    deps.rs               dependency install in the PR checkout
+    board.rs              REST client, as `agent:review`
+    config.rs             settings from the environment
+  plan/                   plan files
+    mod.rs                module root
+    parse.rs              the loose Markdown parser
+    import.rs             one-shot import into a project
+    scan.rs               plan-file candidates
+    setup.rs              PLAN.md, CLAUDE.md
+  worklog/                a worker's log from its Claude Code session files
+    mod.rs                folder, merge, limit
+    parse.rs              one transcript line, pure
+  ext/                    every external program; nothing else spawns processes
+    mod.rs                module root
+    cmd.rs                `Cmd` trait + real impl
+    fake.rs               scripted `Cmd` for tests
+    se.rs                 `se`: typed calls
+    se_agent.rs           which of a worktree's agents is the worker
+    se_workspace.rs       readers of `se workspace list --json`
+    gh.rs                 `gh` for the autopilot
+    gh_pr.rs              `gh` for the review runner
+    gh_net.rs             network-class `gh` failures, retried by the review runner
+    git.rs                `git` for the autopilot
+    checkout.rs           `git` for the review runner: detached PR checkout
+    claude.rs             `claude` for the review runner
+    claude_auth.rs        binary lookup, auth
+    picker.rs             osascript, zenity
+    awake.rs              caffeinate, systemd-inhibit
+  service/                `kanbot service install|uninstall|status`
+    mod.rs                install, uninstall, status
+    render.rs             launchd plist / systemd unit text
 static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js, img/ (logo, icons)
 templates/                worker-brief.md, claude-md-block.md, plan.md
 ```
+
+Tests sit next to the code they test (`*_tests.rs`, `tests_*.rs`, `tests.rs`, `testutil.rs`,
+fixtures) and are not listed. Two test-only trees: `src/contract_tests/` (contract fixtures)
+and `src/autopilot/lifecycle/` (one card through the whole loop).
 
 Main dependencies (versions and minor choices are up to the implementation):
 - tokio, axum (with `ws`)
@@ -152,7 +296,8 @@ Main dependencies (versions and minor choices are up to the implementation):
   project priority), used by REST and MCP alike. No duplicated error texts.
 - **Errors:** one error enum mapped to an HTTP status plus `{"detail": msg}` in one place.
 - **Time:** one `now_iso()`.
-- **Machine actors:** one `is_machine_actor`, also used by stats.
+- **Machine actors:** one `is_machine_actor`, also used by stats; `resets_review_budget` next
+  to it says whose move out of Blocked resets the review's run budget.
 - **External commands** go through `ext/` and nothing else spawns processes.
 - **OpenAPI** is generated from the code (`utoipa`) and served at `/openapi.json`.
 
@@ -192,7 +337,7 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`. This is the
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
   per-card sync memo.
 - `settings` gains `automation_paused` (0/1).
 - **One-time import** at the first `serve`: if `workers` is empty and
@@ -312,11 +457,14 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
     `gh pr list --head <branch>`.
   - `ci_state` stays two functions over two inputs (`statusCheckRollup` and `gh pr checks`
     buckets) in one module, with tests for both.
-- **The review job** is `kanbot review <card> <button|auto>`, started by the server in its own
-  session, with these queue semantics: one per card, FIFO, cap `max_reviewers`, `max_runs=3`,
-  exit 75 not counted, re-attach by pid and start time after a restart. A job whose process
-  died while the server was down is queued again once.
-- **Transient review blocks** (`claude timed out`, a failed checkout) are retried by the 60 s
+- **The review job** is `kanbot review <card> <button|auto|review|fix>`, started by the server
+  in its own session, with these queue semantics: one per card, FIFO, cap `max_reviewers`,
+  `max_runs=3`, exit 75 not counted, re-attach by pid and start time after a restart. A job
+  whose process died while the server was down is queued again once (a `fix` job is dropped).
+  `review` and `fix` are on-demand runs a person asks for (BEHAVIOR.md, A.2.10): one review or
+  one fix round, never a merge or a card move; Force replaces the card's job.
+- **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error
+  that outlasted the runner's `gh` retries) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
@@ -324,7 +472,24 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
   review block is retried at once instead of after its delay, and the rest stay blocked. The
   board shows each blocked card's reason (its latest move into Blocked).
+- **Merged on GitHub** (`review/merged.rs`; BEHAVIOR.md, A.2.1): a review only finishes a card
+  whose PR it merges or finds merged, so a PR a person merges after `needs your merge` would
+  leave its card in Testing. The 60 s sweep reads the project PR of every Testing and UAT card
+  with no review job and moves the merged ones to Done; the sync's worktree cleanup follows.
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
+- **Red CI watch** (`review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review waits for green
+  CI and the CI fix round only runs inside a review, so a red PR would sit in Testing silently.
+  The 60 s sweep comments `review: waiting, CI is failing: <checks>` once its head has read red
+  for 10 minutes, once per head (`rule_firings` keys `builtin:review-ci-red` and
+  `builtin:review-ci-red-comment`, anchor = head sha).
+- **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
+  or imported as a record of a PR name it only in their description, and every sweep reads the
+  agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR
+  and CI sweeps, on every project, the 60 s sweep links the one PR of the project repo such a
+  description names; those sweeps and the review then handle the card as usual. Only record
+  cards get it (no agent status, no worker row, never in a column other than Testing or UAT):
+  a card someone worked on may cite a PR as context, and linking that one would let the
+  merged-PR sweep close the card.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
 
@@ -361,7 +526,7 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
 ## Browser
 
 Plain JavaScript, embedded in the binary, no build step.
-- **ES modules** under `static/js/` (about 12; the split is in BEHAVIOR.md, B.5.2). Shared
+- **ES modules** under `static/js/` (about 20; the split is in BEHAVIOR.md, B.5.2). Shared
   `state` and a tiny event bus live in `core.js` to avoid import cycles.
 - **CSS** is split into area files under `static/css/`, loaded by `index.html` with `<link>`
   tags in a fixed order so the cascade is stable.
@@ -386,6 +551,10 @@ Plain JavaScript, embedded in the binary, no build step.
   - dispatcher steps with a fake `Cmd`
   - review flow with fake `gh`/`git`/`claude` (each Block path, fix rounds, usage limit, head
     moved, auto-merge gate)
+  - one card through the whole autopilot loop (`src/autopilot/lifecycle/`): Approved, worker
+    start, question and answer across a restart, PR, re-open, green CI, review merge, Done and
+    worktree cleanup, with a fake se/gh/git/claude world; each step guards a past
+    worker-lifecycle fix
   - stats intervals and exactness
 - **Store tests** on a temp database, including the migration from a v13 fixture to v14 and
   the JSON worker import.

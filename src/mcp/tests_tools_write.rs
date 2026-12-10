@@ -351,3 +351,17 @@ async fn update_changes_only_the_given_fields() {
         .await;
     assert_eq!(missing["error"], "task T-404 not found");
 }
+
+#[tokio::test]
+async fn a_card_created_unsized_is_sized_by_update() {
+    let f = Fixture::new().await;
+    let r = f
+        .call("kanban_create", json!({"title": "unsized", "size": ""}))
+        .await;
+    assert_eq!(r["data"]["size"], "");
+    let id = r["data"]["id"].as_str().unwrap().to_string();
+    let sized = f
+        .call("kanban_update", json!({"task_id": id, "size": "xl"}))
+        .await;
+    assert_eq!(sized["data"]["size"], "XL");
+}

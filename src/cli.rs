@@ -29,7 +29,8 @@ pub enum Command {
     Review {
         /// Card id, e.g. T-012.
         card: String,
-        /// Who asked: a human click, or Auto-merge.
+        /// Who asked: a human click, or Auto-merge; `review` (review only) and `fix` (one
+        /// fix round on the brief the board left in the runs dir) never merge.
         mode: ReviewMode,
     },
     /// Point a project's MCP config and CLAUDE.md at this board.
@@ -91,6 +92,8 @@ pub enum Command {
 pub enum ReviewMode {
     Button,
     Auto,
+    Review,
+    Fix,
 }
 
 #[derive(Debug, Subcommand)]

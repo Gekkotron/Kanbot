@@ -1,9 +1,17 @@
-//! The merge step of the review runner (docs/BEHAVIOR.md, A.2.3 `_merge` and A.2.6).
+//! The merge step of the review runner (docs/BEHAVIOR.md, A.2.3 `_merge` and A.2.6), and the
+//! way back to the conflict step when the base moved between the review and the merge.
 
 use super::Mode;
-use super::flow::{Flow, Run, Stop};
+use super::flow::{Flow, NETWORK_BLOCK, POLL_SEC, Run, STALE_POLLS, Stop};
 use crate::domain::glob::sensitive;
+use crate::ext::gh_net::is_network_error;
 use crate::ext::gh_pr::{MergeOutcome, Pr};
+
+/// `gh pr merge` refused because the base moved and the PR no longer merges cleanly.
+fn conflict_refusal(text: &str) -> bool {
+    text.to_lowercase()
+        .contains("merge commit cannot be cleanly created")
+}
 
 impl Run<'_> {
     /// The PR head moved under the review: refresh and go round again once, then give up.
@@ -13,6 +21,52 @@ impl Run<'_> {
             return Err(Stop::Block(format!("review: {why}, not merging")));
         }
         self.refresh()
+    }
+
+    /// Mergeability of a PR whose head differs from ours is stale: poll, bounded. The
+    /// refreshed PR once its head matches ours; `None` after re-syncing our checkout to a
+    /// head that moved under us.
+    pub(super) fn settle_pr(&self) -> Flow<Option<Pr>> {
+        let sha = self.head_sha()?;
+        for _ in 0..STALE_POLLS {
+            self.t.clock.sleep(POLL_SEC);
+            let pr = self.fresh_pr()?;
+            if pr.head_ref_oid == sha {
+                return Ok(Some(pr));
+            }
+        }
+        self.refresh()?;
+        Ok(None)
+    }
+
+    /// The PR conflicts with its base since the review (another PR merged first): keep the
+    /// diff that was reviewed and go back through the conflict step. `false`: loop again.
+    fn conflict_detour(&mut self, pr: &Pr) -> bool {
+        let base = &pr.base_ref_name;
+        // Unreadable: always review again.
+        self.reviewed_diff = self.t.git.pr_diff(self.wt(), base).ok();
+        self.merge_conflict = true;
+        self.say(&format!(
+            "review: PR #{} conflicts with {base} since the review (another PR merged first); \
+merging {base} again",
+            pr.number
+        ));
+        false
+    }
+
+    /// After a conflict detour, `true` when the PR's own changes are still the ones reviewed
+    /// clean: merging the base changed nothing to review.
+    pub(super) fn unchanged_since_review(&mut self, base: &str) -> bool {
+        let Some(before) = self.reviewed_diff.take() else {
+            return false;
+        };
+        if self.t.git.pr_diff(self.wt(), base).ok() != Some(before) {
+            return false;
+        }
+        self.say(&format!(
+            "review: merging {base} left the PR's changes as reviewed, not reviewing again"
+        ));
+        true
     }
 
     /// Why an auto-merge needs a human, or `None` when the gate lets it through.
@@ -46,6 +100,9 @@ impl Run<'_> {
             self.head_moved("PR head kept moving while merging")?;
             return Ok(false);
         }
+        if pr.mergeable == "CONFLICTING" {
+            return Ok(self.conflict_detour(&pr));
+        }
         let checks = self.t.gh.checks(&self.url)?;
         let state = crate::domain::ci::ci_state_buckets(&checks);
         let none_ok = self.mode != Mode::Auto && !self.had_checks;
@@ -77,8 +134,16 @@ impl Run<'_> {
                 self.head_moved("PR head kept moving while merging")?;
                 Ok(false)
             }
+            MergeOutcome::Refused(text) if conflict_refusal(&text) => Ok(self.conflict_detour(&pr)),
+            // The merge may have gone through: the retry (A.2.8) reads the PR again.
+            MergeOutcome::Refused(text) if is_network_error(&text) => {
+                let short: String = text.chars().take(300).collect();
+                Err(Stop::Block(format!(
+                    "{NETWORK_BLOCK}: gh pr merge failed: {short}"
+                )))
+            }
             MergeOutcome::Refused(text) => {
-                let short: String = text.chars().take(400).collect();
+                let short = crate::ext::plain::head(&text, 400);
                 Err(Stop::Block(format!("review: merge refused: {short}")))
             }
             MergeOutcome::Merged => {
@@ -89,3 +154,7 @@ impl Run<'_> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "merge_tests.rs"]
+mod tests;

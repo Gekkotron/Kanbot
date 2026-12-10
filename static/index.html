@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/static/css/task-detail.css?v=0.3.0" />
   <link rel="stylesheet" href="/static/css/task-rail.css?v=0.3.0" />
   <link rel="stylesheet" href="/static/css/images.css?v=0.3.0" />
+  <link rel="stylesheet" href="/static/css/dictation.css?v=0.3.0" />
   <link rel="stylesheet" href="/static/css/stats.css?v=0.3.0" />
   <script>
     // Apply saved theme and profile before body parses — no flash of wrong styles.
@@ -141,7 +142,10 @@
       <div class="td__body">
         <div class="td__main">
           <section class="td__section">
-            <label class="td__label" for="m-description">Description</label>
+            <div class="td__label-row">
+              <label class="td__label" for="m-description">Description</label>
+              <button type="button" class="mic" data-mic-for="m-description" aria-label="Dictate into the description" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+            </div>
             <textarea class="td__prose" id="m-description" rows="2" placeholder="What needs doing, and why"></textarea>
           </section>
           <section class="td__section">
@@ -156,6 +160,15 @@
               <span class="images__hint">or paste (⌘V / Ctrl+V) or drop images here</span>
               <input type="file" id="m-image-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
             </div>
+          </section>
+          <section class="td__section wlog" id="m-worker-log" aria-labelledby="m-wlog-label" hidden>
+            <div class="wlog__head">
+              <h3 class="td__label" id="m-wlog-label">Worker log</h3>
+              <span class="wlog__summary" id="m-wlog-summary"></span>
+              <button type="button" class="btn btn--ghost" id="btn-wlog-refresh">Refresh</button>
+              <button type="button" class="btn btn--ghost" id="btn-wlog-hide">Hide</button>
+            </div>
+            <ol class="wlog__list" id="m-wlog-list"></ol>
           </section>
           <section class="td__section td__activity" aria-labelledby="m-activity-label">
             <h3 class="td__label" id="m-activity-label">Activity</h3>
@@ -198,6 +211,7 @@
               <dt><label for="m-size">Size</label></dt>
               <dd>
                 <select id="m-size">
+                  <option value="">Not sized yet</option>
                   <option value="S">S, under 30 min</option>
                   <option value="M">M, under 2 h</option>
                   <option value="L">L, over 2 h</option>
@@ -218,14 +232,32 @@
           <section class="td__group td__group--review" id="m-review-field" hidden>
             <h3 class="td__label">Review</h3>
             <div class="review-row">
-              <button class="btn btn--primary" id="btn-review">Review &amp; merge</button>
+              <div class="split" id="review-split">
+                <button class="btn btn--primary split__main" id="btn-review">Review &amp; merge</button>
+                <button class="btn btn--primary split__toggle" id="btn-review-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="review-menu" title="More review actions">▾</button>
+                <div class="split__menu" id="review-menu" role="menu" hidden>
+                  <button type="button" class="split__item" role="menuitem" id="btn-review-only">Review only<small>Post the findings; no fix, no merge</small></button>
+                  <button type="button" class="split__item" role="menuitem" id="btn-fix-now">Fix now…<small>One fix round on your brief; no merge</small></button>
+                  <label class="split__force"><input type="checkbox" id="review-force" /> Force<small>Any status; replaces a queued or running review</small></label>
+                </div>
+              </div>
               <span class="worker__hint" id="m-review-hint"></span>
+            </div>
+            <div class="review-fix" id="review-fix" hidden>
+              <textarea id="review-brief" rows="5" placeholder="What should the fix round change on the PR branch?"></textarea>
+              <div class="review-fix__actions">
+                <button type="button" class="btn btn--primary" id="btn-fix-run">Run fix</button>
+                <button type="button" class="btn btn--ghost" id="btn-fix-cancel">Cancel</button>
+              </div>
             </div>
           </section>
 
           <section class="td__group" id="m-worker-field" hidden>
             <h3 class="td__label">Worker</h3>
             <div class="worker" id="m-worker"></div>
+            <div class="review-row">
+              <button type="button" class="btn btn--ghost" id="btn-worker-log" title="Read the worker's messages and tool calls, with their times">Show log</button>
+            </div>
           </section>
 
           <section class="td__group">
@@ -265,7 +297,10 @@
       </header>
       <div class="modal__body">
         <div class="field">
-          <label>Title</label>
+          <div class="field__head">
+            <label for="n-title">Title</label>
+            <button type="button" class="mic" data-mic-for="n-title" data-mic-mode="quick" data-mic-rest="n-description" aria-label="Dictate the card: the first sentence is the title, the rest the description" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+          </div>
           <input type="text" id="n-title" />
         </div>
         <div class="field-row">
@@ -288,16 +323,20 @@
           </div>
           <div class="field">
             <label>Size</label>
-            <select id="n-size">
-              <option value="M">M</option>
+            <select id="n-size" title="Leave it to the worker: it sizes the card during analysis">
+              <option value="">Set during analysis</option>
               <option value="S">S</option>
+              <option value="M">M</option>
               <option value="L">L</option>
               <option value="XL">XL</option>
             </select>
           </div>
         </div>
         <div class="field">
-          <label>Description</label>
+          <div class="field__head">
+            <label for="n-description">Description</label>
+            <button type="button" class="mic" data-mic-for="n-description" aria-label="Dictate into the description" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+          </div>
           <textarea id="n-description" rows="5"></textarea>
         </div>
         <div class="field">
@@ -385,6 +424,14 @@
           <label for="s-max-reviewers">Reviews at the same time</label>
           <input type="number" id="s-max-reviewers" min="1" max="20" step="1" />
           <span class="field__hint">Lowering a limit doesn't stop running agents; new ones wait until the count drops below it.</span>
+        </div>
+        <div class="field" id="s-dictation">
+          <label for="s-dictation-lang">Dictation language</label>
+          <select id="s-dictation-lang"></select>
+          <span class="field__hint" id="s-dictation-support"></span>
+          <span class="field__hint">Privacy: the browser recognises the speech, Kanbot never receives the audio. Chrome sends the audio to Google's servers; Safari can recognise speech on this Mac.</span>
+          <div class="field__hint" id="s-dictation-local" hidden><span id="s-dictation-local-text"></span>
+            <button type="button" class="btn btn--ghost" id="btn-dictation-download" hidden>Download</button></div>
         </div>
         <div class="field" id="s-autopilot">
           <label>Autopilot</label>

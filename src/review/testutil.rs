@@ -2,7 +2,7 @@
 //! world" behind a [`FakeCmd`]. Nothing here can start a real `gh`, `git` or `claude`.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -60,16 +60,26 @@ pub struct World {
     pub fix_out: VecDeque<CmdOutput>,
     pub fix_commits: bool,
     pub push: VecDeque<CmdOutput>,
-    pub merge: CmdOutput,
+    pub merge: VecDeque<CmdOutput>,
+    /// What `git diff origin/<base>...HEAD` prints; `None`: a diff of its own per commit.
+    pub diff: Option<String>,
     pub methods: String,
     pub checkout_fails: bool,
+    /// What the failing `git fetch` prints.
+    pub checkout_stderr: String,
     pub runs: String,
     pub review_timeout: bool,
     /// The PR head moves to this sha while claude reviews.
     pub review_moves_head: Option<String>,
     pub pr_view_fails: bool,
+    /// What a failing `gh pr view` prints.
+    pub pr_view_stderr: String,
+    /// `gh pr view` fails with these first, one per call, then answers.
+    pub pr_view_blips: VecDeque<String>,
     /// What `git remote get-url origin` prints in the project repo ("" = unknown).
     pub origin: String,
+    /// `gh api repos/bot/r/actions/jobs/<id>` answers; an unknown id is a 404.
+    pub jobs: HashMap<i64, Value>,
 }
 
 impl World {
@@ -88,14 +98,19 @@ impl World {
             fix_out: VecDeque::from([CmdOutput::ok(r#"{"result":"fixed"}"#)]),
             fix_commits: true,
             push: VecDeque::from([CmdOutput::ok("")]),
-            merge: CmdOutput::ok("merged"),
+            merge: VecDeque::from([CmdOutput::ok("merged")]),
+            diff: None,
             methods: r#"{"allow_merge_commit":true,"allow_squash_merge":true}"#.into(),
             checkout_fails: false,
+            checkout_stderr: "fatal: couldn't find remote ref refs/heads/feat/x".into(),
             runs: "[]".into(),
             review_timeout: false,
             review_moves_head: None,
             pr_view_fails: false,
+            pr_view_stderr: "GraphQL: Could not resolve to a PullRequest".into(),
+            pr_view_blips: VecDeque::new(),
             origin: String::new(),
+            jobs: HashMap::new(),
         }
     }
 
@@ -252,13 +267,24 @@ impl Harness {
             .once("gh auth token -u bot", CmdOutput::ok("tok\n"));
         self.on("gh pr view", |w, _| {
             if w.pr_view_fails {
-                return CmdOutput::fail(1, "HTTP 502");
+                return CmdOutput::fail(1, w.pr_view_stderr.clone());
+            }
+            if let Some(err) = w.pr_view_blips.pop_front() {
+                return CmdOutput::fail(1, err);
             }
             CmdOutput::ok(w.pr_json())
         });
         self.on("gh pr checks", |w, _| CmdOutput::ok(next(&mut w.checks)));
+        self.on("gh api repos/bot/r/actions/jobs/", |w, spec| {
+            let line = spec.line();
+            let id = line.rsplit('/').next().and_then(|t| t.parse::<i64>().ok());
+            match id.and_then(|id| w.jobs.get(&id)) {
+                Some(job) => CmdOutput::ok(job.to_string()),
+                None => CmdOutput::fail(1, "HTTP 404"),
+            }
+        });
         self.on("gh api repos/", |w, _| CmdOutput::ok(w.methods.clone()));
-        self.on("gh pr merge", |w, _| w.merge.clone());
+        self.on("gh pr merge", |w, _| next(&mut w.merge));
         self.on("gh run list", |w, _| CmdOutput::ok(w.runs.clone()));
         self.fake.on("gh run", CmdOutput::ok(""));
         self.on("/fake/claude", |w, spec| {
@@ -291,6 +317,15 @@ impl Harness {
             }
             out
         });
+        self.on(&format!("git -C {wt} diff"), |w, _| {
+            let text = w.diff.clone().unwrap_or_else(|| {
+                format!(
+                    "diff --git a/a.rs b/a.rs\nindex 1..2\n@@ -1 +1 @@\n+{}\n",
+                    w.local
+                )
+            });
+            CmdOutput::ok(text)
+        });
         self.on(&format!("git -C {wt} checkout --detach"), |w, _| {
             w.local = w.remote.clone();
             CmdOutput::ok("")
@@ -301,7 +336,7 @@ impl Harness {
         );
         self.on("git -C /repo fetch", |w, _| {
             if w.checkout_fails {
-                CmdOutput::fail(128, "fatal: couldn't find remote ref")
+                CmdOutput::fail(128, w.checkout_stderr.clone())
             } else {
                 CmdOutput::ok("")
             }
@@ -314,7 +349,13 @@ impl Harness {
 
     /// Run the review to the end; the exit code.
     pub fn run(&self, mode: Mode) -> i32 {
-        let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone());
+        self.run_with_brief(mode, None)
+    }
+
+    /// [`run`](Self::run) with a fix brief.
+    pub fn run_with_brief(&self, mode: Mode, brief: Option<&str>) -> i32 {
+        let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone())
+            .with_net_pauses(vec![std::time::Duration::ZERO; 2]);
         gh.review_token().expect("token");
         let git = ReviewGit::new(&*self.fake, &self.run_dir(), vec![]);
         let claude = Claude::new(&*self.fake, self.claude_bin.clone(), vec![], None);
@@ -327,7 +368,9 @@ impl Harness {
             clock: &self.clock,
             installer: &installer,
         };
-        Run::new(tools, &self.cfg, "T-001", mode, &self.run_dir()).run()
+        Run::new(tools, &self.cfg, "T-001", mode, &self.run_dir())
+            .with_brief(brief.map(String::from))
+            .run()
     }
 
     pub fn comments(&self) -> Vec<String> {

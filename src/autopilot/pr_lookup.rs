@@ -1,0 +1,189 @@
+//! The sync's PR and CI lookup (docs/BEHAVIOR.md, A.1.3 step 5), and the one that cannot
+//! succeed: when the board's GitHub account cannot see the card's repository, the sync tries
+//! again only hourly, logs once per try and comments on the card once.
+
+use std::path::Path;
+
+use super::pr::{PrSources, resolve_pr_url};
+use super::sync::{checkpoint, post_comment};
+use super::{Ctx, es};
+use crate::domain::ci::ci_state;
+use crate::domain::time::parse_iso;
+use crate::ext::gh::Gh;
+use crate::store::tasks::Task;
+use crate::store::worker_sync::SyncMemo;
+use crate::store::workers::Worker;
+
+/// Seconds between two lookups once the repository was found invisible.
+pub const RETRY_SECS: i64 = 3600;
+
+/// Whether a `gh` error says the repository is not visible to the account: GraphQL
+/// `Could not resolve to a Repository`, or HTTP 404 / 403 (a 403 rate limit excepted, it
+/// passes).
+pub fn is_repo_denied(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    if lower.contains("could not resolve to a repository") || lower.contains("http 404") {
+        return true;
+    }
+    lower.contains("http 403") && !lower.contains("rate limit")
+}
+
+/// Whether the lookup runs this pass: always, unless the repository was found invisible
+/// less than [`RETRY_SECS`] ago. An unreadable time counts as due.
+pub fn lookup_due(denied_at: Option<&str>, now: &str) -> bool {
+    let (Some(at), Some(now)) = (denied_at.and_then(parse_iso), parse_iso(now)) else {
+        return true;
+    };
+    (now - at).num_seconds() >= RETRY_SECS
+}
+
+/// The one card comment of a denied episode.
+pub fn comment(gh_user: Option<&str>, err: &str) -> String {
+    let who = gh_user.map_or_else(
+        || "The board's GitHub account".to_string(),
+        |u| format!("The board's GitHub account ({u})"),
+    );
+    format!(
+        "⚠ {who} cannot see this card's repository, so the sync cannot follow its PR and \
+         CI. gh said: {err}\n\nTo fix it, give that account access to the repository, or run \
+         the board with KANBAN_GH_USER set to an account that can see it. Until then the sync \
+         tries again once an hour."
+    )
+}
+
+/// What the lookup leaves for this pass: the PR, its number, the CI state, and when the
+/// repository was last found invisible (`None` once it is seen).
+pub struct Found {
+    pub url: Option<String>,
+    pub number: Option<i64>,
+    pub ci: String,
+    pub denied: Option<String>,
+}
+
+/// The card's PR and CI. A `gh` error keeps the memo's last known values; a denial also
+/// spaces the next try by [`RETRY_SECS`] and, the first time, comments on the card. `Err`
+/// only when the board cannot be written.
+pub fn lookup(
+    ctx: &Ctx,
+    gh: &Gh,
+    w: &Worker,
+    card: &Task,
+    memo: &SyncMemo,
+    now: &str,
+) -> Result<Found, String> {
+    let last = |denied: Option<String>| Found {
+        url: memo.pr_url.clone(),
+        number: memo.pr_number,
+        ci: memo.ci.clone().unwrap_or_else(|| "none".into()),
+        denied,
+    };
+    if !lookup_due(memo.pr_denied.as_deref(), now) {
+        return Ok(last(memo.pr_denied.clone()));
+    }
+    match pr_and_ci(gh, w, card) {
+        Ok((url, number, ci)) => Ok(Found {
+            url,
+            number,
+            ci,
+            denied: None,
+        }),
+        Err(e) if is_repo_denied(&e) => {
+            tracing::warn!(
+                "sync: {}: PR lookup failed, the GitHub account cannot see the repository; \
+                 next try in 1 h: {e}",
+                w.task_id
+            );
+            if memo.pr_denied.is_none() {
+                post_comment(ctx, &w.task_id, &comment(ctx.cfg.gh_user.as_deref(), &e))?;
+                let at = now.to_string();
+                checkpoint(ctx, &w.task_id, move |m| m.pr_denied = Some(at)).map_err(es)?;
+            }
+            Ok(last(Some(now.to_string())))
+        }
+        Err(e) => {
+            tracing::warn!(
+                "sync: {}: PR lookup failed, keeping last known: {e}",
+                w.task_id
+            );
+            Ok(last(memo.pr_denied.clone()))
+        }
+    }
+}
+
+/// The PR of a card and its CI: the URL, the number and the state.
+fn pr_and_ci(
+    gh: &Gh,
+    w: &Worker,
+    card: &Task,
+) -> Result<(Option<String>, Option<i64>, String), String> {
+    let src = PrSources {
+        worker_pr: w.pr.as_deref(),
+        links: &card.links,
+        agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
+    };
+    let worktree = Path::new(w.worktree.as_deref().unwrap_or_default());
+    let lookup = w.branch.as_deref().map(|b| (gh, worktree, b));
+    let url = resolve_pr_url(&src, lookup)?;
+    let Some(u) = &url else {
+        return Ok((None, None, "none".into()));
+    };
+    Ok(match gh.pr_view(u)? {
+        Some(view) => (url.clone(), view.number, ci_state(&view.checks).into()),
+        None => (url.clone(), None, "none".into()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GRAPHQL: &str = "gh pr view failed: GraphQL: Could not resolve to a Repository with \
+                           the name 'org/repo'. (repository)";
+
+    #[test]
+    fn repository_visibility_errors_are_permanent() {
+        assert!(is_repo_denied(GRAPHQL));
+        assert!(is_repo_denied(
+            "gh pr list failed: HTTP 404: Not Found (https://api.github.com/...)"
+        ));
+        assert!(is_repo_denied(
+            "gh pr view failed: HTTP 403: Resource not accessible by integration"
+        ));
+    }
+
+    #[test]
+    fn other_errors_are_not() {
+        assert!(!is_repo_denied("gh not runnable (no such file)"));
+        assert!(!is_repo_denied(
+            "gh pr view failed: error connecting to api.github.com"
+        ));
+        assert!(!is_repo_denied("gh pr view failed: HTTP 502: Bad Gateway"));
+        assert!(!is_repo_denied(
+            "gh pr view failed: HTTP 403: API rate limit exceeded for user ID 1."
+        ));
+        assert!(!is_repo_denied("gh gave bad JSON: EOF"));
+    }
+
+    #[test]
+    fn the_lookup_waits_an_hour_after_a_denial() {
+        let at = "2026-12-10T10:00:00+00:00";
+        assert!(lookup_due(None, at));
+        assert!(!lookup_due(Some(at), at));
+        assert!(!lookup_due(Some(at), "2026-12-10T10:59:59+00:00"));
+        assert!(lookup_due(Some(at), "2026-12-10T11:00:00+00:00"));
+        assert!(lookup_due(Some("garbage"), at));
+    }
+
+    #[test]
+    fn the_comment_names_the_account_the_error_and_the_fix() {
+        let c = comment(Some("bot"), GRAPHQL);
+        assert!(
+            c.starts_with("⚠ The board's GitHub account (bot) cannot see"),
+            "{c}"
+        );
+        assert!(c.contains("Could not resolve to a Repository with the name 'org/repo'"));
+        assert!(c.contains("give that account access"));
+        assert!(c.contains("KANBAN_GH_USER"));
+        assert!(comment(None, GRAPHQL).starts_with("⚠ The board's GitHub account cannot see"));
+    }
+}

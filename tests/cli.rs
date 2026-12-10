@@ -130,6 +130,22 @@ fn vacuum_prints_sizes() {
     assert!(report["after_mb"].is_number());
 }
 
+/// `review` (review only) and `fix` are modes of the same job: they reach the same start.
+#[test]
+fn review_accepts_the_review_and_fix_modes() {
+    for mode in ["review", "fix"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        kanbot()
+            .args(["review", "T-001", mode])
+            .env("KANBAN_DATA_DIR", dir.path())
+            .env("KANBAN_URL", "http://127.0.0.1:1")
+            .env_remove("KANBAN_GH_USER")
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("could not comment on T-001"));
+    }
+}
+
 #[test]
 fn review_rejects_unknown_mode() {
     kanbot()

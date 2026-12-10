@@ -132,6 +132,7 @@ fn write_brief(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<P
         goal: &project.goal,
         title: &card.title,
         priority: &card.priority,
+        size: &card.size,
         description: &card.description,
         acceptance: &card.acceptance,
         images: &images,
@@ -215,6 +216,7 @@ fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate)
         let _ = ctx.store.write(|tx| worker_ops::delete(tx, row_id));
         return Start::Skipped(e.to_string());
     }
+    tracing::info!("dispatch: {card_id}: claimed (approved -> analyst)");
     let short = short_title(&cand.title);
     let label = format!("{card_id} {short}");
     let brief = ctx
@@ -228,6 +230,10 @@ fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate)
     match launched {
         Ok(l) => {
             ctx.backoff.clear(card_id);
+            tracing::info!(
+                "dispatch: {card_id}: worker started in worktree {}",
+                basename(&l.worktree)
+            );
             record_started(ctx, card_id, row_id, &label, l);
             Start::Started(label)
         }

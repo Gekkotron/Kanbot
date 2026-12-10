@@ -57,6 +57,36 @@ pub fn ci_state_buckets(checks: &[Value]) -> &'static str {
     }
 }
 
+/// The `gh pr checks` entries in a `fail` or `cancel` bucket.
+pub fn failing(checks: &[Value]) -> impl Iterator<Item = &Value> {
+    checks.iter().filter(|c| {
+        matches!(
+            c.get("bucket").and_then(Value::as_str),
+            Some("fail" | "cancel")
+        )
+    })
+}
+
+/// The run and job ids of a GitHub Actions job link
+/// (`https://github.com/<o>/<r>/actions/runs/<run>/job/<job>`); `None` for any other link.
+pub fn actions_job(link: &str) -> Option<(i64, i64)> {
+    let path = link.split(['?', '#']).next()?;
+    let (_, tail) = path.split_once("/actions/runs/")?;
+    let (run, job) = tail.split_once("/job/")?;
+    Some((run.parse().ok()?, job.trim_end_matches('/').parse().ok()?))
+}
+
+/// A job (`gh api repos/<o>/<r>/actions/jobs/<id>`) that never got a runner: no
+/// `runner_name` and no steps. It failed for GitHub, not for the code (A.2.3).
+pub fn never_ran(job: &Value) -> bool {
+    let runner = job.get("runner_name").and_then(Value::as_str).unwrap_or("");
+    let steps = job
+        .get("steps")
+        .and_then(Value::as_array)
+        .is_some_and(|s| !s.is_empty());
+    runner.is_empty() && !steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +153,44 @@ mod tests {
         );
         assert_eq!(ci_state_buckets(&[json!({"bucket": "fail"})]), "failure");
         assert_eq!(ci_state_buckets(&[json!({"name": "x"})]), "pending");
+    }
+
+    #[test]
+    fn a_job_link_gives_its_run_and_job_ids() {
+        let link = "https://github.com/o/r/actions/runs/48340145591/job/135799";
+        assert_eq!(actions_job(link), Some((48340145591, 135799)));
+        assert_eq!(
+            actions_job(&format!("{link}?pr=7")),
+            Some((48340145591, 135799))
+        );
+        assert_eq!(actions_job("https://ci.example.com/build/3"), None);
+        assert_eq!(actions_job(""), None);
+    }
+
+    #[test]
+    fn a_job_never_ran_without_a_runner_and_without_steps() {
+        assert!(never_ran(&json!({"runner_name": null, "steps": []})));
+        assert!(never_ran(
+            &json!({"runner_name": "", "conclusion": "cancelled"})
+        ));
+        let ran = json!({"runner_name": null, "steps": [{"name": "Set up job"}]});
+        assert!(!never_ran(&ran));
+        assert!(!never_ran(
+            &json!({"runner_name": "GitHub Actions 12", "steps": []})
+        ));
+    }
+
+    #[test]
+    fn failing_checks_are_the_fail_and_cancel_buckets() {
+        let checks = [
+            json!({"name": "a", "bucket": "fail"}),
+            json!({"name": "b", "bucket": "pass"}),
+            json!({"name": "c", "bucket": "cancel"}),
+            json!({"name": "d", "bucket": "pending"}),
+        ];
+        let names: Vec<&str> = failing(&checks)
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["a", "c"]);
     }
 }

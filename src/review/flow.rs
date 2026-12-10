@@ -1,4 +1,4 @@
-//! The review runner: green CI, a headless review, at most two fix rounds, then merge or
+//! The review runner: green CI, a headless review, bounded fix rounds, then merge or
 //! block (docs/BEHAVIOR.md, A.2.3). All branching lives here and in its siblings
 //! (`ci`, `fix`, `merge`); the wrappers in `ext/` only run commands. The merge gate fails
 //! closed: anything unexpected ends as a card comment or Blocked, never a merge.
@@ -6,59 +6,32 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use serde_json::Value;
 
 use super::Mode;
 use super::board::Board;
+pub use super::clock::{Clock, RealClock};
 use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
+use super::fix::Budget;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::{Claude, ClaudeError, ClaudeOut};
 use crate::ext::gh::Gh;
+use crate::ext::gh_net::is_network_error;
 use crate::ext::gh_pr::Pr;
 
 pub const POLL_SEC: f64 = 30.0;
 pub const CI_DEADLINE_SEC: f64 = 1800.0;
 pub const RERUN_GRACE_SEC: f64 = 120.0;
 pub const RUN_DEADLINE_SEC: f64 = 7200.0;
-pub const MAX_FIX_ROUNDS: u32 = 2;
 pub const STALE_POLLS: u32 = 6;
 /// Exit code of a run that should be tried again later: it is not counted as a run.
 pub const EXIT_RETRY_LATER: i32 = 75;
-
-/// Time, so tests need not wait.
-pub trait Clock {
-    /// Seconds since some fixed point.
-    fn now(&self) -> f64;
-    fn sleep(&self, secs: f64);
-}
-
-pub struct RealClock(Instant);
-
-impl RealClock {
-    pub fn new() -> Self {
-        RealClock(Instant::now())
-    }
-}
-
-impl Default for RealClock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clock for RealClock {
-    fn now(&self) -> f64 {
-        self.0.elapsed().as_secs_f64()
-    }
-
-    fn sleep(&self, secs: f64) {
-        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-    }
-}
+/// A run that ended on a network or GitHub blip blocks with this, then `: <error>`; the
+/// transient retry (A.2.8) brings the card back.
+pub const NETWORK_BLOCK: &str = "review: network error";
 
 /// Why a run stopped before the merge.
 #[derive(Debug, PartialEq, Eq)]
@@ -98,16 +71,25 @@ pub struct Run<'a> {
     pub(super) method: String,
     pub(super) started: f64,
     pub(super) rounds: u32,
+    /// Of those, the rounds that only merged the base branch.
+    pub(super) merge_rounds: u32,
     pub(super) reviews: u32,
     pub(super) head_moves: u32,
     pub(super) push_rejections: u32,
     pub(super) reran: HashSet<String>,
+    pub(super) runner_reruns: u32,
     pub(super) had_checks: bool,
+    /// The PR conflicted at merge time: take the conflict step even if `mergeable` is stale.
+    pub(super) merge_conflict: bool,
+    /// The PR's diff as last reviewed clean, kept by a conflict at merge time.
+    pub(super) reviewed_diff: Option<String>,
     pub(super) url: String,
     pub(super) head: String,
     pub(super) repo_path: PathBuf,
     pub(super) project_id: String,
     pub(super) wt: Option<PathBuf>,
+    /// The person's brief of a `fix` run.
+    pub(super) brief: Option<String>,
 }
 
 pub(super) fn text<'v>(v: &'v Value, key: &str) -> &'v str {
@@ -132,24 +114,29 @@ impl<'a> Run<'a> {
             method: "merge".into(),
             started,
             rounds: 0,
+            merge_rounds: 0,
             reviews: 0,
             head_moves: 0,
             push_rejections: 0,
             reran: HashSet::new(),
+            runner_reruns: 0,
             had_checks: false,
+            merge_conflict: false,
+            reviewed_diff: None,
             url: String::new(),
             head: String::new(),
             repo_path: PathBuf::new(),
             project_id: String::new(),
             wt: None,
+            brief: None,
         }
     }
 
     // --- small helpers ---------------------------------------------------
 
-    /// A line in `runner.log` of the run dir and on stderr.
+    /// A line in `runner.log` of the run dir, and in `review.log` with the time and card.
     pub(super) fn log(&self, msg: &str) {
-        eprintln!("{msg}");
+        tracing::info!("{msg}");
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -214,10 +201,18 @@ impl<'a> Run<'a> {
             .unwrap_or(false))
     }
 
-    /// The card, or an end of the run when it left Testing.
+    /// The card, or an end of the run when it left Testing (on demand: was archived).
     pub(super) fn check_card(&self) -> Flow<Value> {
         let card = self.t.board.task(&self.task_id)?;
-        if text(&card, "status") != "testing" || !card["archived_at"].is_null() {
+        let archived = !card["archived_at"].is_null();
+        if self.mode.on_demand() {
+            if archived {
+                self.say("review: card was archived, stopping");
+                return Err(Stop::Exit(0));
+            }
+            return Ok(card);
+        }
+        if text(&card, "status") != "testing" || archived {
             self.say("review: card left Testing, stopping");
             return Err(Stop::Exit(0));
         }
@@ -254,7 +249,12 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Move the card to Blocked; on demand, only comment: those runs never move it.
     pub(super) fn block(&self, reason: &str) {
+        if self.mode.on_demand() {
+            self.say(reason);
+            return;
+        }
         match self
             .t
             .board
@@ -278,9 +278,11 @@ impl<'a> Run<'a> {
                     None => continue,
                 }
             }
-            if pr.mergeable == "CONFLICTING" {
+            let at_merge = std::mem::take(&mut self.merge_conflict);
+            if at_merge || pr.mergeable == "CONFLICTING" {
                 let base = &pr.base_ref_name;
                 self.fix_round(
+                    Budget::Merge,
                     &format!(
                         "This PR conflicts with {base}. Resolve the merge conflicts: merge \
 origin/{base} into this checkout (git fetch origin {base}; a merge commit, never a rebase) \
@@ -294,12 +296,19 @@ and resolve them."
             if state == "failure" {
                 let failures = self.ci_failure_text(&checks);
                 self.fix_round(
+                    Budget::Code,
                     &format!("CI is failing on this PR. Fix the failures below.\n\n{failures}"),
                     &failures,
                 )?;
                 continue;
             }
             let reviewed = self.head_sha()?;
+            if self.unchanged_since_review(&pr.base_ref_name) {
+                if self.merge(&reviewed)? {
+                    return Ok(());
+                }
+                continue;
+            }
             self.reviews += 1;
             let out = Self::claude_result(self.t.claude.review(
                 self.wt(),
@@ -322,6 +331,7 @@ and resolve them."
             if !must_fix.is_empty() {
                 let listed = core::findings_text(&must_fix);
                 self.fix_round(
+                    Budget::Code,
                     &format!("Fix these blocking review findings on this PR:\n{listed}"),
                     &listed,
                 )?;
@@ -333,25 +343,19 @@ and resolve them."
         }
     }
 
-    /// Mergeability of a PR whose head differs from ours is stale: poll, bounded. The
-    /// refreshed PR once its head matches ours; `None` after re-syncing our checkout to a
-    /// head that moved under us.
-    fn settle_pr(&self) -> Flow<Option<Pr>> {
-        let sha = self.head_sha()?;
-        for _ in 0..STALE_POLLS {
-            self.t.clock.sleep(POLL_SEC);
-            let pr = self.fresh_pr()?;
-            if pr.head_ref_oid == sha {
-                return Ok(Some(pr));
-            }
-        }
-        self.refresh()?;
-        Ok(None)
-    }
-
     /// Run to the end and return the exit code. The checkout is always removed.
     pub fn run(&mut self) -> i32 {
-        let end = self.start().and_then(|()| self.loop_());
+        tracing::info!("review: {} run started", self.mode.as_str());
+        let end = self
+            .needs_brief()
+            .and_then(|()| self.start())
+            .and_then(|()| self.body())
+            .map_err(|stop| match stop {
+                Stop::Crash(e) if is_network_error(&e) => {
+                    Stop::Block(format!("{NETWORK_BLOCK}: {e}"))
+                }
+                other => other,
+            });
         let code = match end {
             Ok(()) => 0,
             Err(Stop::Exit(code)) => code,
@@ -369,6 +373,7 @@ and resolve them."
         if let Some(wt) = self.wt.take() {
             self.t.git.remove(&self.repo_path, &wt);
         }
+        tracing::info!("review: run ended (exit {code})");
         code
     }
 }
@@ -376,6 +381,9 @@ and resolve them."
 #[cfg(test)]
 #[path = "fix_tests.rs"]
 mod fix_tests;
+#[cfg(test)]
+#[path = "network_tests.rs"]
+mod network_tests;
 #[cfg(test)]
 #[path = "flow_tests.rs"]
 mod tests;

@@ -208,9 +208,9 @@ impl Board for HttpBoard {
         match self.request("POST", &format!("/api/tasks/{id}/comment"), Some(&body)) {
             Ok((code, _)) if code < 300 => {}
             Ok((code, b)) => {
-                eprintln!("review: could not comment on {id} ({code}): {}", detail(&b))
+                tracing::warn!("review: could not comment on {id} ({code}): {}", detail(&b))
             }
-            Err(e) => eprintln!("review: could not comment on {id}: {e}"),
+            Err(e) => tracing::warn!("review: could not comment on {id}: {e}"),
         }
     }
 
@@ -226,7 +226,7 @@ impl Board for HttpBoard {
         match code {
             200..=299 => Ok(true),
             400..=499 => {
-                eprintln!(
+                tracing::warn!(
                     "review: move {id} {expected_from}->{to} refused: {}",
                     detail(&b)
                 );

@@ -14,7 +14,11 @@ use serde_json::{Map, Value};
 use crate::config::expand_home;
 use crate::domain::pyrepr::repr_str;
 use crate::domain::time::parse_iso;
+use crate::ext::cmd::{Cmd, SystemCmd};
 use crate::store::{OpenMode, Store, StoreError};
+
+#[path = "maintenance_stale.rs"]
+pub mod stale;
 
 /// Identical automation rows closer together than this are spam.
 const SPAM_WINDOW_SECS: i64 = 5 * 60;
@@ -63,6 +67,16 @@ fn open(db: &Path) -> Result<Store> {
 
 /// The health report. `home` expands `~` in the `KANBAN_DB` of `.mcp.json` files.
 pub fn doctor(db: &Path, home: Option<&Path>) -> Result<DoctorReport> {
+    doctor_with(db, home, &SystemCmd, Utc::now())
+}
+
+/// [`doctor`] with the command runner (only `ps` is run) and the time given.
+pub fn doctor_with(
+    db: &Path,
+    home: Option<&Path>,
+    cmd: &dyn Cmd,
+    now: DateTime<Utc>,
+) -> Result<DoctorReport> {
     let store = open(db)?;
     let wal = PathBuf::from(format!("{}-wal", db.display()));
     let size = file_size(db) + file_size(&wal);
@@ -106,6 +120,7 @@ pub fn doctor(db: &Path, home: Option<&Path>) -> Result<DoctorReport> {
             notes: Vec::new(),
         })
     })?;
+    report.problems.extend(stale::problems(&store, cmd, now)?);
     let projects: Vec<(String, String)> = store.read(|c| {
         let mut st = c.prepare(
             "SELECT id, path FROM projects WHERE archived = 0 AND path IS NOT NULL AND path != '' \

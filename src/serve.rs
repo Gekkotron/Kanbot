@@ -78,6 +78,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     if env_var("KANBAN_URL").is_none() {
         review_cfg.board_url = board_url_for(&addr);
     }
+    let log_dir = review_cfg.log_dir.clone();
     let cmd: Arc<dyn Cmd> = Arc::new(SystemCmd);
     let review = ReviewService::new(
         store.clone(),
@@ -96,6 +97,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         att_dir: config.attachments_dir.clone(),
         se_cache: Arc::new(SeCache::default()),
         backoff: Arc::default(),
+        cleanup_retry: Arc::default(),
         forced: Arc::default(),
         awake: Arc::default(),
     });
@@ -122,7 +124,8 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let runner_task = tokio::spawn(Arc::clone(&runner).run());
     let review_task = tokio::spawn(crate::review::serve::run(review));
-    eprintln!(
+    let rotate_task = tokio::spawn(crate::logging::rotate::run(log_dir));
+    tracing::info!(
         "kanbot: board at http://{addr} (database {})",
         config.db_path.display()
     );
@@ -135,6 +138,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     runner_task.abort();
     review_task.abort();
     tail_task.abort();
+    rotate_task.abort();
     served.map_err(|e| e.to_string())
 }
 
