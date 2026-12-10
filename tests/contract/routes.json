@@ -8,6 +8,8 @@
   {"name": "task-T-004", "path": "/api/tasks/T-004"},
   {"name": "task-T-003", "path": "/api/tasks/T-003"},
   {"name": "task-missing", "path": "/api/tasks/T-999"},
+  {"name": "attachment-missing", "path": "/api/tasks/T-003/attachments/0000000000000000"},
+  {"name": "attachment-no-file", "path": "/api/tasks/T-003/attachments/a1b2c3d4e5f60718"},
   {"name": "history-T-002", "path": "/api/tasks/T-002/history"},
   {"name": "history-T-004", "path": "/api/tasks/T-004/history"},
   {"name": "settings", "path": "/api/settings"},

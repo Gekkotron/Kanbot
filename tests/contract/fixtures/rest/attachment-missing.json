@@ -1,0 +1,7 @@
+{
+  "path": "/api/tasks/T-003/attachments/0000000000000000",
+  "status": 404,
+  "body": {
+    "detail": "image 0000000000000000 not found on T-003"
+  }
+}

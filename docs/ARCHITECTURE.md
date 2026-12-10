@@ -572,7 +572,10 @@ Plain JavaScript, embedded in the binary, no build step.
 - **MCP tests** for every tool, through the rmcp in-process client.
 - **Contract fixtures.** Response bodies recorded from an agent-kanban instance on a fixture
   database, for every read route and MCP tool. They are committed, and tests compare
-  Kanbot's responses field by field (keys and types; values where deterministic).
+  Kanbot's responses field by field (keys and types; values where deterministic). A
+  coverage test fails, naming the item, when a GET route of the OpenAPI document or a tool
+  of `tools.json` has no fixture; a route that cannot have one is listed with its reason
+  in `src/contract_tests/coverage.rs`.
 - **CI** (GitHub Actions, ubuntu and macos):
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`
