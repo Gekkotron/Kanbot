@@ -301,6 +301,13 @@ impl Gh<'_> {
             .map(|_| ())
     }
 
+    /// `gh run cancel <id> -R <o/r>`: cancel one run (GitHub cancels no single job).
+    pub fn cancel_run(&self, url: &str, id: i64) -> Result<(), String> {
+        let id = id.to_string();
+        self.must(&["run", "cancel", &id, "-R", &repo_of(url)])
+            .map(|_| ())
+    }
+
     /// The end of `gh run view <id> --log-failed -R <o/r>` of each bad run, one per line block.
     pub fn failed_logs(&self, url: &str) -> Result<String, String> {
         let repo = repo_of(url);

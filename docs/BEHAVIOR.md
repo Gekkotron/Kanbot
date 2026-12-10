@@ -856,8 +856,21 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
    `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
    RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
-   returns. Pending past 30 min -> comment `review: CI still pending after 30 min, click Review &
-   merge to retry`, exit 75.
+   returns. Kanbot (T-557): a job still queued with no runner is the same outage. While CI is
+   `pending` (so every other check is done or pending too), the run notes when it first saw
+   each pending check pending. Once every pending check has been pending for
+   `QUEUED_NO_RUNNER_SEC=600` s, links an Actions job, and `gh api repos/<o/r>/actions/jobs/<job>`
+   shows `status` `queued` with no `runner_name` and no `steps`: within `MAX_RUNNER_RERUNS`,
+   `gh run cancel <run> -R <o/r>` for each of their runs (GitHub cancels no single job), comment
+   `review: <names joined ", "> waited over 10 min in the queue with no GitHub runner, cancelling
+   and re-running it|them (N of 2)`, restart the 30-min CI deadline and the 600 s of those
+   checks. The cancelled jobs then fail with no steps and take the path above, with no second
+   count or comment: `gh run rerun <run> --failed`. Budget spent -> the same Block `review: CI
+   never got a GitHub runner (runner outage) after 2 re-runs: <names>`. A pending check with no
+   Actions job link, or beside a job that has a runner (read once, then waited on), keeps the
+   30-min wait. A job GitHub cancelled itself with no steps (bucket fail or cancel) is a
+   no-runner job as above. Pending past 30 min -> comment `review: CI still pending after 30
+   min, click Review & merge to retry`, exit 75.
    - CI green = `core.ci_state`: [] -> `none`; any bucket in {fail, cancel} -> `failure`; all
      buckets subset of {pass, skipping} -> `success`; else `pending` (fail closed).
    - Kanbot (T-520): when any bucket is `pending`, `gh pr view <url> --json statusCheckRollup`
