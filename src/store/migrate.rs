@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS worker_sync (
     pr_denied   TEXT
 );
 INSERT OR IGNORE INTO settings(key, value) VALUES ('automation_paused', '0');
+CREATE TABLE IF NOT EXISTS review_usage (
+    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id                TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    ts                     TEXT NOT NULL,
+    kind                   TEXT NOT NULL,
+    round                  INTEGER NOT NULL,
+    model                  TEXT,
+    input_tokens           INTEGER NOT NULL DEFAULT 0,
+    output_tokens          INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost_usd               REAL,
+    num_turns              INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_review_usage_task ON review_usage(task_id);
+CREATE INDEX IF NOT EXISTS idx_review_usage_ts ON review_usage(ts);
 ";
 
 /// The project a fresh database starts with (`KANBAN_DEFAULT_PROJECT_*`).

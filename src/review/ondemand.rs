@@ -47,6 +47,7 @@ impl Run<'_> {
             &self.run_dir,
             self.reviews,
         ))?;
+        self.record_usage("review", self.reviews, &out);
         self.usage_limit_check(&out)?;
         match core::parse_verdict(&out.value) {
             Verdict::Findings(f) => {

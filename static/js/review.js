@@ -3,6 +3,7 @@
 import { $, state, api, toast, escapeHTML, httpErrorMessage, emit } from "./core.js";
 import { reviewActions, reviewBody, prefillBrief } from "./review-menu.js";
 import { holdQueuedHint } from "./hold.js";
+import { reviewUsageText } from "./review-tokens.js";
 
 export function taskPrUrl(t) {
   if (t.agent && t.agent.pr_url) return t.agent.pr_url;
@@ -76,6 +77,9 @@ export function paintReview(t, card) {
     : waiting && held ? `${held} (${queuedLabel(waiting)})`
     : waiting ? `Review queued, waiting for a free reviewer slot (${queuedLabel(waiting)})`
     : "";
+  const usage = reviewUsageText(t.review_usage);
+  $("#m-review-usage").textContent = usage;
+  $("#m-review-usage").hidden = !usage;
 }
 
 function openReviewMenu() {

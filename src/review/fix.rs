@@ -105,6 +105,11 @@ impl Run<'_> {
             &self.run_dir,
             n,
         ))?;
+        let kind = match budget {
+            Budget::Merge => "merge",
+            Budget::Code => "fix",
+        };
+        self.record_usage(kind, n, &out);
         self.usage_limit_check(&out)?;
         if self.head_sha()? == old {
             return Err(Stop::Block(no_commit_reason(n, out.result())));

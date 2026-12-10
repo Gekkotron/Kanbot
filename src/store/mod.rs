@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod meta;
 mod migrate;
 pub mod projects;
+pub mod review_usage;
 pub mod settings;
 pub mod slots;
 pub mod snapshot;

@@ -78,6 +78,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         reason: STATS_NOTE,
     },
     Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.review_tokens",
+        reason: "Kanbot's stats list the cards whose reviews spent the most tokens in the last 24 h",
+    },
+    Allow {
         fixture: "rest/board-alpha.json",
         path: "$.body.tasks.blocked[*].blocked_reason",
         reason: "Kanbot's blocked cards carry why they are blocked (their latest move into Blocked)",
