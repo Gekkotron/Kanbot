@@ -68,6 +68,16 @@ impl AgentOut {
     }
 }
 
+/// What a re-review round checks (T-529): the findings the round before asked to fix and
+/// the fix, the range `old..new`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rescope<'r> {
+    pub old: &'r str,
+    pub new: &'r str,
+    /// The finding lines, as the fix brief lists them.
+    pub findings: &'r str,
+}
+
 /// One review call.
 pub struct ReviewReq<'r> {
     pub wt: &'r Path,
@@ -75,10 +85,14 @@ pub struct ReviewReq<'r> {
     pub number: i64,
     pub run_dir: &'r Path,
     pub n: u32,
+    /// The diff to review: `origin/<base>...HEAD`, or `old..new` in a re-review.
     pub diff: &'r str,
     /// The review prompt the runner built (a full review or a re-review); the agents that
-    /// read the PR themselves use it, the ones given the diff text use their own.
+    /// read the PR themselves use it, the ones given the diff text build their own from
+    /// `rereview`.
     pub prompt: &'r str,
+    /// `Some` in a re-review round.
+    pub rereview: Option<Rescope<'r>>,
 }
 
 /// A reviewer and fixer the runner can call.
@@ -116,25 +130,75 @@ fn json_only() -> String {
     )
 }
 
-/// The review prompt of the CLI agents without `gh`: the diff is a file.
-pub fn agent_review_prompt(pr_url: &str, diff_path: &Path) -> String {
-    format!(
-        "Review pull request {pr_url} for correctness bugs before it is merged. \
-The PR head is checked out in the current directory; read the diff in {} and read the \
+const RECHECK_RULES: &str = "(1) confirm that each listed finding is fixed: report one that \
+is not fixed again, with severity 'important'. (2) check the fix for regressions: logic \
+errors, broken edge cases, crashes, races, data loss, security problems, and violations of \
+the repo's CLAUDE.md rules. Do not re-review code the fix did not touch: the rest of the PR \
+was reviewed in the previous round. Verify each finding against the code before reporting \
+it. Use severity 'important' for a bug that must be fixed before merge, 'nit' for anything \
+else (style, minor cleanups). An empty findings list means the findings are fixed and the \
+fix is clean.";
+
+/// The review prompt of the CLI agents without `gh`: the diff is a file, the whole PR's or,
+/// in a re-review, only the fix's.
+pub fn agent_review_prompt(pr_url: &str, diff_path: &Path, rereview: Option<&Rescope>) -> String {
+    let path = diff_path.display();
+    let json = json_only();
+    match rereview {
+        None => format!(
+            "Review pull request {pr_url} for correctness bugs before it is merged. \
+The PR head is checked out in the current directory; read the diff in {path} and read the \
 surrounding code as needed. {REVIEW_RULES} \
-Do not edit any file and do not post anything to GitHub. {}",
-        diff_path.display(),
-        json_only()
-    )
+Do not edit any file and do not post anything to GitHub. {json}"
+        ),
+        Some(r) => format!(
+            "Re-review pull request {pr_url} after a fix round. The previous review round, \
+at commit {old}, asked to fix these findings:\n{findings}\n\
+The fix is the change since then; the PR head ({new}) is checked out in the current \
+directory: read that change (`git diff {old}..{new}`) in {path} and read the surrounding \
+code as needed. {RECHECK_RULES} \
+Do not edit any file and do not post anything to GitHub. {json}",
+            old = r.old,
+            new = r.new,
+            findings = r.findings,
+        ),
+    }
 }
 
-/// The system message of a chat API review.
-pub fn chat_system_prompt() -> String {
+/// The system message of a chat API review, or of a re-review of a fix.
+pub fn chat_system_prompt(rereview: bool) -> String {
+    if rereview {
+        return format!(
+            "You re-review a pull request after a fix round: you get the findings the \
+previous review round asked to fix and the diff of only that fix. {RECHECK_RULES} {}",
+            json_only()
+        );
+    }
     format!(
         "You review a pull request diff for correctness bugs before it is merged. \
 {REVIEW_RULES} {}",
         json_only()
     )
+}
+
+/// The user message of a chat API review: the diff, after the findings to confirm in a
+/// re-review; `rules` is the CLAUDE.md block (or empty).
+pub fn chat_user_prompt(
+    pr_url: &str,
+    rules: &str,
+    diff: &str,
+    rereview: Option<&Rescope>,
+) -> String {
+    match rereview {
+        None => format!("Pull request {pr_url}\n\n{rules}Diff:\n{diff}"),
+        Some(r) => format!(
+            "Pull request {pr_url}\n\n{rules}Findings to confirm fixed (previous review \
+round, at commit {old}):\n{findings}\n\nDiff of the fix ({old}..{new}):\n{diff}",
+            old = r.old,
+            new = r.new,
+            findings = r.findings,
+        ),
+    }
 }
 
 /// The fix prompt of the agents whose edits the runner commits.

@@ -20,6 +20,7 @@ fn prompts_carry_the_diff_path_schema_and_no_commit_rule() {
     let p = agent_review_prompt(
         "https://github.com/o/r/pull/7",
         Path::new("/run/review-1.diff"),
+        None,
     );
     assert!(p.starts_with("Review pull request https://github.com/o/r/pull/7"));
     assert!(p.contains("read the diff in /run/review-1.diff"));
@@ -29,6 +30,43 @@ fn prompts_carry_the_diff_path_schema_and_no_commit_rule() {
     assert!(f.starts_with("[important] a — b"));
     assert!(f.contains("Do not commit: leave your changes in the working tree"));
     assert!(!f.contains("Co-Authored-By"));
+}
+
+const SCOPE: Rescope = Rescope {
+    old: "sha1aaaaaaa",
+    new: "sha2bbbbbbb",
+    findings: "[important] a.rs:3 — boom",
+};
+
+#[test]
+fn a_re_review_prompt_lists_the_findings_and_reads_only_the_fix() {
+    let p = agent_review_prompt(
+        "https://github.com/o/r/pull/7",
+        Path::new("/run/review-2.diff"),
+        Some(&SCOPE),
+    );
+    assert!(p.starts_with("Re-review pull request https://github.com/o/r/pull/7 after a fix"));
+    assert!(p.contains("\n[important] a.rs:3 — boom\n"));
+    assert!(p.contains("(`git diff sha1aaaaaaa..sha2bbbbbbb`) in /run/review-2.diff"));
+    assert!(p.contains("Do not re-review code the fix did not touch"));
+    assert!(p.contains("Answer with only a JSON object matching this schema:"));
+}
+
+#[test]
+fn chat_prompts_switch_to_the_re_review_of_the_fix() {
+    assert!(chat_system_prompt(false).starts_with("You review a pull request diff"));
+    let sys = chat_system_prompt(true);
+    assert!(sys.starts_with("You re-review a pull request after a fix round"));
+    assert!(sys.contains("Do not re-review code the fix did not touch"));
+    assert_eq!(
+        chat_user_prompt("U", "R\n\n", "D", None),
+        "Pull request U\n\nR\n\nDiff:\nD"
+    );
+    assert_eq!(
+        chat_user_prompt("U", "", "D", Some(&SCOPE)),
+        "Pull request U\n\nFindings to confirm fixed (previous review round, at commit \
+sha1aaaaaaa):\n[important] a.rs:3 — boom\n\nDiff of the fix (sha1aaaaaaa..sha2bbbbbbb):\nD"
+    );
 }
 
 #[test]

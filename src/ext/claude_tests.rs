@@ -213,6 +213,7 @@ fn claude_is_an_agent_with_unchanged_behaviour() {
         n: 1,
         diff: "ignored",
         prompt: &prompt,
+        rereview: None,
     };
     assert!(!a.review(&req).unwrap().failed());
     assert!(

@@ -6,7 +6,7 @@
 use super::core;
 use super::flow::{EXIT_RETRY_LATER, Flow, NETWORK_BLOCK, Run, Stop};
 use crate::domain::provider::{Fallback, Provider};
-use crate::ext::agent::{Agent, AgentError, AgentOut, ReviewReq};
+use crate::ext::agent::{Agent, AgentError, AgentOut, Rescope, ReviewReq};
 use crate::ext::plain::head;
 
 const LIMIT_KEPT: usize = 200;
@@ -65,18 +65,20 @@ impl Run<'_> {
         }
     }
 
-    /// One review by `agent`; the diff is fetched only for an agent that wants it.
+    /// One review by `agent`; the diff is fetched only for an agent that wants it: the PR's,
+    /// or in a re-review only the fix's.
     fn call_review(
         &self,
         agent: &dyn Agent,
         number: i64,
         base: &str,
         prompt: &str,
+        rereview: Option<Rescope>,
     ) -> Flow<Result<AgentOut, AgentError>> {
-        let diff = if agent.wants_diff() {
-            self.t.git.review_diff(self.wt(), base)?
-        } else {
-            String::new()
+        let diff = match (agent.wants_diff(), rereview) {
+            (false, _) => String::new(),
+            (true, None) => self.t.git.review_diff(self.wt(), base)?,
+            (true, Some(r)) => self.t.git.fix_diff(self.wt(), r.old, r.new)?,
         };
         Ok(agent.review(&ReviewReq {
             wt: self.wt(),
@@ -86,6 +88,7 @@ impl Run<'_> {
             n: self.reviews,
             diff: &diff,
             prompt,
+            rereview,
         }))
     }
 
@@ -123,10 +126,17 @@ impl Run<'_> {
     }
 
     /// The review of the PR with the configured reviewer; `base` is the PR's base branch,
-    /// `prompt` the review round's prompt (full review or re-review).
-    pub(super) fn review_step(&mut self, number: i64, base: &str, prompt: &str) -> Flow<AgentOut> {
+    /// `prompt` the review round's prompt (full review or re-review), `rereview` what a
+    /// re-review checks, for the reviewers that build their own prompt.
+    pub(super) fn review_step(
+        &mut self,
+        number: i64,
+        base: &str,
+        prompt: &str,
+        rereview: Option<Rescope>,
+    ) -> Flow<AgentOut> {
         let reviewer = self.t.reviewer;
-        let r = self.call_review(reviewer, number, base, prompt)?;
+        let r = self.call_review(reviewer, number, base, prompt, rereview)?;
         let why = match self.settle(reviewer, r)? {
             Ok(out) => return Ok(out),
             Err(why) => why,
@@ -141,7 +151,7 @@ impl Run<'_> {
             rp.name(),
             fp.name()
         ));
-        let r = self.call_review(fixer, number, base, prompt)?;
+        let r = self.call_review(fixer, number, base, prompt, rereview)?;
         match self.settle(fixer, r)? {
             Ok(out) => Ok(out),
             Err(why) => Err(Self::cannot_review(fp, &why)),

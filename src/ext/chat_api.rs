@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 
 use super::Cmd;
 use super::agent::{
-    Agent, AgentError, AgentOut, ReviewReq, chat_system_prompt, head, json_in, tail,
+    Agent, AgentError, AgentOut, ReviewReq, chat_system_prompt, chat_user_prompt, head, json_in,
+    tail,
 };
 use super::chat_api_http as http;
 use super::cmd::CmdSpec;
@@ -79,9 +80,9 @@ impl<'a> ChatApi<'a> {
         json!({
             "model": self.model,
             "messages": [
-                {"role": "system", "content": chat_system_prompt()},
-                {"role": "user", "content": format!(
-                    "Pull request {}\n\n{rules}Diff:\n{}", req.pr_url, req.diff)},
+                {"role": "system", "content": chat_system_prompt(req.rereview.is_some())},
+                {"role": "user", "content": chat_user_prompt(
+                    req.pr_url, &rules, req.diff, req.rereview.as_ref())},
             ],
             "response_format": {"type": "json_object"},
         })

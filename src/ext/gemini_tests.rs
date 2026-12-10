@@ -28,6 +28,7 @@ fn req<'r>(dir: &'r Path) -> ReviewReq<'r> {
         n: 1,
         diff: "the diff",
         prompt: "",
+        rereview: None,
     }
 }
 

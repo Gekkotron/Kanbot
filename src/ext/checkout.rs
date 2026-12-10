@@ -204,6 +204,13 @@ impl<'a> ReviewGit<'a> {
         self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])
     }
 
+    /// The diff of a fix for a re-review by a reviewer that cannot run git itself:
+    /// `git diff <old>..<new>`, hunks kept. Both commits are in the checkout already.
+    pub fn fix_diff(&self, wt: &Path, old: &str, new: &str) -> Result<String, String> {
+        let range = format!("{old}..{new}");
+        self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])
+    }
+
     /// Start merging `origin/<base>` into the checkout for a fixer that cannot run git (its
     /// sandbox cannot write the worktree's git dir): fetch the base, then `git merge`. A
     /// conflicting merge stays in progress with its conflicts in the working tree, for the

@@ -833,7 +833,9 @@ of the merge result. The first review of a run, a review after a clean review wh
 the head move, and Review only (A.2.10) are full reviews. The verdict schema, the
 `🔍 review round N` comment and the budgets do not change. `runner.log` (and so `review.log`)
 says which kind each round was: `review round N: full review of PR #<n>`, or `review round N:
-re-review of the fix, <old sha7>..<new sha7>, K finding(s) to confirm`.
+re-review of the fix, <old sha7>..<new sha7>, K finding(s) to confirm`. Every reviewer
+re-reviews: Claude with the A.2.4 prompt, Codex, Gemini and the chat APIs with their own
+re-review prompt and the diff of the fix only (A.2.11).
 
 _fix_round(budget, brief): the conflict brief (step 2) takes a round from the merge budget
 (`MAX_MERGE_ROUNDS`); CI (step 4), review findings (step 6) and an on-demand `fix` brief take
@@ -1138,7 +1140,10 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 - Codex and Gemini get the runner's tool PATH and git identity but no `GH_TOKEN`: they cannot use
   `gh`, so the runner fetches the base branch, takes `git diff --no-color --no-ext-diff
   origin/<base>...HEAD`, writes it to `review-<n>.diff` in the run dir and the prompt points at it. Timeout 1800 s as for Claude (`review: <id> timed
-  out`). Prompts are Claude's (A.2.4) minus `gh`, with `Answer with only a JSON object matching
+  out`). In a re-review round (A.2.3 step 5) the diff is `git diff --no-color --no-ext-diff
+  <old sha>..<new sha>` instead (no fetch), the fix only. Prompts are Claude's (A.2.4) minus
+  `gh` (the re-review one: the same findings and range, `read that change (\`git diff
+  <old>..<new>\`) in <diff file>`), with `Answer with only a JSON object matching
   this schema: <VERDICT_SCHEMA>`; the reply's first JSON object is the verdict (none -> error,
   `result` = first 300 chars or `no output`). Raw output stays in the run dir
   (`review-<n>.json|.log`, `fix-<n>.json|.log`).
@@ -1187,7 +1192,11 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   (`review-<n>.req`) is `{model, messages: [{role: system, content: <review rules + schema>},
   {role: user, content: "Pull request <url>\n\n[Repository rules (CLAUDE.md):\n<first 4000
   chars of the checkout's CLAUDE.md, trimmed>\n\n]Diff:\n<diff>"}], response_format:
-  {type: "json_object"}}`; the block in brackets is left out without a CLAUDE.md. The verdict is
+  {type: "json_object"}}`; the block in brackets is left out without a CLAUDE.md. In a
+  re-review round (A.2.3 step 5) the diff is the fix's (`<old sha>..<new sha>`, as for Codex),
+  the system message is the re-review rules + schema, and `Findings to confirm fixed (previous
+  review round, at commit <old sha>):\n<finding lines>\n\nDiff of the fix (<old sha>..<new
+  sha>):\n<diff>` takes the place of `Diff:\n<diff>`. The verdict is
   the first JSON object of `choices[0].message.content`. Response files stay in the run dir.
   Status handling, in order:
   - 413, or a 4xx whose body contains `request too large`, `context_length_exceeded` or `maximum

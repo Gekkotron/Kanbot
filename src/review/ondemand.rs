@@ -41,7 +41,7 @@ impl Run<'_> {
         let pr = self.fresh_pr()?;
         self.reviews += 1;
         let prompt = self.review_prompt(pr.number, None, "");
-        let out = self.review_step(pr.number, &pr.base_ref_name, &prompt)?;
+        let out = self.review_step(pr.number, &pr.base_ref_name, &prompt, None)?;
         match core::parse_verdict(&out.value) {
             Verdict::Findings(f) => {
                 self.say(&core::findings_comment(self.reviews, &f));

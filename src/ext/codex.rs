@@ -125,7 +125,8 @@ impl Agent for Codex<'_> {
             stem: &stem,
             review: true,
         };
-        self.call(args, agent_review_prompt(req.pr_url, &diff), &run)
+        let prompt = agent_review_prompt(req.pr_url, &diff, req.rereview.as_ref());
+        self.call(args, prompt, &run)
     }
 
     fn fix(

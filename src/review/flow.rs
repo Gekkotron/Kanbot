@@ -17,7 +17,7 @@ use super::core::{self, Verdict};
 use super::deps::Installer;
 use super::fix::Budget;
 use super::rereview::Rereview;
-use crate::ext::agent::Agent;
+use crate::ext::agent::{Agent, Rescope};
 use crate::ext::checkout::ReviewGit;
 use crate::ext::gh::Gh;
 use crate::ext::gh_net::is_network_error;
@@ -296,7 +296,12 @@ impl<'a> Run<'a> {
             self.reviews += 1;
             let rereview = self.rereview.take();
             let prompt = self.review_prompt(pr.number, rereview.as_ref(), &reviewed);
-            let out = self.review_step(pr.number, &pr.base_ref_name, &prompt)?;
+            let scope = rereview.as_ref().map(|r| Rescope {
+                old: &r.sha,
+                new: &reviewed,
+                findings: &r.findings,
+            });
+            let out = self.review_step(pr.number, &pr.base_ref_name, &prompt, scope)?;
             let findings = match core::parse_verdict(&out.value) {
                 Verdict::Findings(f) => f,
                 Verdict::Unreadable(why) => {

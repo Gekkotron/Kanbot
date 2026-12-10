@@ -130,7 +130,7 @@ impl Agent for Gemini<'_> {
             .map_err(|e| AgentError::Spawn(format!("cannot write diff: {e}")))?;
         let args = vec![
             "-p".to_string(),
-            agent_review_prompt(req.pr_url, &diff),
+            agent_review_prompt(req.pr_url, &diff, req.rereview.as_ref()),
             "--output-format".into(),
             "json".into(),
             "--approval-mode".into(),
