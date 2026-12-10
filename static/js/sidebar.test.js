@@ -97,3 +97,39 @@ test("the logo rests before /api/agents has answered", () => {
   assert.equal(logoWorking(undefined), false);
   assert.equal(logoWorking({}), false);
 });
+
+import { projectCounts } from "./sidebar.js";
+
+test("a project shows its to-do and in-progress cards, not its total", () => {
+  const c = projectCounts({ task_counts: {
+    backlog: 3, approved: 2, analyst: 1, in_progress: 2, testing: 1, uat: 1,
+    done: 40, blocked: 1, cancelled: 4,
+  } });
+  assert.equal(c.todo, 5);
+  assert.equal(c.wip, 5);
+});
+
+test("each count says what it counts, column by column", () => {
+  const c = projectCounts({ task_counts: { backlog: 3, approved: 2, in_progress: 1, testing: 1 } });
+  assert.equal(c.todoTitle, "5 to do: Backlog 3, Approved 2");
+  assert.equal(c.wipTitle, "2 in progress: In progress 1, Testing 1");
+  const one = projectCounts({ task_counts: { approved: 1 } });
+  assert.equal(one.todoTitle, "1 to do: Approved 1");
+});
+
+test("no task_counts (an older server) means nothing to show", () => {
+  assert.deepEqual(
+    [projectCounts({}).todo, projectCounts({}).wip, projectCounts({ task_counts: null }).todo],
+    [0, 0, 0],
+  );
+});
+
+test("hovering a project hides none of its counts or badges", () => {
+  const css = readFileSync(new URL("../css/sidebar.css", import.meta.url), "utf8")
+    + readFileSync(new URL("../css/responsive.css", import.meta.url), "utf8");
+  const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const [, sel, body] of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const hovered = sel.split(",").some(s => /:(hover|focus-within)/.test(s) && /proj__(meta|count|needs|running|auto|prio)/.test(s));
+    if (hovered) assert.doesNotMatch(body, /opacity:\s*0\b|display:\s*none|visibility:\s*hidden/, sel.trim());
+  }
+});
