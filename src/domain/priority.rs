@@ -27,9 +27,13 @@ pub fn parse_priority(value: &str) -> Result<&'static str, Invalid> {
         })
 }
 
-/// Card size: trimmed, uppercased.
+/// Card size: trimmed, uppercased. Kanbot: a blank size is `""`, a card not sized yet (its
+/// worker sizes it during analysis).
 pub fn parse_size(value: &str) -> Result<&'static str, Invalid> {
     let key = value.trim().to_uppercase();
+    if key.is_empty() {
+        return Ok("");
+    }
     SIZES.iter().find(|s| **s == key).copied().ok_or_else(|| {
         Invalid(format!(
             "unknown size: {}; valid: {}",
@@ -101,6 +105,12 @@ mod tests {
             parse_size("XXL").unwrap_err().0,
             "unknown size: 'XXL'; valid: S, M, L, XL"
         );
+    }
+
+    #[test]
+    fn a_blank_size_means_not_sized_yet() {
+        assert_eq!(parse_size(""), Ok(""));
+        assert_eq!(parse_size("  "), Ok(""));
     }
 
     #[test]
