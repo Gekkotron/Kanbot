@@ -24,7 +24,7 @@ fn review_line_is_the_documented_one() {
             Path::new("/wt"),
             &core::review_prompt("https://github.com/o/r/pull/7", 7),
             dir.path(),
-            1,
+            "review-1",
         )
         .unwrap();
     assert!(!out.failed());
@@ -214,6 +214,7 @@ fn claude_is_an_agent_with_unchanged_behaviour() {
         diff: "ignored",
         prompt: &prompt,
         rereview: None,
+        fallback: false,
     };
     assert!(!a.review(&req).unwrap().failed());
     assert!(

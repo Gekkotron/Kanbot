@@ -5,7 +5,7 @@
 
 use super::Mode;
 use super::core::{self, Verdict};
-use super::fix::Budget;
+use super::fix::Round;
 use super::flow::{Flow, Run, Stop};
 
 impl Run<'_> {
@@ -21,7 +21,7 @@ impl Run<'_> {
             Mode::ReviewOnly => self.review_once(),
             Mode::Fix => {
                 let brief = self.brief.clone().unwrap_or_default();
-                self.fix_round(Budget::Code, &brief, &brief)
+                self.fix_round(Round::Brief, &brief, &brief)
             }
             Mode::Button | Mode::Auto => self.loop_(),
         }

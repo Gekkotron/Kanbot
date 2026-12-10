@@ -28,6 +28,13 @@ export function modelOptions(providers, id) {
   return p ? p.models || [] : [];
 }
 
+// The model field after the provider changed to `id`: kept when blank or one of the new
+// provider's suggestions, else cleared, so a model of the old provider is never saved for it.
+export function modelAfterSwitch(providers, id, model) {
+  const m = (model || "").trim();
+  return m && modelOptions(providers, id).includes(m) ? m : "";
+}
+
 // The providers that can fix a PR: the agents.
 export function fixerChoices(providers) {
   return (providers || []).filter(p => p.kind === "agent");

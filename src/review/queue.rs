@@ -256,16 +256,21 @@ interactive session must move the card out of Blocked, or a person must click Re
     }
 
     /// A job ended. An exit code of 75 (try again later) or a failed spawn does not count
-    /// as a run. The code is kept; the row goes away.
+    /// as a run. The code and the reviewer chosen for the run are kept; the row goes away.
     pub(super) fn finish(&self, task_id: &str, rc: Option<i32>, spawn_failed: bool) {
         let pid = self
             .store
             .write(|tx| {
-                let pid = command_ops::get_job(tx, REVIEW_KEY, task_id)?.and_then(|j| j.pid);
+                let job = command_ops::get_job(tx, REVIEW_KEY, task_id)?;
+                let pid = job.as_ref().and_then(|j| j.pid);
+                let reviewer = job.as_ref().and_then(reviewer_of);
                 if rc == Some(super::flow::EXIT_RETRY_LATER) || spawn_failed {
                     command_ops::bump_runs(tx, REVIEW_KEY, task_id, -1)?;
                 }
                 command_ops::set_rc(tx, REVIEW_KEY, task_id, rc)?;
+                // The A.2.8 retry runs after the row is gone and reuses it.
+                let reviewer = reviewer.map(Provider::as_str);
+                command_ops::set_reviewer(tx, REVIEW_KEY, task_id, reviewer)?;
                 command_ops::delete_job(tx, REVIEW_KEY, task_id)?;
                 Ok(pid)
             })

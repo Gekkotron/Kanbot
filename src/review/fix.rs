@@ -16,9 +16,44 @@ pub const MAX_FIX_ROUNDS: u32 = 2;
 /// Rounds of one run whose only job is merging the base branch to clear conflicts.
 pub const MAX_MERGE_ROUNDS: u32 = 3;
 
+/// What a fix round is for: it sets the round's budget and the subject of the commit the
+/// runner makes for a fixer that cannot commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Round<'b> {
+    /// Merge this base branch to clear conflicts.
+    Merge(&'b str),
+    /// Fix failing CI.
+    Ci,
+    /// Fix blocking review findings.
+    Findings,
+    /// A person's Fix now brief.
+    Brief,
+}
+
+impl Round<'_> {
+    fn budget(self) -> Budget {
+        match self {
+            Round::Merge(_) => Budget::Merge,
+            Round::Ci | Round::Findings | Round::Brief => Budget::Code,
+        }
+    }
+
+    /// The subject of the runner's commit for round `n` of the fixer `name`.
+    fn subject(self, n: u32, name: &str) -> String {
+        match self {
+            Round::Merge(base) => {
+                format!("merge: resolve conflicts with {base}, round {n} ({name})")
+            }
+            Round::Ci => format!("fix: CI failures, round {n} ({name})"),
+            Round::Findings => format!("fix: review findings, round {n} ({name})"),
+            Round::Brief => format!("fix: requested fix, round {n} ({name})"),
+        }
+    }
+}
+
 /// Which budget a fix round is taken from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Budget {
+enum Budget {
     /// Merge the base branch to clear conflicts (conflict brief only).
     Merge,
     /// Fix the code: CI failures, review findings, a person's brief.
@@ -101,23 +136,24 @@ and resolve them."
         };
         let remaining = format!("merge conflicts with {base}");
         let merge_base = runner_merges.then_some(base);
-        self.round(Budget::Merge, &brief, &remaining, merge_base)
+        self.round(Round::Merge(base), &brief, &remaining, merge_base)
     }
 
-    /// One fix round for `brief`, taken from `budget`; `remaining` is what is still wrong
-    /// when that budget runs out. Rounds are numbered across both budgets.
-    pub(super) fn fix_round(&mut self, budget: Budget, brief: &str, remaining: &str) -> Flow<()> {
-        self.round(budget, brief, remaining, None)
+    /// One fix round of kind `kind` for `brief`, taken from its budget; `remaining` is what
+    /// is still wrong when that budget runs out. Rounds are numbered across both budgets.
+    pub(super) fn fix_round(&mut self, kind: Round, brief: &str, remaining: &str) -> Flow<()> {
+        self.round(kind, brief, remaining, None)
     }
 
     /// [`Self::fix_round`]; with `merge_base`, the runner first starts merging that base.
     fn round(
         &mut self,
-        budget: Budget,
+        kind: Round,
         brief: &str,
         remaining: &str,
         merge_base: Option<&str>,
     ) -> Flow<()> {
+        let budget = kind.budget();
         self.check_deadline()?;
         let used = match budget {
             Budget::Merge => self.merge_rounds,
@@ -145,16 +181,16 @@ and resolve them."
         };
         let r = fixer.fix(self.wt(), brief, coauthor, &self.run_dir, n);
         let out = self.fix_result(fixer.provider(), r)?;
-        let kind = match budget {
+        let usage_kind = match budget {
             Budget::Merge => "merge",
             Budget::Code => "fix",
         };
-        self.record_usage(kind, n, &out, fixer);
+        self.record_usage(usage_kind, n, &out, fixer);
         self.usage_limit_check(&out, fixer.provider())?;
         if fixer.runner_commits() {
             let msg = format!(
-                "fix: review findings, round {n} ({})\n\nCo-Authored-By: {coauthor}",
-                fixer.provider().name()
+                "{}\n\nCo-Authored-By: {coauthor}",
+                kind.subject(n, fixer.provider().name())
             );
             self.t.git.commit_all(self.wt(), &msg)?;
         }

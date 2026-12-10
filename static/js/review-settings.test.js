@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reviewPatch, modelOptions, fixerChoices } from "./review-settings.js";
+import { reviewPatch, modelOptions, fixerChoices, modelAfterSwitch } from "./review-settings.js";
 
 const current = {
   reviewer: "claude", reviewer_model: "", fixer: "claude", fixer_model: "", fallback: "stop",
@@ -52,4 +52,18 @@ test("modelOptions lists the provider's models, else none", () => {
 test("fixerChoices keeps agents only", () => {
   assert.deepEqual(fixerChoices(providers).map(p => p.id), ["claude", "codex"]);
   assert.deepEqual(fixerChoices(undefined), []);
+});
+
+test("switching provider clears a model the new provider does not suggest", () => {
+  // Claude `opus` -> Groq: Groq would be asked for `opus` and every review would fail.
+  assert.equal(modelAfterSwitch(providers, "groq", "opus"), "");
+  assert.equal(modelAfterSwitch(providers, "codex", "a"), "");
+  assert.equal(modelAfterSwitch(providers, "nobody", "a"), "");
+});
+
+test("switching provider keeps a blank model or one of the new provider's suggestions", () => {
+  assert.equal(modelAfterSwitch(providers, "groq", "llama"), "llama");
+  assert.equal(modelAfterSwitch(providers, "groq", " llama "), "llama");
+  assert.equal(modelAfterSwitch(providers, "groq", ""), "");
+  assert.equal(modelAfterSwitch(undefined, "groq", "x"), "");
 });

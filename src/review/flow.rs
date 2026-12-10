@@ -15,7 +15,7 @@ pub use super::clock::{Clock, RealClock};
 use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
-use super::fix::Budget;
+use super::fix::Round;
 use super::rereview::Rereview;
 use crate::ext::agent::{Agent, Rescope};
 use crate::ext::checkout::ReviewGit;
@@ -280,7 +280,7 @@ impl<'a> Run<'a> {
             if state == "failure" {
                 let failures = self.ci_failure_text(&checks);
                 self.fix_round(
-                    Budget::Code,
+                    Round::Ci,
                     &format!("CI is failing on this PR. Fix the failures below.\n\n{failures}"),
                     &failures,
                 )?;
@@ -320,7 +320,7 @@ impl<'a> Run<'a> {
                     count: must_fix.len(),
                 });
                 self.fix_round(
-                    Budget::Code,
+                    Round::Findings,
                     &format!("Fix these blocking review findings on this PR:\n{listed}"),
                     &listed,
                 )?;

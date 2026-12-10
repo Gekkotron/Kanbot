@@ -148,13 +148,13 @@ impl Agent for ChatApi<'_> {
                     .into(),
             ));
         }
-        let n = req.n;
+        let stem = req.stem();
         let dir = req.run_dir;
         let (req_file, cfg, body_file, hdr_file) = (
-            dir.join(format!("review-{n}.req")),
-            dir.join(format!("curl-{n}.cfg")),
-            dir.join(format!("review-{n}.json")),
-            dir.join(format!("review-{n}.headers")),
+            dir.join(format!("{stem}.req")),
+            dir.join(format!("curl-{}.cfg", req.n)),
+            dir.join(format!("{stem}.json")),
+            dir.join(format!("{stem}.headers")),
         );
         fs::write(&req_file, self.request_body(req))
             .map_err(|e| AgentError::Spawn(format!("cannot write request: {e}")))?;
@@ -190,7 +190,7 @@ impl Agent for ChatApi<'_> {
                     why
                 }));
             }
-            let _ = fs::write(dir.join(format!("review-{n}.log")), &out.stderr);
+            let _ = fs::write(dir.join(format!("{stem}.log")), &out.stderr);
             let body = fs::read_to_string(&body_file).unwrap_or_default();
             let headers = fs::read_to_string(&hdr_file).unwrap_or_default();
             let Some(code) = http::status(&out.stdout) else {

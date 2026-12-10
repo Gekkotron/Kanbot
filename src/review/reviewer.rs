@@ -66,7 +66,7 @@ impl Run<'_> {
     }
 
     /// One review by `agent`; the diff is fetched only for an agent that wants it: the PR's,
-    /// or in a re-review only the fix's.
+    /// or in a re-review only the fix's. `fallback`: the fixer stands in for the reviewer.
     fn call_review(
         &self,
         agent: &dyn Agent,
@@ -74,6 +74,7 @@ impl Run<'_> {
         base: &str,
         prompt: &str,
         rereview: Option<Rescope>,
+        fallback: bool,
     ) -> Flow<Result<AgentOut, AgentError>> {
         let diff = match (agent.wants_diff(), rereview) {
             (false, _) => String::new(),
@@ -89,6 +90,7 @@ impl Run<'_> {
             diff: &diff,
             prompt,
             rereview,
+            fallback,
         }))
     }
 
@@ -139,7 +141,7 @@ impl Run<'_> {
         rereview: Option<Rescope>,
     ) -> Flow<AgentOut> {
         let reviewer = self.t.reviewer;
-        let r = self.call_review(reviewer, number, base, prompt, rereview)?;
+        let r = self.call_review(reviewer, number, base, prompt, rereview, false)?;
         let why = match self.settle(reviewer, r)? {
             Ok(out) => return Ok(out),
             Err(why) => why,
@@ -154,7 +156,7 @@ impl Run<'_> {
             rp.name(),
             fp.name()
         ));
-        let r = self.call_review(fixer, number, base, prompt, rereview)?;
+        let r = self.call_review(fixer, number, base, prompt, rereview, true)?;
         match self.settle(fixer, r)? {
             Ok(out) => Ok(out),
             Err(why) => Err(Self::cannot_review(fp, &why)),
