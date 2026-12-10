@@ -98,7 +98,8 @@ Kanbot-specific behavior in one place:
   (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
-  reachable`, or starts `open failed`/`send failed`. Each record publishes live
+  reachable`, or starts `open failed`/`send failed`, or (Kanbot) a sync result that reports failed
+  cards (`synced ...; N failed (first: ...)`, A.1.3). Each record publishes live
   `{"type":"autopilot"}`.
 - `GET /api/autopilot/status` -> `{enabled, paused, sync:{last_at,last_result,last_error,running},
   dispatch:{...same}}` (503 if the runner is missing).
@@ -124,7 +125,10 @@ Order:
    tracked card -> `_process` (so a re-opened worker gets the relay in the same pass).
 3. `release_finished`.
 4. `cleanup_released` (failures logged, appended to the message, never fatal).
-5. Result string: `"synced N card(s)"` + `"; re-opened T-1, ..."` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
+5. Result string: `"synced N card(s)"` + `"; M failed (first: T-1: <error>)"` + `"; re-opened T-1, ..."` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
+   **Kanbot change:** a card whose `_process` fails is skipped for this pass as before, and is
+   also counted: the `failed` part (only when M > 0) names the first one with its error on one
+   line, cut to 200 characters (`…`), and makes the pass an error for `last_error` (A.1.2).
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
@@ -1676,6 +1680,11 @@ Body shapes: Task = the task JSON in B.1.6.
   `attach`/`detach` produce no review trigger. A `comment` by the actor `user` (exactly, as the
   question relay counts it, A.1.4) on a card whose agent status is `question` or `idle` calls
   `wake_sync` (A.1.2), so the answer reaches the worker within about a second.
+  A poll reads pages of 200 rows, at most 2000 rows. **Kanbot change:** when a page read fails
+  (e.g. the database is busy), the rows already read are still dispatched (hooks and messages),
+  the cursor moves only past them, and the poll is logged as failed; `data_version` is recorded
+  only once every new row was read (not after a failed or capped read), so the next poll reads
+  on without waiting for another commit.
 
 ### B.2.6 `/mcp`
 - `/mcp` is a streamable HTTP MCP endpoint serving the same 16 `kanban_*` tools as stdio (B.3.4),

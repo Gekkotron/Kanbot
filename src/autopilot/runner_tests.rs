@@ -273,6 +273,7 @@ fn run_now_is_busy_while_a_sync_runs() {
 fn status_records_results_and_errors_and_a_good_run_clears_the_error() {
     let (dir, store) = temp_store();
     let results = Arc::new(Mutex::new(vec![
+        "synced 1 card(s); 1 failed (first: T-9: gh: token expired)",
         "synced 1 card(s)",
         "skip: board or super.engineering not reachable (x)",
         "skip: nothing to do",
@@ -321,6 +322,12 @@ fn status_records_results_and_errors_and_a_good_run_clears_the_error() {
     );
     runner.tick();
     assert_eq!(runner.status()["sync"]["last_error"], Value::Null);
+    runner.tick();
+    assert_eq!(
+        runner.status()["sync"]["last_error"],
+        "synced 1 card(s); 1 failed (first: T-9: gh: token expired)",
+        "a card that failed makes the pass an error"
+    );
     drop(dir);
 }
 

@@ -145,12 +145,13 @@ impl PassResult {
 
     /// A result whose text says whether it is an error (docs/BEHAVIOR.md, A.1.2): it starts
     /// with `error:`, or with `skip:` and says `not reachable`, or with `open failed` or
-    /// `send failed`.
+    /// `send failed`, or a sync pass reports cards that failed (`; N failed (first: ...)`).
     pub fn classify(result: String) -> Self {
         let bad = result.starts_with("error:")
             || (result.starts_with("skip:") && result.contains("not reachable"))
             || result.starts_with("open failed")
-            || result.starts_with("send failed");
+            || result.starts_with("send failed")
+            || (result.starts_with("synced ") && result.contains(" failed (first: "));
         PassResult {
             error: bad.then(|| result.clone()),
             result,

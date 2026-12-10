@@ -18,6 +18,17 @@ use crate::store::{StoreError, history, projects, task_ops, tasks, worker_ops};
 
 /// Rows of history read when a worker waits (asks a question or is idle).
 const HISTORY_ROWS: usize = 100;
+/// Characters of the first card error kept in the pass message.
+const FIRST_ERROR_CHARS: usize = 200;
+
+/// `text` on one line, cut to `max` characters (with `…` when cut).
+fn clip(text: &str, max: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line,
+    }
+}
 
 /// Post a comment as the sync.
 pub(super) fn post_comment(ctx: &Ctx, task_id: &str, text: &str) -> Result<(), String> {
@@ -285,14 +296,25 @@ pub fn run_sync(ctx: &Ctx) -> String {
     let se = ctx.se();
     let gh = ctx.gh();
     let mut synced = 0;
+    let mut failed: Vec<(&str, String)> = Vec::new();
     for w in &tracked {
         match process_card(ctx, &se, &gh, w, &now) {
             Ok(true) => synced += 1,
             Ok(false) => {}
-            Err(e) => tracing::warn!("sync: {}: {e}", w.task_id),
+            Err(e) => {
+                tracing::warn!("sync: {}: {e}", w.task_id);
+                failed.push((&w.task_id, e));
+            }
         }
     }
     let mut msg = format!("synced {synced} card(s)");
+    if let Some((id, e)) = failed.first() {
+        msg.push_str(&format!(
+            "; {} failed (first: {id}: {})",
+            failed.len(),
+            clip(e, FIRST_ERROR_CHARS)
+        ));
+    }
     if !reopened.is_empty() {
         msg.push_str(&format!("; re-opened {}", reopened.join(", ")));
     }
