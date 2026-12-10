@@ -224,3 +224,13 @@ fn socket_and_connection_errors_are_transient() {
     ));
     assert!(!is_transient("se not runnable (No such file or directory)"));
 }
+
+#[test]
+fn only_a_call_that_ran_out_of_time_is_a_timeout() {
+    assert!(is_timeout("se layout run failed (signal): timed out"));
+    assert!(is_timeout("se layout run failed (1): Operation Timed Out"));
+    assert!(!is_timeout(
+        "se layout run failed (4): could not configure socket: Invalid argument (os error 22)"
+    ));
+    assert!(!is_timeout("se layout run failed (1): connection reset"));
+}
