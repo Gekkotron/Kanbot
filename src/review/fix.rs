@@ -145,6 +145,11 @@ and resolve them."
         };
         let r = fixer.fix(self.wt(), brief, coauthor, &self.run_dir, n);
         let out = self.fix_result(fixer.provider(), r)?;
+        let kind = match budget {
+            Budget::Merge => "merge",
+            Budget::Code => "fix",
+        };
+        self.record_usage(kind, n, &out, fixer);
         self.usage_limit_check(&out, fixer.provider())?;
         if fixer.runner_commits() {
             let msg = format!(

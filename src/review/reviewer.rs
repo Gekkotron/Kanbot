@@ -100,6 +100,9 @@ impl Run<'_> {
         r: Result<AgentOut, AgentError>,
     ) -> Flow<Result<AgentOut, String>> {
         let p = agent.provider();
+        if let Ok(out) = &r {
+            self.record_usage("review", self.reviews, out, agent);
+        }
         if p == Provider::Claude {
             let out = r.map_err(|e| stop_for(p, e))?;
             self.usage_limit_check(&out, p)?;

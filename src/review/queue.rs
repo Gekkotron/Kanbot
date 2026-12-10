@@ -177,6 +177,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                 || running >= s.max_reviewers
                 || self.load.check(&s).is_some()
                 || self.usage.hold(&s).is_some()
+                || self.usage.full(&s, crate::usage::running_agents(tx)?)
             {
                 command_ops::insert_queued(tx, REVIEW_KEY, task_id, REVIEW_RULE, &ctx)?;
                 Ok(Submitted::Queued)
@@ -312,6 +313,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                 if running >= s.max_reviewers
                     || self.load.check(&s).is_some()
                     || self.usage.hold(&s).is_some()
+                    || self.usage.full(&s, crate::usage::running_agents(tx)?)
                 {
                     return Ok(None);
                 }

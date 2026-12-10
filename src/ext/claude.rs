@@ -100,6 +100,11 @@ impl<'a> Claude<'a> {
         }
     }
 
+    /// The `--model` the calls get, when one is set.
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     /// A review with `prompt` (a full review or a re-review, `review::core`): reads the
     /// diff, answers with findings in the structured output.
     pub fn review(
@@ -198,6 +203,10 @@ impl<'a> Claude<'a> {
 impl Agent for Claude<'_> {
     fn provider(&self) -> Provider {
         Provider::Claude
+    }
+
+    fn model(&self) -> Option<&str> {
+        Claude::model(self)
     }
 
     fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {

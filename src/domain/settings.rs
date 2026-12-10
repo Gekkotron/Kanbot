@@ -27,7 +27,7 @@ pub struct Settings {
     pub usage_hold_5h: i64,
     /// Hold new work at this weekly usage percent; 0 is off.
     pub usage_hold_week: i64,
-    /// Slow the dispatcher down while the 5-hour window runs ahead of pace.
+    /// Cap the agents so the usage lands on the hold at the reset (the forecast controller).
     pub usage_pace: bool,
     pub autopilot_enabled: bool,
     pub automation_paused: bool,

@@ -107,6 +107,10 @@ pub trait Agent {
         run_dir: &Path,
         n: u32,
     ) -> Result<AgentOut, AgentError>;
+    /// The `--model` its calls get, when one is set; a call's token record falls back to it.
+    fn model(&self) -> Option<&str> {
+        None
+    }
     /// The runner passes the diff text (the agent has no `gh`).
     fn wants_diff(&self) -> bool {
         false

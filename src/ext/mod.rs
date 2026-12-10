@@ -11,6 +11,7 @@ pub mod chat_api_http;
 pub mod checkout;
 pub mod claude;
 pub mod claude_auth;
+pub mod claude_usage;
 pub mod cmd;
 pub mod codex;
 pub mod fake;

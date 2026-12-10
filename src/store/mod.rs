@@ -24,6 +24,7 @@ pub mod jobs;
 pub mod meta;
 mod migrate;
 pub mod projects;
+pub mod review_usage;
 pub mod settings;
 pub mod slots;
 pub mod snapshot;
@@ -36,7 +37,7 @@ pub mod worker_sync;
 pub mod workers;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use r2d2_sqlite::SqliteConnectionManager;
@@ -51,18 +52,25 @@ pub use migrate::{DefaultProject, SCHEMA_VERSION};
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Most connections one process keeps open.
 const POOL_MAX: u32 = 8;
+/// Threads opening connections, shared by every pool in the process.
+const POOL_THREADS: usize = 3;
 
-/// The r2d2 helper threads, shared by every store in the process. Without it each pool
-/// starts three threads of its own, and many open stores (parallel tests) exhaust the
-/// per-process thread limit on macOS.
-static POOL_THREADS: LazyLock<Arc<ScheduledThreadPool>> = LazyLock::new(|| {
-    Arc::new(
-        ScheduledThreadPool::builder()
-            .num_threads(3)
-            .thread_name_pattern("r2d2-worker-{}")
-            .build(),
-    )
-});
+/// The background threads r2d2 opens connections on. Left to itself r2d2 starts three
+/// new threads for every pool; a process that opens many stores (the test suite opens one
+/// per test) then runs out of threads (`EAGAIN`) on small hosts.
+fn pool_threads() -> Arc<ScheduledThreadPool> {
+    static THREADS: OnceLock<Arc<ScheduledThreadPool>> = OnceLock::new();
+    THREADS
+        .get_or_init(|| {
+            Arc::new(
+                ScheduledThreadPool::builder()
+                    .num_threads(POOL_THREADS)
+                    .thread_name_pattern("store-pool-{}")
+                    .build(),
+            )
+        })
+        .clone()
+}
 
 pub type Result<T, E = StoreError> = std::result::Result<T, E>;
 
@@ -145,7 +153,7 @@ impl Store {
         let pool = r2d2::Pool::builder()
             .max_size(POOL_MAX)
             .min_idle(Some(1))
-            .thread_pool(Arc::clone(&POOL_THREADS))
+            .thread_pool(pool_threads())
             .build(manager)?;
         let store = Store {
             pool,
@@ -234,6 +242,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(keys, vec!["kept".to_string()]);
+    }
+
+    #[test]
+    fn every_store_shares_one_pool_thread_pool() {
+        assert!(Arc::ptr_eq(&pool_threads(), &pool_threads()));
+        let (_a_dir, a) = temp_store();
+        let (_b_dir, b) = temp_store();
+        a.read(|_| Ok(())).unwrap();
+        b.read(|_| Ok(())).unwrap();
     }
 
     #[test]

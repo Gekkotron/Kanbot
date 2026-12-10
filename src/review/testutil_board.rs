@@ -1,5 +1,5 @@
 //! The fake board of the review runner's tests: scripted cards and projects, recorded
-//! comments and moves.
+//! comments, moves and token rows.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::board::Board;
 use super::testutil::{URL, next};
+use crate::domain::review_usage::ReviewCall;
 
 pub struct FakeBoard {
     pub cards: Mutex<VecDeque<Value>>,
@@ -16,6 +17,8 @@ pub struct FakeBoard {
     /// `(to, comment, expected_from)` of each move asked for.
     pub moves: Mutex<Vec<(String, String, String)>>,
     pub move_result: Mutex<Result<bool, String>>,
+    /// Each call's tokens posted to the board.
+    pub usage: Mutex<Vec<ReviewCall>>,
 }
 
 pub fn card(status: &str) -> Value {
@@ -37,6 +40,7 @@ impl FakeBoard {
             comments: Mutex::default(),
             moves: Mutex::default(),
             move_result: Mutex::new(Ok(true)),
+            usage: Mutex::default(),
         }
     }
 }
@@ -60,5 +64,9 @@ impl Board for FakeBoard {
             .unwrap()
             .push((to.into(), comment.into(), from.into()));
         self.move_result.lock().unwrap().clone()
+    }
+
+    fn review_usage(&self, _id: &str, call: &ReviewCall) {
+        self.usage.lock().unwrap().push(call.clone());
     }
 }

@@ -17,6 +17,7 @@ mod openapi;
 mod pages;
 mod projects;
 mod review;
+mod review_usage;
 mod settings;
 mod settings_review;
 mod sources;
@@ -300,6 +301,7 @@ pub fn router(state: AppState) -> Router {
         .merge(autopilot::routes())
         .merge(connect::routes())
         .merge(review::routes())
+        .merge(review_usage::routes())
         .merge(sources::routes())
         .merge(stats::routes())
         .merge(system::routes())
@@ -355,6 +357,8 @@ mod tests_review;
 mod tests_review_budget;
 #[cfg(test)]
 mod tests_review_ondemand;
+#[cfg(test)]
+mod tests_review_usage;
 #[cfg(test)]
 mod tests_settings_review;
 #[cfg(test)]

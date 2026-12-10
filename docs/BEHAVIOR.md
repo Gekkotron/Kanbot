@@ -338,13 +338,34 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     load hold (the load hold's text wins when both hold). Texts: `held: 5-hour usage 92% >= 90%`,
     `held: weekly usage 99% >= 98%`; the dispatcher's `last_result` ends `<text> (N card(s)
     waiting)`.
-  - Pace (`usage_pace` 1): 30 min or more into the 5-hour window, projected end-of-window usage
-    = used % x 5 h / elapsed. Above 100 % the dispatcher's total cap for the run drops to
-    `max(1, floor(max_workers_total x 100 / projected))`, and a result line that says
-    something else (started, held, skipped...) gets the part `usage: 5-hour usage on pace for
-    150% (60% used, 2h00 into the window): at most 2 of 4 workers`; an empty run stays `nothing
-    to start`. While a hold is on the pace cap is not applied (nothing starts anyway).
-  A change of the hold or of the pace cap is logged and publishes live `{"type":"autopilot"}`.
+  - Forecast (T-531; pure in `src/domain/usage_forecast.rs`): each good read is kept in memory
+    (5 h of them, lost on restart) with the agents running at that moment (running workers +
+    running reviews). Burn rate of a window = least-squares slope of its readings over the last
+    30 min (2 h for the week, whose percent moves slowly), at least two readings 4 min apart and
+    of the same window (reset times within 60 s); else, after a restart, the average since the
+    window opened (`used % / elapsed`, once 30 min in). Forecast at the reset = used + burn x
+    time left; `hold_at` = when the target is reached at that burn, if before the reset. The
+    target is `usage_hold_5h` (`usage_hold_week` for the week), 100 when that hold is off.
+    Per-agent rate = burn / mean agents of those readings, smoothed (`0.5 x new + 0.5 x old`),
+    kept unchanged by reads with no agent running.
+  - Agent cap (`usage_pace` 1; 0 turns the controller off, the forecast still shows): allowed
+    agents of a window = (target - used) / (per-agent rate x hours left), so the weekly budget
+    is spread evenly over the time left in the week; the cap aims at the tighter of the two
+    windows, clamped to [1, `max_workers_total`]. It moves at most one step per read: up once a
+    whole agent more fits (allowed >= cap + 1), down once the cap overshoots by more than a
+    quarter agent (allowed < cap - 0.25); the first estimate, and the first read of a new
+    5-hour window, set it straight. Without a per-agent rate (no agent ran yet) there is no
+    cap. The cap counts workers and reviews: while it is below `max_workers_total` the
+    dispatcher's total cap for the run is `cap - running reviews` (at least 0), and the review
+    queue starts no review while running workers + reviews >= cap. A result line that says
+    something else (started, held, skipped...) gets the part `usage: 5-hour usage on course for
+    112% at the reset (hold 90%, burn 21.0%/h): at most 2 of 4 agents` (`weekly usage …` when
+    the week sets the cap); an empty run stays `nothing to start`. While a hold is on the cap is
+    not applied (nothing starts anyway).
+  A change of the hold, or of the cap number (not of its wording), is logged (one kanbot.log
+  line each: `usage: new workers and reviews wait (<hold>)`, `usage: new workers and reviews
+  may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`) and publishes
+  live `{"type":"autopilot"}`.
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
@@ -432,10 +453,28 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    cannot create worktrees for this project (<value>)`).
 2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
    as `cancelled`.
-3. **Queue.** Approved cards in pick order (A.1.6). Claim each if the caps and the hold rule
-   allow; otherwise skip the rest of that project, or stop at the total cap. While the load
-   hold or the usage hold is on (A.1.6) no card is claimed; the usage gate's pace cap lowers
-   the total cap of the run. Forced cards
+3. **Auto-refill, then queue.** Kanbot. First, for every project of step 1 with
+   `auto_refill` on and no `problem` (so not archived and not excluded either): when it has
+   fewer Approved cards than `refill_min`, up to `refill_min - <Approved count>` Backlog cards
+   move to Approved (`expected_from: backlog`, actor `autopilot`, comment `autopilot:
+   auto-refill (Approved below <refill_min>)`). Only agent-ready cards move, all of:
+   non-blank `acceptance`; a size (not `""`); an assignee other than `user` (any case), or
+   none; no `external_blocker` (blank counts as none); no blocker card (`task_blockers`)
+   that is neither `done` nor `cancelled`; not archived. The rest stays in Backlog: a step
+   only a person can do is kept out by assigning it to `user` or giving it an external
+   blocker. Pick order inside a project: card priority, then oldest `moved_at` (A.1.6
+   without the project rank). A refused move (someone moved the card meanwhile) is skipped
+   without a comment. Each move logs `dispatch: <card>: refilled (backlog -> approved)`.
+   A machine move into Approved wakes no run, so when a card moved the run reads the projects
+   again (step 1) before the queue, and the promoted cards can be claimed in the same run.
+   The run's result starts with `refilled <n> (<project> <n>, ...)` (projects in step 1
+   order); a run with nothing else to report says only that part. With `auto_refill`
+   off (the default) nothing here happens and Backlog -> Approved stays a person's move.
+
+   Then the **queue**: Approved cards in pick order (A.1.6). Claim each if the caps and the
+   hold rule allow; otherwise skip the rest of that project, or stop at the total cap. While the load
+   hold or the usage hold is on (A.1.6) no card is claimed; the usage gate's agent cap lowers
+   the total cap of the run (less the running reviews). Forced cards
    (below) come first, in pick order, and their claim skips the caps, the hold rule and the
    back-off window.
 4. **Start one card.**
@@ -688,8 +727,9 @@ parts come from variables, not constants:
   move the card out of Blocked, or a person must click Review & merge."` (Kanbot; agent-kanban
   ended with `Move the card out of Blocked to allow new runs.`). Else
   queue (+persist) if stopping, automation paused, or running count for the key >= max_concurrent,
-  or (Kanbot) the load hold or the usage hold of A.1.6 is on; else start. The drain (every 2 s
-  tick, after a finish, a limit change) also starts nothing while either hold is on.
+  or (Kanbot) the load hold or the usage hold of A.1.6 is on, or running workers + reviews fill
+  the usage gate's agent cap; else start. The drain (every 2 s tick, after a finish, a limit
+  change) also starts nothing while either hold is on or the agent cap is full.
 - Start: `bump_command_runs(+1)` (INSERT runs, last_started_at); spawn in its own session
   (survives a server restart), stdin devnull, stdout+stderr appended to the log file, env =
   server env + LANG fallback `en_US.UTF-8` + job env. Persist the `command_jobs` row state=running
@@ -964,6 +1004,18 @@ again within a minute).
   A.2.11). Claude's invocations above stay as they are when Claude is chosen. A non-Claude
   provider that hits its usage limit comments `review: <Name> usage limit reached, click Review
   & merge to retry` (`<Name>`: `Codex`, `Gemini`, `Groq`, `NVIDIA`), exit 75.
+- Tokens (Kanbot): after every review and fix call (before the usage-limit check), the answer's
+  `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`,
+  `cache_creation_input_tokens`), `total_cost_usd`, `num_turns` and the model (the
+  `modelUsage` key with the highest `costUSD`, else `KANBAN_REVIEW_MODEL`) are read. An answer
+  with no `usage` object, or one without the input or output count, records nothing; cache
+  counts default to 0, cost and turns to null. Otherwise the run logs
+  `usage: <kind> <round>, model <model|default>, tokens in <n> out <n> cache read <n> write
+  <n>, cost $<4 decimals>|unknown[, <n> turns]` (kind `review`, `fix`, or `merge` for a fix
+  round that only clears conflicts; round = the review or fix round number) and posts the
+  call to `POST /api/tasks/{id}/review-usage`. A refused post is a warning, never a stop.
+  The model fallback is the `--model` of the agent that made the call; a non-Claude
+  reviewer or fixer (A.2.11) answers with no `usage` and so records nothing.
 
 ### A.2.5 Dependency install (before every fix-round claude call and before push)
 Runs in the checkout root, then in each direct subfolder in name order (hidden folders and
@@ -1240,10 +1292,18 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   when it was looked at in the last 150 s; `text` is the dispatcher's wording (`held: load 75.0 > 20`).
   `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
   the board as looking): `{"five_hour":{"pct","resets_at"}|null,"week":{"pct","resets_at"}|null,
-  "hold":text|null,"cap":{"cap","of","projected","text"}|null,"error":text|null,"checked_at":iso|null,
-  "limits":{"hold_5h","hold_week","pace"}}`; `pct` and `projected` have one decimal, `pct` is 0
-  once `resets_at` passed. A reading older than 30 min shows `five_hour`, `week`, `hold` and
-  `cap` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
+  "hold":text|null,"cap":{"cap","of","projected","text"}|null,"forecast":{...}|null,"error":text|null,
+  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace"}}`; `pct` and `projected` have one
+  decimal, `pct` is 0 once `resets_at` passed. `cap` is set only while the agent cap is below
+  `max_workers_total`; `projected` is the forecast at the reset of the window that sets it.
+  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
+  "readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
+  `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
+  target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
+  agent cap (null while `usage_pace` is off), `bound` the window whose budget is below
+  `max_workers_total` agents (the tighter one), `readings` the kept readings of the current
+  5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
+  `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
   good read) stay.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
     state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
@@ -1293,6 +1353,12 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   merged/count.
 - Stats depend on worker `started`/`ended` and the exact `✅ merged #N` comment text; both are
   kept.
+- Kanbot: the response ends with `review_tokens: {since, cards:[{id, title, project_id, calls,
+  input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd}]}`: the
+  `review_usage` rows with `ts >= since` (now − 24 h, stored format) summed per card, of the
+  `project` when given; at most 10 cards, highest cost first (no cost counts as 0), then most
+  tokens (all four counts), then card id. `cost_usd` is null when no call of the card reported
+  one.
 
 ### A.3.4 `GET /api/tasks/{id}/worker/log?limit=<1..1000, default 200>` (Kanbot)
 Read-only, no subprocess, no stored state.
@@ -1380,7 +1446,8 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
   - log rotation and every warning or error of the loops.
 - **`review.log`** is the stdout and stderr of every `kanbot review <card> <mode>` job,
   appended. Each line is `<yyyy-mm-ddThh:mm:ssZ> <card> <message>`; a run starts with
-  `review: <mode> run started` and ends with `review: run ended (exit <code>)`. The run's own
+  `review: <mode> run started` and ends with `review: run ended (exit <code>)`. Each claude
+  call that reported tokens adds a `usage: …` line (A.2.4). The run's own
   `runs/<card>/review-<stamp>/runner.log` keeps the bare messages.
 - A message of several lines (a command's stderr, hook output) gets the prefix on every line.
 - No secrets: before a line is written, GitHub tokens (`ghp_` `gho_` `ghu_` `ghs_` `ghr_`
@@ -1410,7 +1477,8 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
 `projects`: id TEXT PK (slug); name TEXT NN; color TEXT NN default '#F10D30'; icon TEXT NN default
 ''; sort_order INT NN 0; archived INT NN 0; path TEXT NULL; created_at TEXT NN; auto_merge INT NN
 0 (v7); max_workers INT NULL (v8; NULL = default); description TEXT NN '' (v11); goal TEXT NN ''
-(v11); priority TEXT NN 'normal' (v12; high|normal|low). A legacy `high_priority` column (v10) is
+(v11); priority TEXT NN 'normal' (v12; high|normal|low); Kanbot: auto_refill INT NN 0 and
+refill_min INT NN 5 (added on every open when missing, version stays 14; A.1.8 step 3). A legacy `high_priority` column (v10) is
 dropped in v13 (the drop is skipped silently on SQLite < 3.35; the column may still exist and is
 ignored).
 
@@ -1438,6 +1506,10 @@ by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1).
 `task_agent_status`(task_id PK FK CASCADE, state, detail, worktree, pr_url, pr_number INT, ci,
 source, updated_at). Ephemeral worker status; never written to history.
 `workers`, `worker_sync` (v14; see A.1.5).
+`review_usage` (Kanbot, v14, additive): one row per review-runner claude call (A.2.4): id
+INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, input_tokens,
+output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
+num_turns NULL; indexes (task_id), (ts).
 `settings`(key PK, value TEXT: ints as text). `meta`(key PK, value).
 
 ### B.1.2 Version storage and migration chain
@@ -1460,7 +1532,9 @@ source, updated_at). Ephemeral worker status; never written to history.
   old column exists, bump. v13 (BEGIN IMMEDIATE): drop projects.high_priority if present (ignore
   OperationalError), bump to 13.
 - v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`; later
-  `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14).
+  `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14), and the same
+  way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0) and
+  `projects.refill_min` (INT NN 5). Columns with defaults only: an older server ignores them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
   v14 adds tables only, so an older server can still be started on the same file as a rollback.
 
@@ -1474,7 +1548,9 @@ counter is global across projects.
 - STATUSES (UI order): backlog, approved, analyst, in_progress, testing, uat, done, blocked,
   cancelled.
 - status_meta (owner): backlog user; approved agent; analyst agent; in_progress agent; testing
-  agent; uat user; done user; blocked any; cancelled user. Titles: Backlog, Approved, Analyst, "In
+  agent; uat user; done user; blocked any; cancelled user. Kanbot: in a project with
+  `auto_refill` on, the dispatcher also moves agent-ready cards Backlog -> Approved (A.1.8
+  step 3); the owner JSON is unchanged. Titles: Backlog, Approved, Analyst, "In
   progress", Testing, UAT, Done, Blocked, Cancelled. JSON: `{"id","title","owner"}`.
 - Status normalization (`normalize_status`): trim, lower, `-` and space to `_`; accept canonical;
   aliases: todo→backlog; analysis/analytics→analyst; inprogress/wip/doing→in_progress;
@@ -1607,12 +1683,12 @@ counter is global across projects.
   path, description, goal).
 - update_project: `max_workers` distinguishes "absent" from null (null = clear to NULL); path ""
   → NULL; name/color/icon/sort_order/path/description/goal/priority set if present; auto_merge
-  bool→0/1; priority validated against high|normal|low; unknown → not found; no fields → returns
+  and auto_refill bool→0/1; refill_min stored as given (the API clamps it); priority validated against high|normal|low; unknown → not found; no fields → returns
   current.
 - project_sources: one per project; upsert; `last_sync_at` set by `update_source_sync_time`. get
   returns `{project_id,type,config(dict),last_sync_at,created_at}`.
 - Project binding: only `path` (project directory) + `auto_merge` + `max_workers` + `priority`
-  live in the DB. The repo / super.engineering binding is not a DB field: the autopilot resolves
+  (+ Kanbot's `auto_refill` and `refill_min`) live in the DB. The repo / super.engineering binding is not a DB field: the autopilot resolves
   it at run time (A.1.6) and records workers by `project_id`.
 
 ### B.1.10 Snapshot
@@ -1713,7 +1789,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count); cards in `blocked` also carry blocked_reason{comment,actor,ts}\|null (A.2.9); Kanbot: cards with a `pr` link also carry pr_url (the first one), and a Testing card with a PR carries auto_review:true while the board can still review it by itself (project Auto-merge on, automation not paused, a GitHub account for reviews, and the auto review of this stay in Testing not fired yet; no key otherwise) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
 | GET /api/projects | include_archived=false | `{projects:[public]}` | |
 | POST /api/projects | `{id,name,color?,icon?,sort_order?,path?,description?(≤4000),goal?(≤2000)}` | 201 project | id regex `^[a-z][a-z0-9-]{1,31}$` else 400; duplicate 409 `project {id} already exists`; path normalized (`~` expand + absolute, "" → null, no existence check); description/goal stripped; live `{type:"project",id}` |
-| PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal | project | 404; path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; live project |
+| PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal; Kanbot: auto_refill(bool),refill_min(int, clamped to 1..50; null leaves it) | project | 404; 422 a non-bool auto_refill or non-integer refill_min; path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; a change of max_workers, priority, auto_refill or refill_min wakes the dispatcher; live project |
 | POST /api/projects/{id}/archive | `{archived:true}` | project | 400 if default project and archived; 404; live project |
 | GET /api/projects/{id}/plan-candidates | | `{items:[{file,size,modified,prio}],root}` or `{items:[],reason}` ("project has no path" / "path does not exist: ...") | 404 project |
 | GET /api/system/list-md-files | q: path | same shape; `{items:[],reason:"directory not found"}` | scan, see B.2.4 |
@@ -1727,12 +1803,13 @@ Body shapes: Task = the task JSON in B.1.6.
 | GET /api/settings/review, PATCH /api/settings/review | (Kanbot) see A.2.11 | | 400 texts in A.2.11 |
 | GET /api/usage | | the usage gate (A.1.6) as `GET /api/agents` shows it in `usage` | Kanbot only; reads the usage first when the last read is 5 min old or more |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
-| GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` |
+| GET /api/stats | q: project?, tz? (IANA, bad → UTC) | stats body (A.3.3) | 404 project; read-only; computed from history + `workers` (Kanbot: + `review_usage`) |
 | GET /api/tasks/{id}/worker/log | q: limit (1..1000, default 200) | worker log (A.3.4) | 404 card, 404 no worker; 422 limit; read-only |
 | GET /api/autopilot/status | | `{enabled,paused,sync{...},dispatch{...}}` (A.1.2) | 503 `autopilot runner not started` |
 | POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
 | POST /api/tasks/{id}/start | | `{result:"start queued"}`; comment by the actor; wakes the dispatcher | 503; 404; 409 not Approved/archived, excluded project, project problem, running worker, off/paused (A.1.8, forced start) |
-| GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker` | 404 |
+| GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker`; Kanbot: a card with review calls also carries `review_usage:{calls,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cost_usd}` (no key otherwise) | 404 |
+| POST /api/tasks/{id}/review-usage | `{kind,round,model?,input_tokens,output_tokens,cache_read_tokens?=0,cache_creation_tokens?=0,cost_usd?,num_turns?}` | 201 `{ok:true}` | Kanbot only; the review runner's tokens per claude call (A.2.4). 404 card; 400 `kind must be one of review, fix, merge, got "<kind>"`, `round must be 1 or more`, `token counts and cost must not be negative`; 422 missing field. Live `{type:"task",id,project_id,action:"review_usage"}` |
 | GET /api/tasks/{id}/history | q: limit=100 (1..1000), before_id | `{items,total,next_before_id}` where next_before_id=items[0].id iff len(items)==limit | 404 |
 | POST /api/tasks | `{title,description?,acceptance?,status?=backlog,priority?=normal,size?=M,assignee?,external_blocker?,links?:[{type,value}],project_id?=default}` | 201 Task | 400 bad status/priority/size/title/link/unknown project (`unknown project: x`); 403 human-only (via mcp-http); `_kick` |
 | PATCH /api/tasks/{id} | any of title,description,acceptance,priority,size,external_blocker ("" clears, null leaves; Kanbot: size "" means not sized yet, B.1.4) | Task | 404; 400 |
@@ -1930,13 +2007,13 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add (Kanbot: sends size "", not sized yet) | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size ("Not sized yet" option)/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | edit title/priority/size ("Not sized yet" option)/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; under it (Kanbot) the card's review tokens from `review_usage`, `Review tokens: 15 in · 3.1k out · 230.2k cache · $0.75 (2 calls)` (cache = reads + writes; no cost part when none was reported; hidden before the first call); archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
-| Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Slow down when the 5-hour window runs ahead of pace"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
-| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the pace cap is on) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
-| Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl | GET /api/stats?project=&tz= |
+| Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, auto-refill switch and its minimum (1..50, default 5; a new project sends them in the second PATCH only when not off/5), plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
+| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); under it, when `usage.forecast.five_hour` is set, the forecast line `forecast: 78% at reset 20:30 (hold 90%) · burn 14%/h · cap 3 of 4` (`, hit at HH:MM` inside the parentheses when `hold_at` is set; the burn whole from 10 %/h, else one decimal; no cap part while `usage_pace` is off; `· week 60% at reset Fri 00:00 (hold 98%)` when `bound` is `weekly`) and a 240x40 SVG sparkline of the 5-hour window (x from the window's start to its reset, y 0..max(100, forecast)): the readings, a dashed line from the last reading to the forecast at the reset, and a dashed hold line; while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the agent cap is below the total) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
+| Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl; Kanbot: a "Review tokens by card, last 24 h" table from `review_tokens` (card id linking to `/t/{id}` and title, calls, in, out, cache, cost or `—`; `No review calls in the last 24 h` when empty), whatever the period | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause |
 | Live | WebSocket /ws (B.2.5) | GET /ws |
 | Misc | middle-click horizontal pan, toast, error format `HTTP {status}: {body text}` (the UI string-matches "HTTP 404") | |
@@ -1973,6 +2050,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    `blocked.js`: the blocked reason line of a card and the Blocked column's Recheck button.
    `hold.js`: the load hold's texts (Agents button title, drawer notice, queued review hint).
    `next-step.js`: the `👉 Next: …` line of a card that waits on a person (pure helpers).
+   `review-tokens.js`: the card's review-token line and the stats dialog's tokens table (pure).
 8. `images.js`: upload/paste/drop, thumbnails, pending images for the new-task dialog.
 9. `new-task.js`: new-task modal (`openNewModal`, `createTask`).
    `dictation.js`: pure dictation helpers (support check, title split, insert at the caret,

@@ -20,6 +20,7 @@ pub mod plan;
 pub mod pr;
 pub mod pr_lookup;
 pub mod reconcile;
+pub mod refill;
 pub mod relay;
 pub mod release;
 pub mod reopen;
@@ -102,8 +103,8 @@ pub struct Ctx {
     pub awake: Arc<awake::Awake>,
     /// No new worker while the machine is overloaded (shared with the review queue).
     pub load: Arc<crate::load::LoadGate>,
-    /// No new worker while the Claude usage is over a limit, and fewer while the 5-hour
-    /// window runs ahead of pace (`crate::usage`; shared with the review queue).
+    /// No new worker while the Claude usage is over a limit, and fewer while the forecast
+    /// says fewer agents fit before the reset (`crate::usage`; shared with the review queue).
     pub usage: Arc<crate::usage::UsageGate>,
 }
 

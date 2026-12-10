@@ -63,3 +63,5 @@
 .stats__table tr.is-link:hover td { background: var(--bg-hover-overlay); }
 .stats__table tr.is-link:focus-visible { outline: 2px solid var(--red); outline-offset: -2px; }
 .stats__foot { margin: 0; font-size: 12px; }
+.stats__tokens a { color: inherit; font-weight: 600; text-decoration: none; }
+.stats__tokens a:hover { text-decoration: underline; }
