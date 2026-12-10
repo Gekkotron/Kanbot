@@ -4,7 +4,7 @@ import { catchUpBoard } from "./board.js";
 import { $, $$, state, api, toast, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
-import { usageLine, usageNotice } from "./usage.js";
+import { usageLine, usageNotice, forecastLine, sparkline } from "./usage.js";
 
 // ----------------------------------------------------------- Agents panel
 
@@ -52,6 +52,8 @@ export function renderAgentsPanel(data) {
   const parts = [];
   const line = usageLine(data.usage);
   if (line) parts.push(`<div class="agents__usage">${escapeHTML(line)}</div>`);
+  const fline = forecastLine(data.usage);
+  if (fline) parts.push(`<div class="agents__forecast"><div>${escapeHTML(fline)}</div>${sparkline(data.usage)}</div>`);
   const notice = holdNotice(data.hold);
   if (notice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(notice)}</div>`);
   const unotice = usageNotice(data.usage);

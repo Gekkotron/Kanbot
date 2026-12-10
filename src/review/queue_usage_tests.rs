@@ -1,6 +1,7 @@
 //! The usage hold in the review queue (T-523, docs/BEHAVIOR.md, A.2.2): while the Claude
 //! usage is over a limit a review is queued instead of started, and nothing queued starts;
-//! once the usage is back under it, the next tick starts it. A running review stays.
+//! once the usage is back under it, the next tick starts it. A running review stays. While
+//! the forecast caps the agents, workers and reviews together stay under the cap (T-531).
 
 use super::*;
 use crate::domain::time::format_iso;
@@ -9,15 +10,23 @@ use crate::store::settings::current;
 
 /// Make the gate read a usage answer: the 5-hour window at `p5` %, the week at 10 %.
 fn read(fx: &Fx, p5: f64) {
+    read_at(fx, p5, 3600);
+}
+
+/// The same with the 5-hour window resetting in `resets_in` s.
+fn read_at(fx: &Fx, p5: f64, resets_in: i64) {
     let t = |d: i64| format_iso(chrono::Utc::now() + chrono::Duration::seconds(d));
     fx.usage_src.set(Ok(format!(
         r#"{{"five_hour":{{"utilization":{p5},"resets_at":"{}"}},
             "seven_day":{{"utilization":10,"resets_at":"{}"}}}}"#,
-        t(3600),
+        t(resets_in),
         t(86_400)
     )));
-    let s = fx.store.read(current).unwrap();
-    fx.usage.refresh(&s);
+    let (s, agents) = fx
+        .store
+        .read(|c| Ok((current(c)?, crate::usage::running_agents(c)?)))
+        .unwrap();
+    fx.usage.refresh(&s, agents);
 }
 
 #[test]
@@ -66,6 +75,37 @@ fn an_unreadable_usage_holds_nothing() {
     let fx = Fx::new();
     fx.card("T-1");
     let s = fx.store.read(current).unwrap();
-    fx.usage.refresh(&s);
+    fx.usage.refresh(&s, 0);
     assert_eq!(fx.submit("T-1"), Submitted::Started);
+}
+
+#[test]
+fn reviews_wait_while_workers_and_reviews_fill_the_cap() {
+    let fx = Fx::new();
+    fx.set(&[("max_reviewers", 3), ("max_workers_total", 4)]);
+    for id in ["T-1", "T-2"] {
+        fx.card(id);
+    }
+    // One worker burnt 20 % in the first 2 h: 10 %/h per agent, 70 % left for 3 h -> 2 agents.
+    fx.store
+        .write(|tx| {
+            crate::store::workers::insert(
+                tx,
+                &crate::store::workers::NewWorker::claim("T-1", "demo", "2027-01-01T00:00:00Z"),
+            )
+        })
+        .unwrap();
+    read_at(&fx, 20.0, 3 * 3600);
+    assert_eq!(
+        fx.submit("T-1"),
+        Submitted::Started,
+        "1 worker + 1 review = 2"
+    );
+    assert_eq!(fx.submit("T-2"), Submitted::Queued, "the cap is full");
+    fx.svc.tick();
+    assert_eq!(fx.spawned(), ["/opt/kanbot review T-1 button"]);
+    // The pace rule off: the review starts on the next tick.
+    fx.set(&[("usage_pace", 0)]);
+    fx.svc.tick();
+    assert_eq!(fx.spawned().len(), 2);
 }

@@ -114,9 +114,16 @@ async fn the_agents_show_the_usage_without_reading_it() {
     assert_eq!(a["usage"]["limits"]["hold_5h"], 0);
     // The agents marked the board as looking, so the background tick reads even with no rule.
     let s = h.state.store.read(crate::store::settings::current).unwrap();
-    h.state.usage.refresh(&s);
+    h.state.usage.refresh(&s, 0);
     assert_eq!(h.usage.calls(), 1);
     let (_, a) = h.get("/api/agents").await;
     assert_eq!(a["usage"]["five_hour"]["pct"], 95.0);
     assert_eq!(a["usage"]["hold"], Value::Null, "the limit is off");
+    // The forecast shows even with the pace rule off; the cap does not.
+    assert_eq!(a["usage"]["forecast"]["five_hour"]["pct"], 95.0);
+    assert_eq!(a["usage"]["forecast"]["cap"], Value::Null);
+    assert_eq!(
+        a["usage"]["forecast"]["readings"].as_array().unwrap().len(),
+        1
+    );
 }
