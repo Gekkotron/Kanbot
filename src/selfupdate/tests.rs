@@ -105,7 +105,7 @@ fn release_plan_runs_the_installer_then_restarts() {
     assert_eq!(p.spec.program, "/bin/sh");
     assert_eq!(p.spec.args[0], "-c");
     let script = p.spec.args[1].to_string_lossy();
-    assert!(script.contains("curl -fsSL \"$KANBOT_INSTALL_URL\" | sh"));
+    assert!(script.contains("installer=$(curl -fsSL \"$KANBOT_INSTALL_URL\")"));
     assert!(script.contains("launchctl kickstart -k"));
     assert!(script.contains("systemctl --user restart"));
     assert_eq!(
@@ -116,6 +116,57 @@ fn release_plan_runs_the_installer_then_restarts() {
         env_of(&p.spec, "KANBOT_INSTALL_DIR").as_deref(),
         dir.path().join("bin").to_str()
     );
+}
+
+/// Runs the release script with a fake `curl` (its body is `curl`) and an empty home,
+/// so no service file exists and nothing real is downloaded or restarted.
+fn run_release_script(curl: &str) -> crate::ext::CmdOutput {
+    use crate::ext::{Cmd, SystemCmd};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("curl");
+    std::fs::write(&fake, format!("#!/bin/sh\n{curl}\n")).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = CmdSpec::new("/bin/sh")
+        .args(["-c", RELEASE_SCRIPT])
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", dir.path())
+        .env("KANBOT_INSTALL_DIR", dir.path().join("install"))
+        .env("KANBOT_INSTALL_URL", "https://example.invalid/install.sh");
+    SystemCmd.run(&spec).unwrap()
+}
+
+#[test]
+fn release_script_stops_when_the_download_fails() {
+    let out = run_release_script("exit 22");
+    assert!(!out.success(), "{out:?}");
+    assert!(out.stderr.contains("cannot download"), "{out:?}");
+    assert!(!out.stdout.contains("service"), "{out:?}");
+}
+
+#[test]
+fn release_script_stops_on_an_empty_download() {
+    let out = run_release_script("exit 0");
+    assert!(!out.success(), "{out:?}");
+    assert!(!out.stdout.contains("service"), "{out:?}");
+}
+
+#[test]
+fn release_script_stops_when_the_installer_fails() {
+    let out = run_release_script("echo 'echo installer-ran; exit 3'");
+    assert!(!out.success(), "{out:?}");
+    assert!(out.stdout.contains("installer-ran"), "{out:?}");
+    assert!(!out.stdout.contains("service"), "{out:?}");
+}
+
+#[test]
+fn release_script_runs_the_installer_then_reaches_the_restart() {
+    let out = run_release_script("echo 'echo installer-ran'");
+    assert!(out.success(), "{out:?}");
+    assert!(out.stdout.contains("installer-ran"), "{out:?}");
+    assert!(out.stdout.contains("no service installed"), "{out:?}");
 }
 
 #[test]
