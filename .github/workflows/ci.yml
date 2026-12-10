@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: scripts/memcheck.sh
+      - run: scripts/memcheck.sh src/selfupdate/release.sh
         env:
           MEMCHECK_VERBOSE: "1"
       # build.rs packs the relative relocations on glibc; without them kanbot mcp is
@@ -56,5 +56,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck install.sh scripts/update.sh scripts/screenshots.sh scripts/memcheck.sh scripts/linecount.sh
+      - run: shellcheck install.sh scripts/update.sh scripts/screenshots.sh scripts/memcheck.sh scripts/linecount.sh src/selfupdate/release.sh
       - run: scripts/linecount.sh

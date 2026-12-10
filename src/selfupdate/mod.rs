@@ -1,0 +1,272 @@
+//! Kanbot updating itself from the board (Settings › Update, `/api/system/update`).
+//!
+//! Two sources: a kanbot checkout, whose `scripts/update.sh` pulls `main`, builds, swaps
+//! the binary and restarts the service; or GitHub Releases, through `install.sh` and a
+//! service restart. The update runs in its own session (through [`Cmd::spawn_detached`]),
+//! so it outlives the server it restarts.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use crate::domain::time::now_iso;
+use crate::ext::{Cmd, CmdSpec, Detached};
+
+/// The update's output, under `<data dir>/logs/`.
+pub const LOG_FILE: &str = "kanbot-update.log";
+/// The release installer (README, Install).
+pub const INSTALL_URL: &str = "https://raw.githubusercontent.com/Gekkotron/Kanbot/main/install.sh";
+const RELEASE_SCRIPT: &str = include_str!("release.sh");
+const SCRIPT: &str = "scripts/update.sh";
+/// Where `cargo`, `git` and `curl` usually live, for a service started with a narrow
+/// `PATH` (launchd gives `/usr/bin:/bin:/usr/sbin:/sbin`).
+const EXTRA_PATH: [&str; 4] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+/// How much of the log end [`log_tail`] reads.
+const TAIL_BYTES: u64 = 64 * 1024;
+
+/// Where an update comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A kanbot checkout with `scripts/update.sh`.
+    Checkout(PathBuf),
+    /// The latest GitHub release.
+    Release,
+}
+
+/// What the update needs to know about this process, so tests can fake it.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateEnv {
+    /// `KANBOT_SOURCE_DIR`.
+    pub source_dir: Option<PathBuf>,
+    /// The checkout this binary was built from (`CARGO_MANIFEST_DIR` at build time).
+    pub build_dir: Option<PathBuf>,
+    /// The running binary; the update installs next to it.
+    pub exe: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+    pub path: String,
+}
+
+impl UpdateEnv {
+    pub fn from_process() -> Self {
+        UpdateEnv {
+            source_dir: crate::config::env_var("KANBOT_SOURCE_DIR").map(PathBuf::from),
+            build_dir: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
+            exe: std::env::current_exe().ok(),
+            home: directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()),
+            path: std::env::var("PATH").unwrap_or_default(),
+        }
+    }
+
+    /// `KANBOT_SOURCE_DIR` when set; else the build checkout while it is still a git
+    /// checkout with the update script; else GitHub Releases.
+    pub fn source(&self) -> Source {
+        if let Some(dir) = &self.source_dir {
+            return Source::Checkout(dir.clone());
+        }
+        match &self.build_dir {
+            Some(dir) if dir.join(".git").exists() && dir.join(SCRIPT).is_file() => {
+                Source::Checkout(dir.clone())
+            }
+            _ => Source::Release,
+        }
+    }
+}
+
+/// The command an update runs, and how the board describes it.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    /// `checkout` or `release`.
+    pub method: &'static str,
+    /// The checkout path, or `GitHub Releases`.
+    pub source: String,
+    pub spec: CmdSpec,
+}
+
+/// How to describe the update source without building the command.
+pub fn describe(source: &Source) -> (&'static str, String) {
+    match source {
+        Source::Checkout(dir) => ("checkout", dir.to_string_lossy().into_owned()),
+        Source::Release => ("release", "GitHub Releases".into()),
+    }
+}
+
+/// The update command for this process; `Err` with a message for the person.
+pub fn plan(env: &UpdateEnv) -> Result<Plan, String> {
+    let install = env
+        .exe
+        .as_deref()
+        .and_then(Path::parent)
+        .ok_or("cannot find the running kanbot binary")?;
+    let source = env.source();
+    let (method, desc) = describe(&source);
+    let path = widen_path(&env.path, env.home.as_deref());
+    let spec = match &source {
+        Source::Checkout(dir) => {
+            let script = dir.join(SCRIPT);
+            if !script.is_file() {
+                return Err(format!("{} has no {SCRIPT}", dir.display()));
+            }
+            CmdSpec::new("/bin/sh").arg(script).cwd(dir)
+        }
+        Source::Release => CmdSpec::new("/bin/sh")
+            .args(["-c", RELEASE_SCRIPT])
+            .env("KANBOT_INSTALL_URL", INSTALL_URL),
+    };
+    Ok(Plan {
+        method,
+        source: desc,
+        spec: spec.env("KANBOT_INSTALL_DIR", install).env("PATH", path),
+    })
+}
+
+/// `path` with `~/.cargo/bin` and the usual tool directories appended when missing.
+pub fn widen_path(path: &str, home: Option<&Path>) -> String {
+    let mut dirs: Vec<String> = path
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(String::from)
+        .collect();
+    let cargo = home.map(|h| h.join(".cargo/bin").to_string_lossy().into_owned());
+    for extra in cargo.into_iter().chain(EXTRA_PATH.map(String::from)) {
+        if !dirs.contains(&extra) {
+            dirs.push(extra);
+        }
+    }
+    dirs.join(":")
+}
+
+/// The last `n` lines of the log (empty when there is none).
+pub fn log_tail(log: &Path, n: usize) -> Vec<String> {
+    let Ok(mut file) = File::open(log) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file
+        .seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let skip = lines.len().saturating_sub(n);
+    lines[skip..].iter().map(|l| l.to_string()).collect()
+}
+
+/// The update started by this server process, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// None started since this server started.
+    Idle,
+    Running,
+    /// Exited 0 without the server being restarted (no service to restart).
+    Done,
+    /// Exited with this code (`None`: a signal ended it).
+    Failed(Option<i32>),
+}
+
+impl RunState {
+    pub fn word(&self) -> &'static str {
+        match self {
+            RunState::Idle => "idle",
+            RunState::Running => "running",
+            RunState::Done => "done",
+            RunState::Failed(_) => "failed",
+        }
+    }
+
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            RunState::Done => Some(0),
+            RunState::Failed(code) => *code,
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    /// An update started by this server is still running.
+    Busy,
+    /// The command could not be started.
+    Spawn(io::Error),
+}
+
+impl PartialEq for StartError {
+    fn eq(&self, other: &Self) -> bool {
+        matches!((self, other), (StartError::Busy, StartError::Busy))
+    }
+}
+
+/// One update at a time, and when this server started (the board reloads once a
+/// restarted server answers with a new time).
+#[derive(Debug)]
+pub struct Updater {
+    pub started_at: String,
+    running: Mutex<Option<Detached>>,
+}
+
+impl Updater {
+    pub fn new(started_at: String) -> Self {
+        Updater {
+            started_at,
+            running: Mutex::new(None),
+        }
+    }
+
+    pub fn state(&self) -> RunState {
+        let slot = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.as_ref().map(Detached::poll) {
+            None => RunState::Idle,
+            Some(None) => RunState::Running,
+            Some(Some(Some(0))) => RunState::Done,
+            Some(Some(code)) => RunState::Failed(code),
+        }
+    }
+
+    /// Start `plan`, its output going to a fresh `log`; the pid.
+    pub fn start(&self, cmd: &dyn Cmd, plan: &Plan, log: &Path) -> Result<u32, StartError> {
+        let mut slot = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|d| d.poll().is_none()) {
+            return Err(StartError::Busy);
+        }
+        start_log(log, plan).map_err(StartError::Spawn)?;
+        let handle = cmd
+            .spawn_detached(&plan.spec, log)
+            .map_err(StartError::Spawn)?;
+        let pid = handle.pid;
+        *slot = Some(handle);
+        Ok(pid)
+    }
+
+    /// Block until the running update exits (tests).
+    pub fn wait(&self) {
+        let slot = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = slot.as_ref() {
+            d.wait();
+        }
+    }
+}
+
+/// Truncate the log to one header line.
+fn start_log(log: &Path, plan: &Plan) -> io::Result<()> {
+    if let Some(dir) = log.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut f = File::create(log)?;
+    writeln!(
+        f,
+        "update: started {} ({}, {})",
+        now_iso(),
+        plan.method,
+        plan.source
+    )
+}
+
+#[cfg(test)]
+mod tests;

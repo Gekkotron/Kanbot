@@ -5,7 +5,7 @@ use utoipa::OpenApi;
 
 use super::{
     agents, attachments, autopilot, board, connect, projects, review, settings, sources, stats,
-    system, task_extras, tasks, worker_log,
+    system, system_update, task_extras, tasks, worker_log,
 };
 
 #[derive(OpenApi)]
@@ -58,6 +58,8 @@ use super::{
         system::claude_auth_login,
         system::pick_folder,
         system::pick_file,
+        system_update::update_status,
+        system_update::start_update,
     )
 )]
 struct ApiDoc;

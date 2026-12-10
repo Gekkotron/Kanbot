@@ -81,7 +81,10 @@ are out of scope and will not be added:
   dispatcher and the cleanups described here. One exception: dictation in the card forms.
   It runs only in the browser (Web Speech API, `static/js/dictation.js` and `mic.js`),
   with no server route and no new dependency. A local speech model run through `src/ext/`
-  is not included.
+  is not included. A second one: **Update Kanbot** in Settings (`src/selfupdate/`,
+  `/api/system/update`, `static/js/update.js`). It runs the same steps as
+  `scripts/update.sh` from a checkout (or `install.sh` from GitHub Releases), detached
+  through `Cmd`, and adds no dependency. There is no background "new version" check.
 
 ## Layout
 
@@ -166,6 +169,7 @@ src/
     review.rs             `POST /api/tasks/{id}/review`
     stats.rs              `GET /api/stats`
     system.rs             `/api/system/*`: claude login helpers, native pickers
+    system_update.rs      `/api/system/update`: start the self-update, report it
     worker_log.rs         `GET /api/tasks/{id}/worker/log`
     pages.rs              `index.html` for every page path, embedded static files
     openapi.rs            `GET /openapi.json` (utoipa)
@@ -263,6 +267,7 @@ src/
     claude_auth.rs        binary lookup, auth
     picker.rs             osascript, zenity
     awake.rs              caffeinate, systemd-inhibit
+  selfupdate/             Settings › Update: source (checkout or release), command, log tail
   service/                `kanbot service install|uninstall|status`
     mod.rs                install, uninstall, status
     render.rs             launchd plist / systemd unit text

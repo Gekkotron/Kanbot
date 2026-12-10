@@ -15,6 +15,7 @@ pub mod maintenance;
 pub mod mcp;
 pub mod plan;
 pub mod review;
+pub mod selfupdate;
 pub mod serve;
 pub mod service;
 pub mod stats;
