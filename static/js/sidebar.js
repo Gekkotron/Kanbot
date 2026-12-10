@@ -1,6 +1,6 @@
 /* The project list: rows, badges, the collapse toggle and the project loader. */
 
-import { $, $$, LS, state, api, toast, escapeHTML, emit } from "./core.js";
+import { $, $$, LS, STATUS_TITLE, state, api, toast, escapeHTML, emit } from "./core.js";
 import { syncAutoMerge } from "./review.js";
 
 // A project drag in progress or its PATCHes in flight: renders wait (a live
@@ -61,6 +61,35 @@ export function autopilotProblemLabel(p) {
   return problem ? `\u26a0 autopilot: ${problem}` : "";
 }
 
+// The columns behind the sidebar's two counts: cards waiting to be picked up, and
+// cards being worked or checked. Done, blocked and cancelled cards are not counted.
+const TODO_STATUSES = ["backlog", "approved"];
+const WIP_STATUSES = ["analyst", "in_progress", "testing", "uat"];
+
+function countOf(tc, statuses, label) {
+  const parts = statuses.filter(s => (tc[s] || 0) > 0).map(s => [s, tc[s]]);
+  const n = parts.reduce((sum, [, k]) => sum + k, 0);
+  const title = `${n} ${label}: ${parts.map(([s, k]) => `${STATUS_TITLE[s]} ${k}`).join(", ")}`;
+  return [n, title];
+}
+
+// The to-do and in-progress counts of a project, with a tooltip that names
+// the columns they add up. A project without task_counts counts nothing.
+export function projectCounts(p) {
+  const tc = (p && p.task_counts) || {};
+  const [todo, todoTitle] = countOf(tc, TODO_STATUSES, "to do");
+  const [wip, wipTitle] = countOf(tc, WIP_STATUSES, "in progress");
+  return { todo, wip, todoTitle, wipTitle };
+}
+
+function countsHTML(p) {
+  const c = projectCounts(p);
+  const one = (n, title, cls, icon) => n > 0
+    ? `<span class="proj__count proj__count--${cls}" title="${escapeHTML(title)}" aria-label="${escapeHTML(title)}"><span aria-hidden="true">${icon}</span>${n}</span>`
+    : "";
+  return one(c.wip, c.wipTitle, "wip", "\u25d0") + one(c.todo, c.todoTitle, "todo", "\u25cb");
+}
+
 export function projectEl(p) {
   const a = document.createElement("a");
   a.className = "proj";
@@ -74,7 +103,7 @@ export function projectEl(p) {
     <span class="proj__mark" style="background:${escapeHTML(p.color)}">${escapeHTML((p.icon || p.name[0] || "?").toUpperCase().slice(0,2))}</span>
     <span class="proj__name">${escapeHTML(p.name)}</span>
     <span class="proj__meta">
-    <span class="proj__count">${p.total_tasks || 0}</span>
+    ${countsHTML(p)}
     ${p.priority === "high" ? `<span class="proj__prio" title="High priority">▲</span>` : ""}
     ${p.priority === "low" ? `<span class="proj__prio proj__prio--low" title="Low priority">▼</span>` : ""}
     ${p.auto_merge ? `<span class="proj__auto" title="Auto-merge on">⚡</span>` : ""}
@@ -112,8 +141,7 @@ export function setRunningBadge(row, n) {
   if (!el) {
     el = document.createElement("span");
     el.className = "proj__running";
-    const count = row.querySelector(".proj__count");
-    count.parentNode.insertBefore(el, count);
+    row.querySelector(".proj__meta").prepend(el);
   }
   const label = `${n} worker${n === 1 ? "" : "s"} running`;
   el.title = label;

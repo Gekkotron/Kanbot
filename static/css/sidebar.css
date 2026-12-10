@@ -127,8 +127,10 @@
   text-align: left;
   width: 100%;
   font: inherit;
-  /* The count and badges move under the name rather than squeeze it. */
+  /* The counts and badges move under the name rather than squeeze it. */
   flex-wrap: wrap;
+  /* Room for the "..." button (10px + 22px): it never covers the badges. */
+  padding-right: 36px;
 }
 .proj:hover { background: var(--bg-panel-hover); color: var(--fg); }
 /* `.proj:hover` outranks `.proj--active`: the active row keeps its look on hover. */
@@ -166,9 +168,9 @@
 .proj__name {
   flex: 1 1 64px;
   min-width: 64px;
-  /* Never under the "..." button, even when the badges wrapped below:
-   * mark 26px + 2 gaps of 10px + button 22px. */
-  max-width: calc(100% - 68px);
+  /* The "..." button lives in the row's right padding, so the name may take
+   * the whole line but the mark and its gap (26px + 10px). */
+  max-width: calc(100% - 36px);
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
@@ -176,9 +178,9 @@
   text-overflow: ellipsis;
 }
 
-/* Count and badges: one group, always on one line. It sits on the name's line,
+/* Counts and badges: one group, always on one line. It sits on the name's line,
  * or on its own line below it when the name would get under its minimum width.
- * At least as wide as the "..." button, which takes its place on hover. */
+ * It stays visible on hover: the "..." button has its own room on the right. */
 .proj__meta {
   display: flex;
   align-items: center;
@@ -187,17 +189,21 @@
   flex-shrink: 0;
   gap: 6px;
   margin-left: auto;
-  min-width: 22px;
   white-space: nowrap;
-  transition: opacity 0.12s;
 }
 .sidebar.is-collapsed .proj__meta { display: contents; }
 
+/* "◐ n" in progress (analyst, in progress, testing, UAT) and "○ n" to do
+ * (backlog, approved); the tooltip lists the columns. A zero is not shown. */
 .proj__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 11px;
   color: var(--fg-muted);
   font-feature-settings: "tnum";
   flex-shrink: 0;
+  cursor: help;
 }
 .proj--active .proj__count { color: var(--fg); }
 
@@ -254,12 +260,12 @@
 }
 .sidebar.is-collapsed .proj__running-dot { display: none; }
 
-/* The "..." button overlays the count and badges, which fade out while it
- * shows (hover or keyboard focus): they keep their width, so nothing moves. */
+/* The "..." button sits in the row's right padding and shows on hover or
+ * keyboard focus; the counts and badges stay where they are. */
 .proj__menu {
   position: absolute;
   top: 9px;            /* centred on the 26px mark: 7px row padding + 2px */
-  right: 10px;         /* the row's right padding: over the meta group */
+  right: 10px;         /* inside the row's 36px right padding */
   align-items: center;
   justify-content: center;
   width: 22px;
@@ -280,8 +286,6 @@
 .proj:hover .proj__menu,
 .proj:focus-within .proj__menu,
 .proj__menu:focus-visible { opacity: 1; pointer-events: auto; }
-.sidebar:not(.is-collapsed) .proj:hover .proj__meta,
-.sidebar:not(.is-collapsed) .proj:focus-within .proj__meta { opacity: 0; }
 .proj__menu:focus-visible { outline: 2px solid var(--red); outline-offset: 1px; }
 .proj__menu:hover { background: var(--line); color: var(--fg-strong); }
 
