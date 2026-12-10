@@ -29,6 +29,7 @@ fn req<'r>(dir: &'r Path) -> ReviewReq<'r> {
         diff: "the diff",
         prompt: "",
         rereview: None,
+        fallback: false,
     }
 }
 
@@ -101,6 +102,23 @@ fn fix_line_is_yolo() {
             "yolo".into(),
         ]
     );
+}
+
+#[test]
+fn a_reply_or_transcript_that_mentions_a_429_is_not_a_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.once(
+        "/fake/gemini",
+        CmdOutput {
+            code: Some(1),
+            stdout: r#"{"response":"Fixed the 429 handler; quota exceeded is now mapped."}"#.into(),
+            stderr: "running npm test\nexpected 429 got 500\nprocess exited with code 1".into(),
+            ..Default::default()
+        },
+    );
+    let out = gemini(&fake, None).review(&req(dir.path())).unwrap();
+    assert!(out.failed());
 }
 
 #[test]

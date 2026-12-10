@@ -93,6 +93,20 @@ pub struct ReviewReq<'r> {
     pub prompt: &'r str,
     /// `Some` in a re-review round.
     pub rereview: Option<Rescope<'r>>,
+    /// The fixer reviewing in place of a reviewer that could not (A.2.11 fallback).
+    pub fallback: bool,
+}
+
+impl ReviewReq<'_> {
+    /// The name of the call's files in the run dir: `review-<n>`, or `review-<n>-fallback`
+    /// for the fallback reviewer, so the first reviewer's raw output stays.
+    pub fn stem(&self) -> String {
+        if self.fallback {
+            format!("review-{}-fallback", self.n)
+        } else {
+            format!("review-{}", self.n)
+        }
+    }
 }
 
 /// A reviewer and fixer the runner can call.
@@ -249,14 +263,43 @@ fn limit_re() -> &'static Regex {
     })
 }
 
-/// Whether a failed CLI run's output says a usage limit or quota was hit.
+/// A CLI's own error line: `ERROR`/`Error`/`FATAL`/`Fatal` at its start, after an optional
+/// `[timestamp]`, or Gemini's `[API Error: …]`. Lower-case `error:` is left out: compilers
+/// and test runners print it, and the agent's transcript quotes their output.
+fn error_line_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:\[[^\]]*\]\s*)?(?:ERROR|Error|FATAL|Fatal)\b|^\s*\[API Error")
+            .expect("static regex")
+    })
+}
+
+/// The lines of a CLI's stderr that report its own failure: its error lines and its last
+/// non-empty line, where a CLI says why it stopped. The rest is the agent's transcript, which
+/// may quote the diff or test logs.
+pub(super) fn error_lines(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+    let last = lines.len().saturating_sub(1);
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| *i == last || error_line_re().is_match(l))
+        .map(|(_, l)| l.trim())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether a failed CLI run's error text says a usage limit or quota was hit.
 pub(super) fn is_limit(text: &str) -> bool {
     core::is_usage_limit(text) || limit_re().is_match(text)
 }
 
-/// The `Limited` error for a failed run whose output `text` says so.
-pub(super) fn limited(text: &str) -> Option<AgentError> {
-    is_limit(text).then(|| AgentError::Limited(head(text.trim(), LIMIT_KEPT)))
+/// The `Limited` error for a failed run whose own error says so: `error`, the error the CLI
+/// reported (Gemini's JSON `error`), and the [`error_lines`] of its `stderr`; never the
+/// transcript or the reply.
+pub(super) fn limited(error: Option<&str>, stderr: &str) -> Option<AgentError> {
+    let text = format!("{}\n{}", error.unwrap_or(""), error_lines(stderr));
+    is_limit(&text).then(|| AgentError::Limited(head(text.trim(), LIMIT_KEPT)))
 }
 
 /// `{is_error, result, structured_output?}` from an agent's reply text.

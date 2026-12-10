@@ -38,6 +38,7 @@ fn req<'r>(dir: &'r Path) -> ReviewReq<'r> {
         diff: "diff --git a b",
         prompt: "",
         rereview: None,
+        fallback: false,
     }
 }
 
@@ -71,11 +72,12 @@ fn review_line_diff_file_and_verdict() {
         ]
     );
     assert_eq!(a[9], "gpt-5");
-    assert!(a[10].contains(&format!(
+    assert_eq!(a[10], "--", "the prompt is never read as a flag");
+    assert!(a[11].contains(&format!(
         "read the diff in {}",
         d.join("review-2.diff").display()
     )));
-    assert_eq!(a.len(), 11);
+    assert_eq!(a.len(), 12);
     assert_eq!(spec.cwd.as_deref(), Some(Path::new("/wt")));
     assert_eq!(spec.timeout, Some(CLAUDE_TIMEOUT));
     assert_eq!(
@@ -127,9 +129,26 @@ fn fix_line_is_workspace_write_without_commit() {
             dir.path().join("fix-3.out").display().to_string(),
         ]
     );
-    assert_eq!(a[8], agent_fix_prompt("brief"));
-    assert_eq!(a.len(), 9);
+    assert_eq!(a[8], "--");
+    assert_eq!(a[9], agent_fix_prompt("brief"));
+    assert_eq!(a.len(), 10);
     assert!(dir.path().join("fix-3.json").is_file());
+}
+
+#[test]
+fn a_brief_that_starts_with_a_dash_follows_the_end_of_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    replying(&fake, "done");
+    let brief = "- fix the flaky test\n- rename x";
+    codex(&fake, Some("o3"))
+        .fix(Path::new("/wt"), brief, "Codex <x>", dir.path(), 1)
+        .unwrap();
+    let a = argv(&fake.specs()[0]);
+    let prompt = a.iter().position(|x| x.starts_with("- fix")).unwrap();
+    assert_eq!(prompt, a.len() - 1, "the prompt is the last argument");
+    assert_eq!(a[prompt - 1], "--");
+    assert_eq!(a[prompt], agent_fix_prompt(brief));
 }
 
 #[test]
@@ -142,6 +161,23 @@ fn a_failed_run_with_a_limit_text_is_limited() {
     );
     let err = codex(&fake, None).review(&req(dir.path())).unwrap_err();
     assert!(matches!(err, AgentError::Limited(t) if t.contains("usage limit")));
+}
+
+#[test]
+fn a_failed_run_whose_transcript_quotes_a_429_is_a_failure_not_a_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.on(
+        "/fake/codex",
+        CmdOutput {
+            code: Some(1),
+            stdout: "The handler now returns quota exceeded (429).".into(),
+            stderr: "exec: cargo test\nassert_eq!(status, 429) failed\nERROR: turn failed\n".into(),
+            ..Default::default()
+        },
+    );
+    let out = codex(&fake, None).review(&req(dir.path())).unwrap();
+    assert!(out.failed());
 }
 
 #[test]

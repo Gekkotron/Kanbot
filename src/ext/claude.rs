@@ -112,7 +112,7 @@ impl<'a> Claude<'a> {
         wt: &Path,
         prompt: &str,
         run_dir: &Path,
-        n: u32,
+        stem: &str,
     ) -> Result<ClaudeOut, ClaudeError> {
         let mut args = vec![
             "-p".to_string(),
@@ -128,7 +128,7 @@ impl<'a> Claude<'a> {
         args.extend(["Bash", "Read", "Grep", "Glob"].map(String::from));
         args.push("--disallowedTools".into());
         args.extend(core::DENIED_TOOLS.map(String::from));
-        self.call(&args, wt, run_dir, &format!("review-{n}"))
+        self.call(&args, wt, run_dir, stem)
     }
 
     /// A fix round: edits and commits, never pushes.
@@ -210,7 +210,7 @@ impl Agent for Claude<'_> {
     }
 
     fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {
-        Claude::review(self, req.wt, req.prompt, req.run_dir, req.n)
+        Claude::review(self, req.wt, req.prompt, req.run_dir, &req.stem())
     }
 
     fn fix(

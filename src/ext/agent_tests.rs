@@ -88,9 +88,59 @@ fn normalise_makes_a_verdict_parse_verdict_reads() {
 
 #[test]
 fn limits_are_recognised() {
-    assert!(limited("RESOURCE_EXHAUSTED: quota").is_some());
-    assert!(limited("Quota exceeded for metric").is_some());
-    assert!(limited("HTTP 429 too many").is_some());
-    assert!(limited("segfault").is_none());
-    assert!(limited("error 14290").is_none());
+    assert!(limited(Some("RESOURCE_EXHAUSTED: quota"), "").is_some());
+    assert!(limited(None, "Quota exceeded for metric").is_some());
+    assert!(limited(None, "HTTP 429 too many").is_some());
+    assert!(limited(None, "segfault").is_none());
+    assert!(limited(None, "error 14290").is_none());
+}
+
+#[test]
+fn a_transcript_that_quotes_a_429_is_not_a_limit() {
+    let transcript = "exec: cargo test\n\
+thread 'api' panicked: expected status 429, got 200\n\
+fixture: quota exceeded for metric\n\
+error: test failed, to rerun pass `--lib`\n\
+ERROR: the turn failed: exit status 101\n";
+    assert!(limited(None, transcript).is_none());
+    assert_eq!(
+        error_lines(transcript),
+        "ERROR: the turn failed: exit status 101"
+    );
+}
+
+#[test]
+fn the_cli_error_line_or_last_line_says_limit() {
+    let codex = "exec: cargo test\n\
+[2026-12-10T10:00:00] ERROR: stream error: last status: 429 Too Many Requests\n\
+tokens used: 1234\n";
+    match limited(None, codex) {
+        Some(AgentError::Limited(t)) => {
+            assert!(t.contains("429 Too Many Requests"), "{t}");
+            assert!(!t.contains("cargo test"), "{t}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(limited(None, "reading src/a.rs\nYou've hit your usage limit.").is_some());
+    assert!(limited(None, "Error when talking to Gemini API: Quota exceeded").is_some());
+    assert_eq!(error_lines("  \n"), "");
+}
+
+#[test]
+fn a_fallback_review_has_its_own_file_stem() {
+    let dir = Path::new("/runs");
+    let mut req = ReviewReq {
+        wt: Path::new("/wt"),
+        pr_url: "u",
+        number: 1,
+        run_dir: dir,
+        n: 3,
+        diff: "",
+        prompt: "",
+        rereview: None,
+        fallback: false,
+    };
+    assert_eq!(req.stem(), "review-3");
+    req.fallback = true;
+    assert_eq!(req.stem(), "review-3-fallback");
 }

@@ -179,6 +179,33 @@ pub fn set_rc(conn: &Connection, key: &str, task_id: &str, rc: Option<i32>) -> R
     Ok(())
 }
 
+/// Remember the reviewer the last run was started with (`reviewer` in its ctx); `None` when
+/// it followed the settings. Kept until the run counter is reset.
+pub fn set_reviewer(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    reviewer: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE command_runs SET last_reviewer=?3 WHERE rule_key=?1 AND task_id=?2",
+        params![key, task_id, reviewer],
+    )?;
+    Ok(())
+}
+
+/// The reviewer the card's last run was started with, when one was chosen for it.
+pub fn last_reviewer(conn: &Connection, key: &str, task_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT last_reviewer FROM command_runs WHERE rule_key=?1 AND task_id=?2",
+            [key, task_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// When `key` acted on the card in episode `anchor`, if it did.
 pub fn last_fired(
     conn: &Connection,
@@ -252,6 +279,28 @@ mod tests {
         assert_eq!(job.pid, Some(77));
         s.write(|tx| delete_job(tx, KEY, "T-2")).unwrap();
         assert!(s.read(|c| get_job(c, KEY, "T-2")).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_last_runs_reviewer_is_kept_until_the_counter_is_reset() {
+        let (_d, s) = temp_store();
+        add_task(&s, "T-1");
+        let last = || s.read(|c| last_reviewer(c, KEY, "T-1")).unwrap();
+        assert_eq!(last(), None, "no row yet");
+        s.write(|tx| {
+            bump_runs(tx, KEY, "T-1", 1)?;
+            set_reviewer(tx, KEY, "T-1", Some("claude"))
+        })
+        .unwrap();
+        assert_eq!(last().as_deref(), Some("claude"));
+        s.write(|tx| set_reviewer(tx, KEY, "T-1", None)).unwrap();
+        assert_eq!(last(), None, "a run that followed the settings");
+        s.write(|tx| {
+            set_reviewer(tx, KEY, "T-1", Some("groq"))?;
+            reset_runs(tx, KEY, "T-1")
+        })
+        .unwrap();
+        assert_eq!(last(), None, "a reset forgets it");
     }
 
     #[test]

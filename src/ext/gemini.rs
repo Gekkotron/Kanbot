@@ -80,14 +80,7 @@ impl<'a> Gemini<'a> {
             .and_then(|v| v.get("error"))
             .and_then(error_text);
         let failed = out.code != Some(0) || error.is_some();
-        if failed
-            && let Some(e) = limited(&format!(
-                "{}\n{}\n{}",
-                error.as_deref().unwrap_or(""),
-                out.stderr,
-                out.stdout
-            ))
-        {
+        if failed && let Some(e) = limited(error.as_deref(), &out.stderr) {
             return Err(e);
         }
         let value = match (&parsed, error) {
@@ -125,7 +118,8 @@ impl Agent for Gemini<'_> {
     }
 
     fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {
-        let diff = req.run_dir.join(format!("review-{}.diff", req.n));
+        let stem = req.stem();
+        let diff = req.run_dir.join(format!("{stem}.diff"));
         fs::write(&diff, req.diff)
             .map_err(|e| AgentError::Spawn(format!("cannot write diff: {e}")))?;
         let args = vec![
@@ -138,13 +132,7 @@ impl Agent for Gemini<'_> {
             "--include-directories".into(),
             req.run_dir.display().to_string(),
         ];
-        self.call(
-            args,
-            req.wt,
-            req.run_dir,
-            &format!("review-{}", req.n),
-            true,
-        )
+        self.call(args, req.wt, req.run_dir, &stem, true)
     }
 
     fn fix(

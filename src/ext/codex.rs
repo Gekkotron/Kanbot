@@ -65,6 +65,8 @@ impl<'a> Codex<'a> {
         if let Some(m) = &self.model {
             args.extend(["-m".into(), m.clone()]);
         }
+        // A brief may start with "-" (a markdown bullet): it must not be read as a flag.
+        args.push("--".into());
         args.push(prompt);
         let out = run_cli(
             self.cmd,
@@ -77,7 +79,7 @@ impl<'a> Codex<'a> {
         let reply = fs::read_to_string(&out_file).unwrap_or_default();
         write_logs(run_dir, stem, &reply, &out.stderr);
         let failed = out.code != Some(0);
-        if failed && let Some(e) = limited(&format!("{}\n{}", out.stderr, out.stdout)) {
+        if failed && let Some(e) = limited(None, &out.stderr) {
             return Err(e);
         }
         let value = if failed && reply.trim().is_empty() {
@@ -100,7 +102,8 @@ impl Agent for Codex<'_> {
     }
 
     fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {
-        let diff = req.run_dir.join(format!("review-{}.diff", req.n));
+        let stem = req.stem();
+        let diff = req.run_dir.join(format!("{stem}.diff"));
         let schema = req.run_dir.join("verdict-schema.json");
         fs::write(&diff, req.diff)
             .map_err(|e| AgentError::Spawn(format!("cannot write diff: {e}")))?;
@@ -118,7 +121,6 @@ impl Agent for Codex<'_> {
         .into_iter()
         .chain([schema.display().to_string()])
         .collect();
-        let stem = format!("review-{}", req.n);
         let run = Run {
             wt: req.wt,
             run_dir: req.run_dir,
