@@ -84,7 +84,8 @@ impl Scene {
             board: &board,
             gh: &gh,
             git: &git,
-            claude: &claude,
+            reviewer: &claude,
+            fixer: &claude,
             clock: &clock,
             installer: &installer,
         };

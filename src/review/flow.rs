@@ -16,8 +16,8 @@ use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
 use super::fix::Budget;
+use crate::ext::agent::Agent;
 use crate::ext::checkout::ReviewGit;
-use crate::ext::claude::{Claude, ClaudeError, ClaudeOut};
 use crate::ext::gh::Gh;
 use crate::ext::gh_net::is_network_error;
 use crate::ext::gh_pr::Pr;
@@ -57,7 +57,8 @@ pub struct Tools<'a> {
     pub board: &'a dyn Board,
     pub gh: &'a Gh<'a>,
     pub git: &'a ReviewGit<'a>,
-    pub claude: &'a Claude<'a>,
+    pub reviewer: &'a dyn Agent,
+    pub fixer: &'a dyn Agent,
     pub clock: &'a dyn Clock,
     pub installer: &'a Installer,
 }
@@ -222,27 +223,6 @@ impl<'a> Run<'a> {
         Ok(card)
     }
 
-    /// An exit 75 when claude's failure says a usage or rate limit was hit.
-    pub(super) fn usage_limit_check(&self, out: &ClaudeOut) -> Flow<()> {
-        if out.failed() && core::is_usage_limit(&format!("{} {}", out.result(), out.stderr)) {
-            self.say("review: Claude usage limit reached, click Review & merge to retry");
-            return Err(Stop::Exit(EXIT_RETRY_LATER));
-        }
-        Ok(())
-    }
-
-    pub(super) fn claude_result(r: Result<ClaudeOut, ClaudeError>) -> Flow<ClaudeOut> {
-        r.map_err(|e| match e {
-            ClaudeError::Unavailable => Stop::Block("review: claude CLI not found".into()),
-            ClaudeError::Timeout => Stop::Block("review: claude timed out".into()),
-            ClaudeError::Spawn(e) => Stop::Crash(format!("claude could not start: {e}")),
-            ClaudeError::Limited(t) | ClaudeError::TooLarge(t) | ClaudeError::Rejected(t) => {
-                Stop::Block(t)
-            }
-            ClaudeError::Network(t) => Stop::Crash(t),
-        })
-    }
-
     /// Testing -> Done with `done` as the comment; a plain comment when the card left
     /// Testing, and a note when the move itself failed.
     pub(super) fn move_done(&self, done: &str) {
@@ -317,14 +297,7 @@ and resolve them."
                 continue;
             }
             self.reviews += 1;
-            let out = Self::claude_result(self.t.claude.review(
-                self.wt(),
-                &self.url,
-                pr.number,
-                &self.run_dir,
-                self.reviews,
-            ))?;
-            self.usage_limit_check(&out)?;
+            let out = self.review_step(pr.number, &pr.base_ref_name)?;
             let findings = match core::parse_verdict(&out.value) {
                 Verdict::Findings(f) => f,
                 Verdict::Unreadable(why) => {

@@ -15,6 +15,7 @@ use super::config::ReviewConfig;
 use super::deps::Installer;
 use super::flow::{Clock, Run, Tools};
 use crate::ext::FakeCmd;
+use crate::ext::agent::Agent;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::Claude;
 use crate::ext::cmd::CmdOutput;
@@ -80,6 +81,8 @@ pub struct World {
     pub origin: String,
     /// `gh api repos/bot/r/actions/jobs/<id>` answers; an unknown id is a 404.
     pub jobs: HashMap<i64, Value>,
+    /// What `git status --porcelain` prints: a runner-commit fixer's edits.
+    pub status: String,
 }
 
 impl World {
@@ -111,6 +114,7 @@ impl World {
             pr_view_blips: VecDeque::new(),
             origin: String::new(),
             jobs: HashMap::new(),
+            status: " M a.rs\n".into(),
         }
     }
 
@@ -326,6 +330,14 @@ impl Harness {
             });
             CmdOutput::ok(text)
         });
+        self.on(&format!("git -C {wt} status"), |w, _| {
+            CmdOutput::ok(w.status.clone())
+        });
+        self.on(&format!("git -C {wt} commit"), |w, _| {
+            w.commits += 1;
+            w.local = format!("sha{}bbbbbbb", w.commits);
+            CmdOutput::ok("")
+        });
         self.on(&format!("git -C {wt} checkout --detach"), |w, _| {
             w.local = w.remote.clone();
             CmdOutput::ok("")
@@ -354,17 +366,29 @@ impl Harness {
 
     /// [`run`](Self::run) with a fix brief.
     pub fn run_with_brief(&self, mode: Mode, brief: Option<&str>) -> i32 {
+        let claude = Claude::new(&*self.fake, self.claude_bin.clone(), vec![], None);
+        self.run_with_agents(mode, brief, &claude, &claude)
+    }
+
+    /// [`run_with_brief`](Self::run_with_brief) with the given reviewer and fixer.
+    pub fn run_with_agents(
+        &self,
+        mode: Mode,
+        brief: Option<&str>,
+        reviewer: &dyn Agent,
+        fixer: &dyn Agent,
+    ) -> i32 {
         let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone())
             .with_net_pauses(vec![std::time::Duration::ZERO; 2]);
         gh.review_token().expect("token");
         let git = ReviewGit::new(&*self.fake, &self.run_dir(), vec![]);
-        let claude = Claude::new(&*self.fake, self.claude_bin.clone(), vec![], None);
         let installer = Installer::default();
         let tools = Tools {
             board: &self.board,
             gh: &gh,
             git: &git,
-            claude: &claude,
+            reviewer,
+            fixer,
             clock: &self.clock,
             installer: &installer,
         };

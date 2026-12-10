@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 
 use super::flow::{Flow, Run, Stop};
+use crate::domain::provider::Provider;
 use crate::ext::plain::{head, tail};
 
 /// Code-fix rounds of one run: CI failures and blocking review findings.
@@ -98,14 +99,21 @@ impl Run<'_> {
         let n = self.rounds;
         self.deps();
         let old = self.head_sha()?;
-        let out = Self::claude_result(self.t.claude.fix(
-            self.wt(),
-            brief,
-            &self.cfg.coauthor,
-            &self.run_dir,
-            n,
-        ))?;
-        self.usage_limit_check(&out)?;
+        let fixer = self.t.fixer;
+        let coauthor = match fixer.provider() {
+            Provider::Claude => self.cfg.coauthor.as_str(),
+            p => p.coauthor(),
+        };
+        let r = fixer.fix(self.wt(), brief, coauthor, &self.run_dir, n);
+        let out = self.fix_result(fixer.provider(), r)?;
+        self.usage_limit_check(&out, fixer.provider())?;
+        if fixer.runner_commits() {
+            let msg = format!(
+                "fix: review findings, round {n} ({})\n\nCo-Authored-By: {coauthor}",
+                fixer.provider().name()
+            );
+            self.t.git.commit_all(self.wt(), &msg)?;
+        }
         if self.head_sha()? == old {
             return Err(Stop::Block(no_commit_reason(n, out.result())));
         }

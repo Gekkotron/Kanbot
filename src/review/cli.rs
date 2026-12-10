@@ -3,18 +3,25 @@
 //! run), 1 crash or usage.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use chrono::Utc;
 
 use super::board::{Board, HttpBoard};
 use super::config::ReviewConfig;
 use super::deps::Installer;
-use super::flow::{RealClock, Run, Tools};
+use super::flow::{Clock, RealClock, Run, Tools};
 use super::{FIX_BRIEF_FILE, Mode, pending_brief_path};
 use crate::autopilot::discover::NO_GH_USER;
 use crate::config::Config;
+use crate::domain::provider::Provider;
+use crate::ext::agent::Agent;
+use crate::ext::chat_api::ChatApi;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::{Claude, resolve_bin};
+use crate::ext::cmd::CmdSpec;
+use crate::ext::codex::Codex;
+use crate::ext::gemini::Gemini;
 use crate::ext::gh::Gh;
 use crate::ext::gh_net::NET_RETRY_PAUSES;
 use crate::ext::{Cmd, SystemCmd};
@@ -35,6 +42,54 @@ pub fn take_brief(cfg: &ReviewConfig, card: &str, run_dir: &std::path::Path) -> 
         let _ = std::fs::remove_file(&pending);
     }
     Some(brief)
+}
+
+/// `$<NAME>_BIN`, else `which <name>` on `path`; `None` when there is none.
+fn find_bin(cmd: &dyn Cmd, path: &str, name: &str, set: Option<&str>) -> Option<PathBuf> {
+    if let Some(b) = set.filter(|b| !b.is_empty()) {
+        return Some(PathBuf::from(b));
+    }
+    let which = CmdSpec::new("which")
+        .arg(name)
+        .env("PATH", path)
+        .timeout(Duration::from_secs(10));
+    let out = cmd.run(&which).ok().filter(|o| o.success())?;
+    let found = out.stdout.trim();
+    (!found.is_empty()).then(|| PathBuf::from(found))
+}
+
+/// The agent for `p`: Claude gets the GitHub token, the others never do.
+fn build_agent<'a>(
+    p: Provider,
+    model: Option<String>,
+    cfg: &ReviewConfig,
+    cmd: &'a dyn Cmd,
+    clock: &'a dyn Clock,
+    token: &str,
+) -> Box<dyn Agent + 'a> {
+    let path = cfg.path_prefixed();
+    match p {
+        Provider::Claude => {
+            let bin = resolve_bin(cmd, &path, cfg.claude_bin.as_deref(), cfg.home.as_deref());
+            Box::new(Claude::new(cmd, bin, cfg.claude_env(token), model))
+        }
+        Provider::Codex => {
+            let bin = find_bin(cmd, &path, "codex", cfg.codex_bin.as_deref());
+            Box::new(Codex::new(cmd, bin, cfg.agent_env(), model))
+        }
+        Provider::Gemini => {
+            let bin = find_bin(cmd, &path, "gemini", cfg.gemini_bin.as_deref());
+            Box::new(Gemini::new(cmd, bin, cfg.agent_env(), model))
+        }
+        Provider::Groq | Provider::Nvidia => {
+            let key = if p == Provider::Groq {
+                cfg.groq_key.clone()
+            } else {
+                cfg.nvidia_key.clone()
+            };
+            Box::new(ChatApi::new(cmd, p, key, model.unwrap_or_default(), clock))
+        }
+    }
 }
 
 /// Run one review to the end with the given tools; the exit code.
@@ -67,20 +122,20 @@ pub fn run_with(
         .then(|| take_brief(cfg, card, &run_dir))
         .flatten();
     let git = ReviewGit::new(cmd, &run_dir, cfg.git_env(Some(&token)));
-    let bin = resolve_bin(
-        cmd,
-        &cfg.path_prefixed(),
-        cfg.claude_bin.as_deref(),
-        cfg.home.as_deref(),
-    );
-    let claude = Claude::new(cmd, bin, cfg.claude_env(&token), cfg.review_model.clone());
     let clock = RealClock::new();
+    let reviewer_model = cfg.model_for(cfg.reviewer, cfg.reviewer_model_env.as_deref());
+    let fixer_model = cfg.model_for(cfg.fixer, cfg.fixer_model_env.as_deref());
+    let same = cfg.reviewer == cfg.fixer && reviewer_model == fixer_model;
+    let reviewer = build_agent(cfg.reviewer, reviewer_model, cfg, cmd, &clock, &token);
+    let fixer_own = (!same).then(|| build_agent(cfg.fixer, fixer_model, cfg, cmd, &clock, &token));
+    let fixer: &dyn Agent = fixer_own.as_deref().unwrap_or(&*reviewer);
     let installer = Installer::default();
     let tools = Tools {
         board,
         gh: &gh,
         git: &git,
-        claude: &claude,
+        reviewer: &*reviewer,
+        fixer,
         clock: &clock,
         installer: &installer,
     };

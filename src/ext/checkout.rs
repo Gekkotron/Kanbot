@@ -196,6 +196,25 @@ impl<'a> ReviewGit<'a> {
         Ok(comparable(&out))
     }
 
+    /// The PR's diff for a reviewer that cannot run `gh`: `git diff origin/<base>...HEAD`
+    /// after fetching the base, hunks kept.
+    pub fn review_diff(&self, wt: &Path, base: &str) -> Result<String, String> {
+        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        let range = format!("origin/{base}...HEAD");
+        self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])
+    }
+
+    /// Commit whatever the agent left in the working tree: `git add -A`, then a commit when
+    /// `git status --porcelain` shows anything. True when it committed.
+    pub fn commit_all(&self, wt: &Path, message: &str) -> Result<bool, String> {
+        self.must(wt, &["add", "-A"])?;
+        if self.must(wt, &["status", "--porcelain"])?.trim().is_empty() {
+            return Ok(false);
+        }
+        self.must(wt, &["commit", "-m", message])?;
+        Ok(true)
+    }
+
     /// Remove the worktree and prune; best effort.
     pub fn remove(&self, repo: &Path, wt: &Path) {
         let wt_arg = wt.to_string_lossy().into_owned();
@@ -289,6 +308,39 @@ mod tests {
             [
                 "git -C /wt fetch origin +refs/heads/main:refs/remotes/origin/main",
                 "git -C /wt diff --no-color --no-ext-diff origin/main...HEAD",
+            ]
+        );
+    }
+
+    #[test]
+    fn review_diff_keeps_the_hunks() {
+        let fake = FakeCmd::new();
+        fake.once(
+            "git -C /wt diff",
+            CmdOutput::ok("diff --git a/x b/x\nindex 1..2 100644\n@@ -3,2 +9,3 @@\n+new\n"),
+        );
+        fake.on("git -C /wt fetch", CmdOutput::ok(""));
+        let diff = git(&fake).review_diff(Path::new("/wt"), "main").unwrap();
+        assert!(diff.contains("@@ -3,2 +9,3 @@") && diff.contains("index 1..2"));
+    }
+
+    #[test]
+    fn commit_all_commits_only_when_something_changed() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /wt status", CmdOutput::ok(" M a.rs\n"));
+        fake.once("git -C /wt status", CmdOutput::ok(""));
+        fake.on("git -C", CmdOutput::ok(""));
+        let g = git(&fake);
+        assert!(g.commit_all(Path::new("/wt"), "msg").unwrap());
+        assert!(!g.commit_all(Path::new("/wt"), "msg").unwrap());
+        assert_eq!(
+            fake.calls(),
+            [
+                "git -C /wt add -A",
+                "git -C /wt status --porcelain",
+                "git -C /wt commit -m msg",
+                "git -C /wt add -A",
+                "git -C /wt status --porcelain",
             ]
         );
     }
