@@ -36,6 +36,19 @@ pub fn verdict_schema() -> Value {
     })
 }
 
+/// [`verdict_schema`] in the strict form `codex exec --output-schema` needs (OpenAI's
+/// strict structured outputs): `additionalProperties: false` on every object, and every
+/// property required (`line` is already nullable), each with its `type`.
+pub fn strict_verdict_schema() -> Value {
+    let mut schema = verdict_schema();
+    schema["additionalProperties"] = json!(false);
+    let item = &mut schema["properties"]["findings"]["items"];
+    item["additionalProperties"] = json!(false);
+    item["required"] = json!(["severity", "file", "line", "summary"]);
+    item["properties"]["severity"]["type"] = json!("string");
+    schema
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub severity: String,

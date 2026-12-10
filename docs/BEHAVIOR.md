@@ -730,7 +730,8 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    heads match, else re-sync the checkout and restart the iteration).
 2. If still CONFLICTING: fix round with brief `This PR conflicts with <base>. Resolve the merge
    conflicts: merge origin/<base> into this checkout (git fetch origin <base>; a merge commit,
-   never a rebase) and resolve them.`
+   never a rebase) and resolve them.` (a Codex or Gemini fixer: the runner starts the merge and
+   the brief differs, A.2.11).
 3. `_wait_ci`: loop {2 h check; fresh PR; local sha = `git rev-parse HEAD`; if PR `headRefOid` !=
    sha: `git fetch` + `git checkout --detach origin/<head>`, state pending; else `gh pr checks
    <url> --json name,state,bucket,link` (read stdout even on nonzero exit; "no checks reported" =>
@@ -1067,7 +1068,10 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   `result` = first 300 chars or `no output`). Raw output stays in the run dir
   (`review-<n>.json|.log`, `fix-<n>.json|.log`).
   - Codex review: `codex exec --skip-git-repo-check --sandbox read-only --output-schema
-    <run dir>/verdict-schema.json -o <run dir>/review-<n>.out [-m <model>] <prompt>`.
+    <run dir>/verdict-schema.json -o <run dir>/review-<n>.out [-m <model>] <prompt>`. The file
+    holds the strict form of the verdict schema (OpenAI strict structured outputs):
+    `additionalProperties: false` on both objects, `required: [severity, file, line, summary]`
+    on a finding, `severity` typed `string`.
   - Codex fix: `codex exec --skip-git-repo-check --sandbox workspace-write -c
     sandbox_workspace_write.network_access=true -o <run dir>/fix-<n>.out [-m <model>] <prompt>`.
   - Gemini review: `gemini -p <prompt> --output-format json --approval-mode default
@@ -1076,9 +1080,18 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   - cwd = the checkout. A non-zero exit with no reply: `result` = last 300 chars of stderr.
 - Fixer Codex or Gemini: the fix prompt is A.2.4's with `Do not commit: leave your changes in
   the working tree; the runner commits them.` in place of the commit instruction. After the call
-  the runner runs `git add -A` and, when `git status --porcelain` shows anything, commits (message
-  below; the git identity is already set); an unchanged HEAD is the usual `review: fix round <n>
-  produced no commit`.
+  the runner runs `git add -A` and, when `git status --porcelain` shows anything or a merge is in
+  progress (`git rev-parse -q --verify MERGE_HEAD`), commits (message below; the git identity is
+  already set); an unchanged HEAD is the usual `review: fix round <n> produced no commit`.
+  Their sandbox cannot write the worktree's git dir, so in a merge round (A.2.3 loop step 2) the
+  runner merges for them: after the deps install and before the call, `git fetch origin
+  +refs/heads/<base>:refs/remotes/origin/<base>` then `git merge --no-edit origin/<base>` in the
+  checkout. A failed merge that left `MERGE_HEAD` (conflicts) goes on; any other failure ends the
+  run like other git failures (`review: runner crashed: git merge failed: <first 300 chars>`).
+  Their brief is `This PR conflicts with <base>. A
+  merge of origin/<base> into this checkout is in progress, its conflicts are in the working
+  tree. Resolve every conflict: edit the conflicted files and remove all conflict markers. Do not
+  run git: the runner concludes the merge.`
   Message: `fix: review findings, round <n> (<Name>)` + blank line + `Co-Authored-By: <value>`;
   Codex `Codex <noreply@openai.com>`, Gemini `Gemini <noreply@google.com>`. A Claude fixer keeps
   committing itself with `KANBAN_COAUTHOR`. Everything after the call (deps, push, rounds,

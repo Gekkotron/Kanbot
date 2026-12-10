@@ -80,7 +80,11 @@ fn review_line_diff_file_and_verdict() {
         fs::read_to_string(d.join("review-2.diff")).unwrap(),
         "diff --git a b"
     );
-    assert!(d.join("verdict-schema.json").is_file());
+    assert_eq!(
+        fs::read_to_string(d.join("verdict-schema.json")).unwrap(),
+        core::strict_verdict_schema().to_string(),
+        "codex needs the strict schema"
+    );
     assert!(d.join("review-2.json").is_file());
     assert!(c.wants_diff() && c.runner_commits());
     assert_eq!(c.provider(), Provider::Codex);

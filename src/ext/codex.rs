@@ -104,7 +104,8 @@ impl Agent for Codex<'_> {
         let schema = req.run_dir.join("verdict-schema.json");
         fs::write(&diff, req.diff)
             .map_err(|e| AgentError::Spawn(format!("cannot write diff: {e}")))?;
-        fs::write(&schema, core::verdict_schema().to_string())
+        // Codex sends it as a strict OpenAI schema; Claude's lax one would be refused.
+        fs::write(&schema, core::strict_verdict_schema().to_string())
             .map_err(|e| AgentError::Spawn(format!("cannot write schema: {e}")))?;
         let args = [
             "exec",

@@ -81,9 +81,43 @@ impl Run<'_> {
         }
     }
 
+    /// A merge round: clear the conflicts with `base`. A fixer that cannot run git (its
+    /// sandbox cannot write the worktree's git dir, and the runner commits for it) gets the
+    /// merge started by the runner, conflicts left in the tree; any other fixer merges itself.
+    pub(super) fn merge_round(&mut self, base: &str) -> Flow<()> {
+        let runner_merges = self.t.fixer.runner_commits();
+        let brief = if runner_merges {
+            format!(
+                "This PR conflicts with {base}. A merge of origin/{base} into this checkout is \
+in progress, its conflicts are in the working tree. Resolve every conflict: edit the \
+conflicted files and remove all conflict markers. Do not run git: the runner concludes the merge."
+            )
+        } else {
+            format!(
+                "This PR conflicts with {base}. Resolve the merge conflicts: merge \
+origin/{base} into this checkout (git fetch origin {base}; a merge commit, never a rebase) \
+and resolve them."
+            )
+        };
+        let remaining = format!("merge conflicts with {base}");
+        let merge_base = runner_merges.then_some(base);
+        self.round(Budget::Merge, &brief, &remaining, merge_base)
+    }
+
     /// One fix round for `brief`, taken from `budget`; `remaining` is what is still wrong
     /// when that budget runs out. Rounds are numbered across both budgets.
     pub(super) fn fix_round(&mut self, budget: Budget, brief: &str, remaining: &str) -> Flow<()> {
+        self.round(budget, brief, remaining, None)
+    }
+
+    /// [`Self::fix_round`]; with `merge_base`, the runner first starts merging that base.
+    fn round(
+        &mut self,
+        budget: Budget,
+        brief: &str,
+        remaining: &str,
+        merge_base: Option<&str>,
+    ) -> Flow<()> {
         self.check_deadline()?;
         let used = match budget {
             Budget::Merge => self.merge_rounds,
@@ -99,6 +133,9 @@ impl Run<'_> {
         let n = self.rounds;
         self.deps();
         let old = self.head_sha()?;
+        if let Some(base) = merge_base {
+            self.t.git.start_merge(self.wt(), base)?;
+        }
         let fixer = self.t.fixer;
         let coauthor = match fixer.provider() {
             Provider::Claude => self.cfg.coauthor.as_str(),

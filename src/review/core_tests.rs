@@ -19,6 +19,40 @@ fn schema_is_the_documented_one() {
     );
 }
 
+/// Every object of `v` closes its properties and requires all of them, and every property
+/// has a `type` (OpenAI strict structured outputs).
+fn assert_strict(v: &serde_json::Value, at: &str) {
+    if let Some(props) = v.get("properties").and_then(|p| p.as_object()) {
+        assert_eq!(v["additionalProperties"], json!(false), "{at}");
+        let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
+        let mut required: Vec<&str> = v["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{at}: no required"))
+            .iter()
+            .map(|k| k.as_str().unwrap())
+            .collect();
+        keys.sort_unstable();
+        required.sort_unstable();
+        assert_eq!(required, keys, "{at}");
+        for (k, p) in props {
+            assert!(p.get("type").is_some(), "{at}.{k} has no type");
+            assert_strict(p, &format!("{at}.{k}"));
+        }
+    }
+    if let Some(items) = v.get("items") {
+        assert_strict(items, &format!("{at}[]"));
+    }
+}
+
+#[test]
+fn the_strict_schema_meets_strict_structured_outputs() {
+    let strict = strict_verdict_schema();
+    assert_strict(&strict, "$");
+    let item = &strict["properties"]["findings"]["items"]["properties"];
+    assert_eq!(item["line"]["type"], json!(["integer", "null"]));
+    assert_eq!(item["severity"]["enum"], json!(["important", "nit"]));
+}
+
 #[test]
 fn prompts_carry_the_url_number_and_coauthor() {
     let p = review_prompt("https://github.com/o/r/pull/7", 7);

@@ -267,16 +267,7 @@ impl<'a> Run<'a> {
             }
             let at_merge = std::mem::take(&mut self.merge_conflict);
             if at_merge || pr.mergeable == "CONFLICTING" {
-                let base = &pr.base_ref_name;
-                self.fix_round(
-                    Budget::Merge,
-                    &format!(
-                        "This PR conflicts with {base}. Resolve the merge conflicts: merge \
-origin/{base} into this checkout (git fetch origin {base}; a merge commit, never a rebase) \
-and resolve them."
-                    ),
-                    &format!("merge conflicts with {base}"),
-                )?;
+                self.merge_round(&pr.base_ref_name)?;
                 continue;
             }
             let (state, checks) = self.wait_ci()?;

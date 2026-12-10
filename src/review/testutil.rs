@@ -83,6 +83,8 @@ pub struct World {
     pub jobs: HashMap<i64, Value>,
     /// What `git status --porcelain` prints: a runner-commit fixer's edits.
     pub status: String,
+    /// A merge is in progress (`MERGE_HEAD`): a runner-started merge stopped on conflicts.
+    pub merging: bool,
 }
 
 impl World {
@@ -115,6 +117,7 @@ impl World {
             origin: String::new(),
             jobs: HashMap::new(),
             status: " M a.rs\n".into(),
+            merging: false,
         }
     }
 
@@ -279,7 +282,22 @@ impl Harness {
         self.on(&format!("git -C {wt} status"), |w, _| {
             CmdOutput::ok(w.status.clone())
         });
+        self.on(&format!("git -C {wt} merge"), |w, _| {
+            w.merging = true;
+            CmdOutput::fail(1, "CONFLICT (content): Merge conflict in a.rs\n")
+        });
+        self.on(
+            &format!("git -C {wt} rev-parse -q --verify MERGE_HEAD"),
+            |w, _| {
+                if w.merging {
+                    CmdOutput::ok("")
+                } else {
+                    CmdOutput::fail(1, "")
+                }
+            },
+        );
         self.on(&format!("git -C {wt} commit"), |w, _| {
+            w.merging = false;
             w.commits += 1;
             w.local = format!("sha{}bbbbbbb", w.commits);
             CmdOutput::ok("")

@@ -16,6 +16,7 @@ struct FakeAgent {
     reviews: RefCell<VecDeque<Result<AgentOut, AgentError>>>,
     fixes: RefCell<VecDeque<Result<AgentOut, AgentError>>>,
     diffs: RefCell<Vec<String>>,
+    briefs: RefCell<Vec<String>>,
     fix_calls: Cell<u32>,
 }
 
@@ -34,6 +35,7 @@ impl FakeAgent {
             reviews: RefCell::new(reviews.into()),
             fixes: RefCell::new(VecDeque::from([Ok(out(r#"{"result":"fixed"}"#))])),
             diffs: RefCell::default(),
+            briefs: RefCell::default(),
             fix_calls: Cell::new(0),
         }
     }
@@ -69,11 +71,12 @@ impl Agent for FakeAgent {
     fn fix(
         &self,
         _wt: &Path,
-        _brief: &str,
+        brief: &str,
         _coauthor: &str,
         _run_dir: &Path,
         _n: u32,
     ) -> Result<AgentOut, AgentError> {
+        self.briefs.borrow_mut().push(brief.to_string());
         self.fix_calls.set(self.fix_calls.get() + 1);
         self.fixes.borrow()[0].clone()
     }
@@ -317,6 +320,57 @@ fn a_fixer_whose_edits_the_runner_commits_gets_add_commit_then_push() {
             .iter()
             .any(|c| c.starts_with("🔧 fix round 1:"))
     );
+}
+
+#[test]
+fn a_fixer_that_cannot_run_git_gets_the_merge_started_by_the_runner() {
+    let h = Harness::new();
+    h.world().mergeable = ["MERGEABLE", "CONFLICTING", "MERGEABLE"]
+        .map(String::from)
+        .into();
+    let reviewer = FakeAgent::clean(Provider::Claude);
+    let codex = FakeAgent::clean(Provider::Codex);
+    assert_eq!(h.run_with_agents(Mode::Auto, None, &reviewer, &codex), 0);
+    assert_eq!(h.moves()[0].0, "done");
+    let brief = codex.briefs.borrow()[0].clone();
+    assert!(
+        brief.starts_with(
+            "This PR conflicts with main. A merge of origin/main into this checkout is in progress"
+        ),
+        "{brief}"
+    );
+    assert!(brief.contains("Do not run git"), "{brief}");
+    let calls = h.calls();
+    let pos = |needle: &str| {
+        calls
+            .iter()
+            .position(|c| c.contains(needle))
+            .unwrap_or_else(|| panic!("no call with {needle}: {calls:?}"))
+    };
+    let (fetch, merge, commit, push) = (
+        pos(" fetch origin +refs/heads/main:"),
+        pos(" merge --no-edit origin/main"),
+        pos(" commit -m "),
+        pos(" push origin"),
+    );
+    assert!(
+        fetch < merge && merge < commit && commit < push,
+        "{calls:?}"
+    );
+    assert!(!h.world().merging, "the runner concluded the merge");
+}
+
+#[test]
+fn a_fixer_that_runs_git_merges_the_base_itself() {
+    let h = Harness::new();
+    h.world().mergeable = ["MERGEABLE", "CONFLICTING", "MERGEABLE"]
+        .map(String::from)
+        .into();
+    let claude = FakeAgent::clean(Provider::Claude);
+    // The fake Claude fixer commits nothing; only its brief and the absent runner merge matter.
+    h.run_with_agents(Mode::Auto, None, &claude, &claude);
+    assert!(claude.briefs.borrow()[0].contains("(git fetch origin main; a merge commit"));
+    assert_eq!(h.called(" merge --no-edit"), 0);
 }
 
 #[test]
