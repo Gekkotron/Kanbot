@@ -40,8 +40,9 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
    - board idle RSS under 20 MB and idle CPU near 0: under 1% of one core on average over
      the idle window (`BOARD_MAX_KB`, `BOARD_MAX_CPU_PCT`, `IDLE_SECS`)
    - `kanbot mcp` RSS under 8 MB (`MCP_MAX_KB`)
-   - review runner under 10 MB while it waits on `claude`, not counting the `claude`
-     process it starts (`REVIEW_MAX_KB`; a stub `claude` and `gh` stand in)
+   - review runner under 10 MB at its peak, from its start until it waits on `claude`,
+     not counting the `claude` process it starts (`REVIEW_MAX_KB`; a stub `claude` and
+     `gh` stand in; VmHWM on Linux, the largest of RSS samples every 0.1 s on macOS)
 
 ### Constraints
 

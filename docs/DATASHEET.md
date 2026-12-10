@@ -121,7 +121,7 @@ Measured by `scripts/memcheck.sh` in CI on macOS and Linux, for every pull reque
 |---|---|
 | `kanbot serve`, idle | under 20 MB resident memory, CPU near 0 |
 | `kanbot mcp` | under 8 MB resident memory |
-| `kanbot review` | under 10 MB, not counting the `claude` process it starts |
+| `kanbot review` | under 10 MB at its peak, not counting the `claude` process it starts |
 
 The board checks the database for changes once a second with a single `PRAGMA
 data_version`, which costs nothing when no other process wrote.
