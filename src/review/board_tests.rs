@@ -150,3 +150,39 @@ fn review_usage_posts_the_call_and_never_fails() {
     HttpBoard::new(&url).review_usage("T-1", &call);
     HttpBoard::new("http://127.0.0.1:1").review_usage("T-1", &call);
 }
+
+#[test]
+fn followup_posts_the_findings_and_reads_the_card_id() {
+    use crate::domain::followup::{FollowUp, OpenFinding};
+    let req = FollowUp {
+        pr_url: "https://github.com/o/r/pull/7".into(),
+        findings: vec![OpenFinding {
+            severity: "nit".into(),
+            file: "a.rs".into(),
+            line: Some(3),
+            summary: "style".into(),
+        }],
+    };
+    let (url, rx) = serve(vec![
+        json_answer("201 Created", r#"{"id":"T-9","created":true}"#),
+        json_answer("200 OK", r#"{"id":"T-9","created":false}"#),
+        json_answer(
+            "400 Bad Request",
+            r#"{"detail":"findings must not be empty"}"#,
+        ),
+    ]);
+    let board = HttpBoard::new(&url);
+    assert_eq!(board.followup("T-1", &req), Ok(("T-9".into(), true)));
+    let sent = rx.recv().unwrap();
+    assert!(
+        sent.starts_with("POST /api/tasks/T-1/review-followup HTTP/1.1"),
+        "{sent}"
+    );
+    assert!(sent.contains("X-Kanban-Actor: agent:review"), "{sent}");
+    assert!(sent.contains(r#""summary":"style""#), "{sent}");
+    assert_eq!(board.followup("T-1", &req), Ok(("T-9".into(), false)));
+    assert_eq!(
+        board.followup("T-1", &req),
+        Err("board: follow-up of T-1 gave 400: findings must not be empty".into())
+    );
+}

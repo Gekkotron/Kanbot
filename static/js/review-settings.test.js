@@ -4,11 +4,11 @@ import { reviewPatch, modelOptions, fixerChoices, modelAfterSwitch } from "./rev
 
 const current = {
   reviewer: "claude", reviewer_model: "", fixer: "claude", fixer_model: "", fallback: "stop",
-  keys: { groq: false, nvidia: true },
+  followup_status: "backlog", keys: { groq: false, nvidia: true },
 };
 const form = (extra = {}) => ({
   reviewer: "claude", reviewer_model: "", fixer: "claude", fixer_model: "", fallback: "stop",
-  groq_api_key: "", nvidia_api_key: "", clear_groq: false, clear_nvidia: false, ...extra,
+  followup_status: "backlog", groq_api_key: "", nvidia_api_key: "", clear_groq: false, clear_nvidia: false, ...extra,
 });
 const providers = [
   { id: "claude", kind: "agent", models: ["a", "b"] },
@@ -66,4 +66,9 @@ test("switching provider keeps a blank model or one of the new provider's sugges
   assert.equal(modelAfterSwitch(providers, "groq", " llama "), "llama");
   assert.equal(modelAfterSwitch(providers, "groq", ""), "");
   assert.equal(modelAfterSwitch(undefined, "groq", "x"), "");
+});
+
+test("the follow-up column is sent when changed", () => {
+  assert.deepEqual(reviewPatch(form({ followup_status: "approved" }), current),
+    { followup_status: "approved" });
 });

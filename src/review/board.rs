@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::followup::FollowUp;
 use crate::domain::review_usage::ReviewCall;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -34,6 +35,9 @@ pub trait Board {
     /// `POST /api/tasks/{id}/review-usage` (Kanbot). Errors are swallowed like a comment's:
     /// the tokens are worth a log line, not a stopped review.
     fn review_usage(&self, id: &str, call: &ReviewCall);
+    /// `POST /api/tasks/{id}/review-followup` (Kanbot, T-561): the follow-up card's id, and
+    /// `false` when one was filed before for that PR.
+    fn followup(&self, id: &str, req: &FollowUp) -> Result<(String, bool), String>;
 }
 
 /// `http://host[:port][/prefix]`.
@@ -250,6 +254,20 @@ impl Board for HttpBoard {
                 detail(&b)
             ),
             Err(e) => tracing::warn!("review: could not record the tokens of {id}: {e}"),
+        }
+    }
+
+    fn followup(&self, id: &str, req: &FollowUp) -> Result<(String, bool), String> {
+        let body = serde_json::to_value(req).map_err(|e| e.to_string())?;
+        let path = format!("/api/tasks/{id}/review-followup");
+        let (code, b) = self.request("POST", &path, Some(&body))?;
+        let card = b.get("id").and_then(Value::as_str).map(String::from);
+        match (code, card) {
+            (200 | 201, Some(card)) => Ok((card, code == 201)),
+            _ => Err(format!(
+                "board: follow-up of {id} gave {code}: {}",
+                detail(&b)
+            )),
         }
     }
 }

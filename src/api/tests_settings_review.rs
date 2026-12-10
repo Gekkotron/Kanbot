@@ -26,6 +26,7 @@ async fn get_shows_the_defaults_and_the_providers() {
     assert_eq!(body["fixer"], "claude");
     assert_eq!(body["fixer_model"], "");
     assert_eq!(body["fallback"], "stop");
+    assert_eq!(body["followup_status"], "backlog");
     if std::env::var("GROQ_API_KEY").is_err() {
         assert_eq!(body["keys"]["groq"], false);
     }
@@ -58,6 +59,7 @@ async fn patch_sets_every_field_and_answers_with_the_get_body() {
         json!({
             "reviewer": "groq", "reviewer_model": " openai/gpt-oss-20b ",
             "fixer": "codex", "fixer_model": "o3", "fallback": "fixer",
+            "followup_status": "Approved",
             "groq_api_key": KEY, "nvidia_api_key": "nv_secret"
         }),
     )
@@ -68,6 +70,7 @@ async fn patch_sets_every_field_and_answers_with_the_get_body() {
     assert_eq!(body["fixer"], "codex");
     assert_eq!(body["fixer_model"], "o3");
     assert_eq!(body["fallback"], "fixer");
+    assert_eq!(body["followup_status"], "approved");
     assert_eq!(body["keys"], json!({"groq": true, "nvidia": true}));
     let (_, got) = h.get("/api/settings/review").await;
     assert_eq!(got, body);
@@ -126,6 +129,10 @@ async fn each_bad_value_is_refused_with_its_text() {
         (
             json!({"fallback": "retry"}),
             "fallback must be stop or fixer",
+        ),
+        (
+            json!({"followup_status": "testing"}),
+            "followup_status must be backlog or approved",
         ),
         (
             json!({"reviewer_model": "x".repeat(201)}),

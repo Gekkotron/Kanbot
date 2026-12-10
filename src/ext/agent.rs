@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use crate::domain::provider::Provider;
-use crate::review::core;
+use crate::review::core::{self, SEVERITY_RULE};
 
 const RAW_KEPT: usize = 300;
 const LIMIT_KEPT: usize = 200;
@@ -166,7 +166,7 @@ pub fn agent_review_prompt(pr_url: &str, diff_path: &Path, rereview: Option<&Res
         None => format!(
             "Review pull request {pr_url} for correctness bugs before it is merged. \
 The PR head is checked out in the current directory; read the diff in {path} and read the \
-surrounding code as needed. {REVIEW_RULES} \
+surrounding code as needed. {REVIEW_RULES} {SEVERITY_RULE} \
 Do not edit any file and do not post anything to GitHub. {json}"
         ),
         Some(r) => format!(
@@ -174,7 +174,7 @@ Do not edit any file and do not post anything to GitHub. {json}"
 at commit {old}, asked to fix these findings:\n{findings}\n\
 The fix is the change since then; the PR head ({new}) is checked out in the current \
 directory: read that change (`git diff {old}..{new}`) in {path} and read the surrounding \
-code as needed. {RECHECK_RULES} \
+code as needed. {RECHECK_RULES} {SEVERITY_RULE} \
 Do not edit any file and do not post anything to GitHub. {json}",
             old = r.old,
             new = r.new,
@@ -188,13 +188,14 @@ pub fn chat_system_prompt(rereview: bool) -> String {
     if rereview {
         return format!(
             "You re-review a pull request after a fix round: you get the findings the \
-previous review round asked to fix and the diff of only that fix. {RECHECK_RULES} {}",
+previous review round asked to fix and the diff of only that fix. {RECHECK_RULES} \
+{SEVERITY_RULE} {}",
             json_only()
         );
     }
     format!(
         "You review a pull request diff for correctness bugs before it is merged. \
-{REVIEW_RULES} {}",
+{REVIEW_RULES} {SEVERITY_RULE} {}",
         json_only()
     )
 }

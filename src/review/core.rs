@@ -64,6 +64,12 @@ pub enum Verdict {
     Unreadable(String),
 }
 
+/// What a reviewer may never call a nit (T-561): nits are merged as they are, so these must
+/// be `important` and go through a fix round.
+pub const SEVERITY_RULE: &str = "Credential or secret exposure, data loss and a regression \
+of an existing behavior are never 'nit': report them as 'important', so a fix round handles \
+them.";
+
 /// The text of the review prompt for a pull request.
 pub fn review_prompt(pr_url: &str, pr_number: i64) -> String {
     format!(
@@ -75,7 +81,7 @@ security problems, and violations of the repo's CLAUDE.md rules. \
 Verify each finding against the code before reporting it. \
 Report every finding in the structured output: severity 'important' for a bug that \
 must be fixed before merge, 'nit' for anything else (style, minor cleanups). \
-An empty findings list means the PR is clean. \
+{SEVERITY_RULE} An empty findings list means the PR is clean. \
 Do not edit any file and do not post anything to GitHub."
     )
 }
@@ -102,8 +108,8 @@ edge cases, crashes, races, data loss, security problems, and violations of the 
 CLAUDE.md rules. Do not re-review code that change did not touch: the rest of the PR was \
 reviewed in the previous round. Verify each finding against the code before reporting it. \
 Report every finding in the structured output: severity 'important' for a bug that must be \
-fixed before merge, 'nit' for anything else (style, minor cleanups). An empty findings list \
-means the findings are fixed and the change is clean. \
+fixed before merge, 'nit' for anything else (style, minor cleanups). {SEVERITY_RULE} An \
+empty findings list means the findings are fixed and the change is clean. \
 Do not edit any file and do not post anything to GitHub."
     )
 }

@@ -67,7 +67,13 @@ fn nits_never_block() {
     let h = Harness::new();
     h.world().reviews = [nit_only()].into();
     assert_eq!(h.run(Mode::Button), 0);
-    assert_eq!(h.comments(), ["🔍 review round 1:\n[nit] a.rs — style"]);
+    assert_eq!(
+        h.comments(),
+        [
+            "🔍 review round 1:\n[nit] a.rs — style",
+            "📝 1 open finding of PR #7 filed as T-002"
+        ]
+    );
     assert_eq!(h.moves()[0].0, "done");
     assert_eq!(h.called("push origin"), 0);
 }

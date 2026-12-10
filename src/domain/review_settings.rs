@@ -10,9 +10,22 @@ pub const KEY_FIXER_MODEL: &str = "fix_model";
 pub const KEY_FALLBACK: &str = "review_fallback";
 pub const KEY_GROQ: &str = "groq_api_key";
 pub const KEY_NVIDIA: &str = "nvidia_api_key";
+/// Where the follow-up card of a PR merged with open findings starts (T-561).
+pub const KEY_FOLLOWUP: &str = "review_followup_status";
+
+/// The columns a follow-up card may start in; the first is the default.
+pub const FOLLOWUP_STATUSES: [&str; 2] = ["backlog", "approved"];
+/// The error text of a bad `followup_status`.
+pub const FOLLOWUP_VALUES: &str = "followup_status must be backlog or approved";
+
+/// `backlog` or `approved` (case and spaces ignored); `None` for anything else.
+pub fn parse_followup_status(value: &str) -> Option<&'static str> {
+    let v = value.trim().to_lowercase();
+    FOLLOWUP_STATUSES.into_iter().find(|s| *s == v)
+}
 
 /// Every key of [`ReviewSettings`] in the `settings` table.
-pub const REVIEW_SETTINGS_KEYS: [&str; 7] = [
+pub const REVIEW_SETTINGS_KEYS: [&str; 8] = [
     KEY_REVIEWER,
     KEY_REVIEWER_MODEL,
     KEY_FIXER,
@@ -20,6 +33,7 @@ pub const REVIEW_SETTINGS_KEYS: [&str; 7] = [
     KEY_FALLBACK,
     KEY_GROQ,
     KEY_NVIDIA,
+    KEY_FOLLOWUP,
 ];
 
 /// The review provider settings with defaults filled in. An empty model means the
@@ -33,6 +47,8 @@ pub struct ReviewSettings {
     pub fallback: Fallback,
     pub groq_key: Option<String>,
     pub nvidia_key: Option<String>,
+    /// The column of a follow-up card: one of [`FOLLOWUP_STATUSES`].
+    pub followup_status: &'static str,
 }
 
 /// Like a derived `Debug`, but the keys only say whether they are set.
@@ -46,6 +62,7 @@ impl std::fmt::Debug for ReviewSettings {
             .field("fallback", &self.fallback)
             .field("groq_key_set", &self.groq_key.is_some())
             .field("nvidia_key_set", &self.nvidia_key.is_some())
+            .field("followup_status", &self.followup_status)
             .finish()
     }
 }
@@ -60,6 +77,7 @@ impl Default for ReviewSettings {
             fallback: Fallback::Stop,
             groq_key: None,
             nvidia_key: None,
+            followup_status: FOLLOWUP_STATUSES[0],
         }
     }
 }
@@ -89,6 +107,11 @@ impl ReviewSettings {
             }
             KEY_GROQ => self.groq_key = Some(text.to_string()).filter(|k| !k.is_empty()),
             KEY_NVIDIA => self.nvidia_key = Some(text.to_string()).filter(|k| !k.is_empty()),
+            KEY_FOLLOWUP => {
+                if let Some(s) = parse_followup_status(text) {
+                    self.followup_status = s;
+                }
+            }
             _ => {}
         }
     }
@@ -109,6 +132,7 @@ mod tests {
             ("", "")
         );
         assert_eq!((s.groq_key, s.nvidia_key), (None, None));
+        assert_eq!(s.followup_status, "backlog");
     }
 
     #[test]
@@ -121,6 +145,8 @@ mod tests {
         s.apply("review_fallback", "fixer");
         s.apply("groq_api_key", "gsk_x");
         s.apply("nvidia_api_key", "nv_y");
+        s.apply("review_followup_status", " Approved ");
+        assert_eq!(s.followup_status, "approved");
         assert_eq!(s.reviewer, Provider::Groq);
         assert_eq!(s.reviewer_model, "openai/gpt-oss-20b");
         assert_eq!(s.fixer, Provider::Codex);
@@ -143,6 +169,7 @@ mod tests {
         s.apply("review_fallback", "retry");
         s.apply("groq_api_key", "  ");
         s.apply("colour", "red");
+        s.apply("review_followup_status", "testing");
         assert_eq!(s, ReviewSettings::default());
     }
 }

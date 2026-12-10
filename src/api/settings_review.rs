@@ -1,5 +1,6 @@
-//! Which provider reviews and fixes pull requests (docs/BEHAVIOR.md, A.2.11). The API keys
-//! are write-only: a response only says whether one is set.
+//! Which provider reviews and fixes pull requests (docs/BEHAVIOR.md, A.2.11), and where the
+//! follow-up card of open findings starts (A.2.3). The API keys are write-only: a response
+//! only says whether one is set.
 
 use axum::extract::State;
 use axum::routing::get;
@@ -14,8 +15,8 @@ use crate::domain::provider::{
     FALLBACK_VALUES, FIXER_VALUES, Fallback, Provider, REVIEWER_VALUES, key_is_safe,
 };
 use crate::domain::review_settings::{
-    KEY_FALLBACK, KEY_FIXER, KEY_FIXER_MODEL, KEY_GROQ, KEY_NVIDIA, KEY_REVIEWER,
-    KEY_REVIEWER_MODEL, ReviewSettings,
+    FOLLOWUP_VALUES, KEY_FALLBACK, KEY_FIXER, KEY_FIXER_MODEL, KEY_FOLLOWUP, KEY_GROQ, KEY_NVIDIA,
+    KEY_REVIEWER, KEY_REVIEWER_MODEL, ReviewSettings, parse_followup_status,
 };
 use crate::store::settings as store_settings;
 
@@ -53,6 +54,7 @@ fn public(s: &ReviewSettings) -> Value {
         "fixer": s.fixer.as_str(),
         "fixer_model": s.fixer_model,
         "fallback": s.fallback.as_str(),
+        "followup_status": s.followup_status,
         "keys": {
             "groq": key_set(&s.groq_key, Provider::Groq),
             "nvidia": key_set(&s.nvidia_key, Provider::Nvidia),
@@ -61,7 +63,7 @@ fn public(s: &ReviewSettings) -> Value {
     })
 }
 
-#[utoipa::path(get, path = "/api/settings/review", responses((status = 200, description = "The reviewer, the fixer, the fallback, which keys are set and the providers")))]
+#[utoipa::path(get, path = "/api/settings/review", responses((status = 200, description = "The reviewer, the fixer, the fallback, the follow-up column, which keys are set and the providers")))]
 pub async fn get_review_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     state
         .blocking(|st| {
@@ -80,6 +82,7 @@ struct ReviewSettingsUpdate {
     fixer: Option<String>,
     fixer_model: Option<String>,
     fallback: Option<String>,
+    followup_status: Option<String>,
     groq_api_key: Option<String>,
     nvidia_api_key: Option<String>,
 }
@@ -131,6 +134,10 @@ pub async fn patch_review_settings(
     if let Some(v) = &req.fallback {
         let f = Fallback::parse(v).ok_or_else(|| ApiError::bad_request(FALLBACK_VALUES))?;
         rows.push((KEY_FALLBACK, f.as_str().to_string()));
+    }
+    if let Some(v) = &req.followup_status {
+        let s = parse_followup_status(v).ok_or_else(|| ApiError::bad_request(FOLLOWUP_VALUES))?;
+        rows.push((KEY_FOLLOWUP, s.to_string()));
     }
     for (key, v) in [
         (KEY_REVIEWER_MODEL, &req.reviewer_model),

@@ -30,6 +30,7 @@ Kanbot-specific behavior in one place:
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 | Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
 | Review providers | the reviewer can be Claude, Codex, Gemini, Groq or NVIDIA and the fixer Claude, Codex or Gemini; `GET/PATCH /api/settings/review`, a `reviewer` field on `POST /api/tasks/{id}/review` (A.2.11) |
+| Review follow-up | a merge with review findings still open files them as one follow-up card, once per PR; credential exposure, data loss and regressions are never `nit` in the review prompts (A.2.3, A.2.4) |
 | Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
 
@@ -994,6 +995,26 @@ head without a review; else review as usual. The kept diff is used once. Success
 refused: plain comment; on a move error comment `<msg> (could not move the card: e)`. (Stats
 counts `✅ merged #%` comments.)
 
+Open findings at merge (**Kanbot**, T-561; agent-kanban left them in the `🔍 review round`
+comment of a Done card, where nobody acted on them): the run keeps the non-`important`
+findings of its last full review, plus those of every re-review after it (a re-review reads
+only the fix, so the full review's nits are still open); a full review replaces them. When `gh
+pr merge` succeeds with findings kept, the run, after the move to Done, posts `POST
+/api/tasks/{id}/review-followup {"pr_url":<url>,"findings":[{severity,file,line,summary}]}`.
+Once per PR: a card of the parent's project (archived ones too) that the same actor created
+(its `create` history row) and that has a `url` link equal to `pr_url` is the follow-up already
+filed, and the board answers with it. Else it files one card in the parent's project: title `Review follow-up: <N>
+open finding(s) of PR #<n> (<card id>)`, description `PR #<n> (<url>) of <card id> was merged
+with these review findings still open:` + a `- [sev] file[:line] — summary` line each + `Fix the
+real defects, each with a test; answer the others in a comment.`, acceptance `Every finding above
+is fixed with a test, or answered with why it needs no change.`, priority normal, no size, a
+`url` link to the PR (not `pr`: the worker sync and the review runner would take a `pr` link as
+the new card's own PR), status the `review_followup_status` setting (A.2.11; `backlog` default,
+or `approved`), actor `agent:review`. Created -> comment `📝 <N> open finding(s) of PR #<n> filed
+as <id>`; one filed before for that PR -> `runner.log` line only; an error -> comment `review:
+could not file the open findings of PR #<n> as a follow-up card: <e>`, the merge stands. No
+merge (gate, refusal, Block, an `already merged` PR found by a later run) files nothing.
+
 Block(reason): `POST move {"to_status":"blocked","comment":reason,"expected_from":"testing"}`; if
 refused, plain comment. Other terminal handlers: ClaudeUnavailable -> Block `review: <e>`;
 ClaudeTimeout -> Block `review: claude timed out`; unexpected exception -> comment `review: runner
@@ -1022,9 +1043,14 @@ again within a minute).
   as needed. Look for real defects: logic errors, broken edge cases, crashes, races, data loss,
   security problems, and violations of the repo's CLAUDE.md rules. Verify each finding against the
   code before reporting it. Report every finding in the structured output: severity 'important'
-  for a bug that must be fixed before merge, 'nit' for anything else (style, minor cleanups). An
-  empty findings list means the PR is clean. Do not edit any file and do not post anything to
-  GitHub.`
+  for a bug that must be fixed before merge, 'nit' for anything else (style, minor cleanups).
+  Credential or secret exposure, data loss and a regression of an existing behavior are never
+  'nit': report them as 'important', so a fix round handles them. An empty findings list means
+  the PR is clean. Do not edit any file and do not post anything to GitHub.`
+  The `Credential or secret exposure ...` sentence (the severity rule) is a **Kanbot
+  addition** (T-561): nits never block a merge, and reviewers had tagged a credential leak and
+  a regression `nit`. It follows the severity definition in every review prompt: the
+  re-review below, and Codex's, Gemini's and the chat APIs' (A.2.11).
 - Re-review (Kanbot, T-529; A.2.3 step 5): the same line with this prompt: `Re-review pull
   request <url> after a fix round. The previous review round of PR #<n>, at commit <old sha>,
   asked to fix these findings:\n<[sev] file:line — summary lines>\nThe fix is the change since
@@ -1036,7 +1062,8 @@ again within a minute).
   that change did not touch: the rest of the PR was reviewed in the previous round. Verify each
   finding against the code before reporting it. Report every finding in the structured output:
   severity 'important' for a bug that must be fixed before merge, 'nit' for anything else
-  (style, minor cleanups). An empty findings list means the findings are fixed and the change is
+  (style, minor cleanups). <severity rule> An empty findings list means the findings are fixed
+  and the change is
   clean. Do not edit any file and do not post anything to GitHub.`
 - VERDICT_SCHEMA: `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}`.
   `parse_verdict`: `is_error` -> fail with `result[:300]` (or "no structured_output");
@@ -1215,6 +1242,7 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 | `fix_provider` | `claude`, `codex`, `gemini` | `claude` |
 | `fix_model` | free text, up to 200 chars | empty |
 | `review_fallback` | `stop`, `fixer` | `stop` |
+| `review_followup_status` | `backlog`, `approved`: the column of a follow-up card (A.2.3, T-561) | `backlog` |
 | `groq_api_key`, `nvidia_api_key` | write-only, up to 500 chars; empty clears | none |
 
   A stored row with an unknown value, or a fixer that is not `claude`, `codex` or `gemini`, is
@@ -1222,7 +1250,7 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   `meta/llama-3.3-70b-instruct`; Claude's is `KANBAN_REVIEW_MODEL` when set; the Codex and
   Gemini CLIs pick their own.
 - `GET /api/settings/review` -> `{reviewer, reviewer_model, fixer, fixer_model, fallback,
-  keys: {groq: bool, nvidia: bool}, providers: [{id, name, kind: "agent"|"api", default_model,
+  followup_status, keys: {groq: bool, nvidia: bool}, providers: [{id, name, kind: "agent"|"api", default_model,
   models: [str]}]}`; `providers` lists the five in the order claude, codex, gemini, groq, nvidia
   (`name`: Claude, Codex, Gemini, Groq, NVIDIA; `models` are suggestions, any name is accepted).
   In the Settings dialog, picking another Reviewer or Fixer clears its model field unless the
@@ -1231,12 +1259,15 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   A key is never returned: `keys.<p>` is true when the board stores one or the server's own
   `GROQ_API_KEY` / `NVIDIA_API_KEY` is set.
 - `PATCH /api/settings/review`: any of `reviewer`, `reviewer_model`, `fixer`, `fixer_model`,
-  `fallback`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields -> 422); values are
-  trimmed; one write, the response is the GET shape. 400: `reviewer must be claude, codex,
-  gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `fallback must be stop or
-  fixer`; `model is longer than 200 characters`; `API key is longer than 500 characters`;
+  `fallback`, `followup_status`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields ->
+  422); values are trimmed; one write, the response is the GET shape. 400: `reviewer must be
+  claude, codex, gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `fallback
+  must be stop or fixer`; `followup_status must be backlog or approved`; `model is longer than 200 characters`; `API key is longer than 500 characters`;
   `API key must not contain spaces, quotes or control characters` (a key is written into a curl
-  config file, where a newline would add an option). Provider and fallback values: any case.
+  config file, where a newline would add an option). Provider, fallback and follow-up values:
+  any case. The Settings dialog shows the follow-up column as `Findings still open at merge`:
+  `File a follow-up card in Backlog` | `in Approved`. The board reads it when it files the card;
+  no job variable carries it.
 - The queue starts `kanbot review` with `KANBAN_REVIEWER` (this run's reviewer, else the setting),
   `KANBAN_FIXER` and `KANBAN_REVIEW_FALLBACK` always set; `KANBAN_REVIEWER_MODEL`,
   `KANBAN_FIXER_MODEL`, `GROQ_API_KEY` and `NVIDIA_API_KEY` only when the board stores a
@@ -1254,8 +1285,8 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   out`). In a re-review round (A.2.3 step 5) the diff is `git diff --no-color --no-ext-diff
   <old sha>..<new sha>` instead (no fetch), the fix only. Prompts are Claude's (A.2.4) minus
   `gh` (the re-review one: the same findings and range, `read that change (\`git diff
-  <old>..<new>\`) in <diff file>`), with `Answer with only a JSON object matching
-  this schema: <VERDICT_SCHEMA>`; the reply's first JSON object is the verdict (none -> error,
+  <old>..<new>\`) in <diff file>`), with the severity rule (A.2.4) after their severity
+  definition and `Answer with only a JSON object matching this schema: <VERDICT_SCHEMA>`; the reply's first JSON object is the verdict (none -> error,
   `result` = first 300 chars or `no output`). Raw output stays in the run dir
   (`review-<n>.json|.log`, `fix-<n>.json|.log`). The fallback reviewer of a round (below) uses
   `review-<n>-fallback` in place of `review-<n>` in every file name (`.diff`, `.out`, `.json`,
@@ -1313,12 +1344,12 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   `header = "Authorization: Bearer <key>"` and `header = "Content-Type: application/json"`,
   mode 0600, written before each call and removed after it, so the key is in no argv, log or
   run-dir leftover. The key is the one from the environment above (no key -> Rejected). The body
-  (`review-<n>.req`) is `{model, messages: [{role: system, content: <review rules + schema>},
+  (`review-<n>.req`) is `{model, messages: [{role: system, content: <review rules + severity rule (A.2.4) + schema>},
   {role: user, content: "Pull request <url>\n\n[Repository rules (CLAUDE.md):\n<first 4000
   chars of the checkout's CLAUDE.md, trimmed>\n\n]Diff:\n<diff>"}], response_format:
   {type: "json_object"}}`; the block in brackets is left out without a CLAUDE.md. In a
   re-review round (A.2.3 step 5) the diff is the fix's (`<old sha>..<new sha>`, as for Codex),
-  the system message is the re-review rules + schema, and `Findings to confirm fixed (previous
+  the system message is the re-review rules + severity rule + schema, and `Findings to confirm fixed (previous
   review round, at commit <old sha>):\n<finding lines>\n\nDiff of the fix (<old sha>..<new
   sha>):\n<diff>` takes the place of `Diff:\n<diff>`. The verdict is
   the first JSON object of `choices[0].message.content`. Response files stay in the run dir.
@@ -1883,6 +1914,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
 | POST /api/tasks/{id}/start | | `{result:"start queued"}`; comment by the actor; wakes the dispatcher | 503; 404; 409 not Approved/archived, excluded project, project problem, running worker, off/paused (A.1.8, forced start) |
 | GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker`; Kanbot: a card with review calls also carries `review_usage:{calls,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cost_usd}` (no key otherwise) | 404 |
+| POST /api/tasks/{id}/review-followup | `{pr_url,findings:[{severity,file,line?,summary}]}` | 201 `{id,created:true}`; 200 `{id,created:false}` when filed before for that PR | Kanbot only (T-561); the review runner files the findings still open at merge as one card (A.2.3). 404 card; 400 `pr_url must be https://github.com/<owner>/<repo>/pull/<n>`, `findings must not be empty`, `every finding needs a file and a summary`; 422 missing field. Status from `review_followup_status`; `_kick` |
 | POST /api/tasks/{id}/review-usage | `{kind,round,model?,input_tokens,output_tokens,cache_read_tokens?=0,cache_creation_tokens?=0,cost_usd?,num_turns?}` | 201 `{ok:true}` | Kanbot only; the review runner's tokens per claude call (A.2.4). 404 card; 400 `kind must be one of review, fix, merge, got "<kind>"`, `round must be 1 or more`, `token counts and cost must not be negative`; 422 missing field. Live `{type:"task",id,project_id,action:"review_usage"}` |
 | GET /api/tasks/{id}/history | q: limit=100 (1..1000), before_id | `{items,total,next_before_id}` where next_before_id=items[0].id iff len(items)==limit | 404 |
 | POST /api/tasks | `{title,description?,acceptance?,status?=backlog,priority?=normal,size?=M,assignee?,external_blocker?,links?:[{type,value}],project_id?=default}` | 201 Task | 400 bad status/priority/size/title/link/unknown project (`unknown project: x`); 403 human-only (via mcp-http); `_kick` |

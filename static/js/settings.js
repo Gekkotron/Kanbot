@@ -67,6 +67,7 @@ function paintReview() {
   $("#s-reviewer-model").value = r.reviewer_model || "";
   $("#s-fixer-model").value = r.fixer_model || "";
   $("#s-fallback").value = r.fallback;
+  $("#s-followup").value = r.followup_status || "backlog";
   clearKeys = { groq: false, nvidia: false };
   paintModels("reviewer");
   paintModels("fixer");
@@ -81,6 +82,7 @@ function reviewForm() {
     fixer: $("#s-fixer").value,
     fixer_model: $("#s-fixer-model").value,
     fallback: $("#s-fallback").value,
+    followup_status: $("#s-followup").value,
     groq_api_key: $("#s-groq-key").value,
     nvidia_api_key: $("#s-nvidia-key").value,
     clear_groq: clearKeys.groq,

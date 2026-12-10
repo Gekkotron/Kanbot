@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::board::Board;
 use super::testutil::{URL, next};
+use crate::domain::followup::FollowUp;
 use crate::domain::review_usage::ReviewCall;
 
 pub struct FakeBoard {
@@ -19,6 +20,9 @@ pub struct FakeBoard {
     pub move_result: Mutex<Result<bool, String>>,
     /// Each call's tokens posted to the board.
     pub usage: Mutex<Vec<ReviewCall>>,
+    /// Each follow-up card asked for.
+    pub followups: Mutex<Vec<FollowUp>>,
+    pub followup_result: Mutex<Result<(String, bool), String>>,
 }
 
 pub fn card(status: &str) -> Value {
@@ -41,6 +45,8 @@ impl FakeBoard {
             moves: Mutex::default(),
             move_result: Mutex::new(Ok(true)),
             usage: Mutex::default(),
+            followups: Mutex::default(),
+            followup_result: Mutex::new(Ok(("T-002".into(), true))),
         }
     }
 }
@@ -68,5 +74,10 @@ impl Board for FakeBoard {
 
     fn review_usage(&self, _id: &str, call: &ReviewCall) {
         self.usage.lock().unwrap().push(call.clone());
+    }
+
+    fn followup(&self, _id: &str, req: &FollowUp) -> Result<(String, bool), String> {
+        self.followups.lock().unwrap().push(req.clone());
+        self.followup_result.lock().unwrap().clone()
     }
 }
