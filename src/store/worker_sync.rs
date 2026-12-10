@@ -25,6 +25,9 @@ pub struct SyncMemo {
     /// Kind of the transient API error the worker was last resumed after (`sleep`,
     /// `overloaded`...); cleared once it finishes a turn normally.
     pub resumed: Option<String>,
+    /// When the board's GitHub account was last found unable to see the card's repository
+    /// (the PR lookup then runs hourly); cleared by a lookup that works.
+    pub pr_denied: Option<String>,
 }
 
 /// A card's memo, if it has one.
@@ -32,7 +35,7 @@ pub fn get(conn: &Connection, task_id: &str) -> Result<Option<SyncMemo>> {
     let row = conn
         .query_row(
             "SELECT task_id, pushed, pushed_at, q_key, q_at, relayed, delivered, last_state, \
-             pr_url, pr_number, ci, resumed FROM worker_sync WHERE task_id=?1",
+             pr_url, pr_number, ci, resumed, pr_denied FROM worker_sync WHERE task_id=?1",
             [task_id],
             |r| {
                 Ok((
@@ -49,6 +52,7 @@ pub fn get(conn: &Connection, task_id: &str) -> Result<Option<SyncMemo>> {
                         pr_number: r.get(9)?,
                         ci: r.get(10)?,
                         resumed: r.get(11)?,
+                        pr_denied: r.get(12)?,
                     },
                     r.get::<_, String>(5)?,
                 ))
@@ -89,8 +93,8 @@ fn upsert(conn: &Connection, m: &SyncMemo, replace: bool) -> Result<()> {
     conn.execute(
         &format!(
             "{verb} INTO worker_sync (task_id, pushed, pushed_at, q_key, q_at, relayed, \
-             delivered, last_state, pr_url, pr_number, ci, resumed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+             delivered, last_state, pr_url, pr_number, ci, resumed, pr_denied) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
         ),
         params![
             m.task_id,
@@ -105,6 +109,7 @@ fn upsert(conn: &Connection, m: &SyncMemo, replace: bool) -> Result<()> {
             m.pr_number,
             m.ci,
             m.resumed,
+            m.pr_denied,
         ],
     )?;
     Ok(())
@@ -123,6 +128,7 @@ mod tests {
             delivered: true,
             pr_number: Some(12),
             resumed: Some("sleep".into()),
+            pr_denied: Some("2026-12-10T10:00:00+00:00".into()),
             ..Default::default()
         }
     }

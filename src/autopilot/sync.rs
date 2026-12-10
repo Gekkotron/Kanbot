@@ -2,14 +2,10 @@
 //! state, PR and CI, the question relay, release of finished workers and worktree cleanup.
 //! Writes use the actor `agent:kanban-sync`.
 
-use std::path::Path;
-
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
-use super::pr::{PrSources, resolve_pr_url};
 use super::relay::{self, Answer};
-use super::{Ctx, cleanup_run, es, release, reopen};
+use super::{Ctx, cleanup_run, es, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
-use crate::domain::ci::ci_state;
 use crate::domain::question::extract_question;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
@@ -73,30 +69,6 @@ fn notify(ctx: &Ctx, msg: &str) {
     if let Err(e) = ctx.cmd.run(&spec) {
         tracing::debug!("sync: notify failed: {e}");
     }
-}
-
-/// The PR of a card and its CI: the number and the state. Errors leave the last known
-/// values to the caller.
-fn pr_and_ci(
-    gh: &Gh,
-    w: &Worker,
-    card: &tasks::Task,
-    worktree: &str,
-) -> Result<(Option<String>, Option<i64>, String), String> {
-    let src = PrSources {
-        worker_pr: w.pr.as_deref(),
-        links: &card.links,
-        agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
-    };
-    let lookup = w.branch.as_deref().map(|b| (gh, Path::new(worktree), b));
-    let url = resolve_pr_url(&src, lookup)?;
-    let Some(u) = &url else {
-        return Ok((None, None, "none".into()));
-    };
-    Ok(match gh.pr_view(u)? {
-        Some(view) => (url.clone(), view.number, ci_state(&view.checks).into()),
-        None => (url.clone(), None, "none".into()),
-    })
 }
 
 /// One tracked card. `Ok(false)`: nothing to do for it (closed with nothing pushed);
@@ -175,20 +147,8 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
     let question = (state == "question")
         .then(|| text.as_deref().and_then(extract_question))
         .flatten();
-    let (pr_url, pr_number, ci) = match pr_and_ci(gh, w, &card, wt) {
-        Ok(found) => found,
-        Err(e) => {
-            tracing::warn!(
-                "sync: {}: PR lookup failed, keeping last known: {e}",
-                w.task_id
-            );
-            (
-                memo.pr_url.clone(),
-                memo.pr_number,
-                memo.ci.clone().unwrap_or_else(|| "none".into()),
-            )
-        }
-    };
+    let found = pr_lookup::lookup(ctx, gh, w, &card, &memo, now)?;
+    let (pr_url, pr_number, ci) = (found.url, found.number, found.ci);
     snap.state = state;
     snap.question = question.clone();
     snap.pr_url = pr_url.clone();
@@ -205,6 +165,7 @@ fn process_card(ctx: &Ctx, se: &Se, gh: &Gh, w: &Worker, now: &str) -> Result<bo
     acts.memo.pr_url = pr_url;
     acts.memo.pr_number = pr_number;
     acts.memo.ci = Some(ci);
+    acts.memo.pr_denied = found.denied;
     execute(
         ctx,
         se,
@@ -366,3 +327,7 @@ pub fn run_sync(ctx: &Ctx) -> String {
 #[cfg(test)]
 #[path = "sync_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sync_denied_tests.rs"]
+mod denied_tests;

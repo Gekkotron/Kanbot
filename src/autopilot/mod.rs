@@ -16,6 +16,7 @@ pub mod launch;
 pub mod pass_log;
 pub mod plan;
 pub mod pr;
+pub mod pr_lookup;
 pub mod reconcile;
 pub mod relay;
 pub mod release;
