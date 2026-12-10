@@ -13,6 +13,7 @@ pub mod gh_net;
 pub mod gh_pr;
 pub mod git;
 pub mod picker;
+pub mod plain;
 pub mod se;
 pub mod se_agent;
 pub mod se_workspace;

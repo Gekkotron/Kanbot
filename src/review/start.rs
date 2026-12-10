@@ -155,7 +155,7 @@ with its branch deleted, or the wrong PR linked), re-link it, then move the card
                 )));
             }
             Err(e) => {
-                let short: String = e.chars().take(300).collect();
+                let short = crate::ext::plain::head(&e, 300);
                 return Err(Stop::Block(format!(
                     "review: could not check out the PR branch: {short}"
                 )));

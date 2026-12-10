@@ -276,7 +276,7 @@ impl Gh<'_> {
             } else {
                 &out.stdout
             };
-            parts.push(last_chars(text, LOG_TAIL));
+            parts.push(last_chars(&super::plain::plain(text), LOG_TAIL));
         }
         Ok(parts.join("\n"))
     }
