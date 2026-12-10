@@ -130,6 +130,18 @@ Order:
    **Kanbot change:** a card whose `_process` fails is skipped for this pass as before, and is
    also counted: the `failed` part (only when M > 0) names the first one with its error on one
    line, cut to 200 characters (`…`), and makes the pass an error for `last_error` (A.1.2).
+   **Kanbot change:** when a card's `_process` fails because super.engineering stopped
+   answering after the preflight (an `se` error saying `could not configure socket`, `could not
+   verify app instance`, `connection refused`/`reset`, `broken pipe` or `timed out`, or `se`
+   not runnable) and a second preflight probe then fails too (no JSON object, or one of those
+   errors), the pass makes no more `se`
+   calls: that card and every later open card are
+   skipped for this pass (closed cards that only need their status cleared still sync: they
+   need no `se`), one WARN is logged, `release_finished` still runs, `cleanup_released` does
+   not, and the result is `"skip: super.engineering not reachable mid-pass (<error>); skipped
+   T-1, T-2; synced N card(s)"` + the `failed`, `re-opened` and `released` parts (an error for
+   `last_error`). Other `se` errors (one card's agent unknown, …), and transport errors after
+   which the probe still succeeds (one hung agent timing out), only skip that card.
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
