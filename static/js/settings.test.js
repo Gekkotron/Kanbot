@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autopilotLine, autopilotErrors, runNowMessage } from "./settings.js";
+import { autopilotLine, autopilotErrors, runNowMessage, limitError } from "./settings.js";
 
 test("autopilotLine says never until a pass has run", () => {
   assert.equal(autopilotLine(null), "never");
@@ -29,4 +29,15 @@ test("runNowMessage reads a result or an error", () => {
     runNowMessage(null, new Error('HTTP 409: {"detail":"a pass is already running"}')),
     { text: "a pass is already running", kind: "err" },
   );
+});
+
+test("limitError checks each field's range", () => {
+  assert.equal(limitError("max_workers_total", 6), "");
+  assert.match(limitError("max_workers_total", 0), /1 to 20/);
+  assert.match(limitError("max_reviewers", 21), /1 to 20/);
+  assert.equal(limitError("max_load", 0), "", "0 turns the hold off");
+  assert.equal(limitError("max_load", 64), "");
+  assert.match(limitError("max_load", 1001), /0 to 1000/);
+  assert.match(limitError("max_load", NaN), /0 to 1000/);
+  assert.match(limitError("max_load", 2.5), /0 to 1000/);
 });

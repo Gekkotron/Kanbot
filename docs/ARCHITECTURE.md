@@ -96,6 +96,7 @@ src/
   config.rs               env + defaults + data dir
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
+  load.rs                 the load hold: no new worker or review while the machine is overloaded
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
@@ -211,13 +212,13 @@ src/
     awake.rs              sleep assertion while workers run
   review/                 Review & merge
     mod.rs                `Mode`, pending brief path
-    queue.rs              jobs: one per card, FIFO, cap, restart re-attach
+    queue.rs              jobs: one per card, FIFO, cap, load hold
     start.rs              first phase: which card, which PR
     serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head
-    requeue.rs            a review lost at a restart
+    requeue.rs            restart: re-attach, a review lost at a restart queued again
     retry.rs              transient blocks retried
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
     merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
@@ -253,6 +254,7 @@ src/
     gh_pr.rs              `gh` for the review runner
     gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot
+    load.rs               the 1-minute load average and the CPU count (no process; faked in tests)
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
     claude_auth.rs        binary lookup, auth
@@ -378,7 +380,9 @@ one is active, it runs once more after it.
    `backlog` as `cancelled`.
 3. **Queue.** Take Approved cards in pick order: project priority, then card priority, then
    oldest `moved_at`. For each card, claim it if the caps and the hold rule allow
-   (BEHAVIOR.md, A.1.6). Otherwise skip the rest of that project, or stop at the total cap.
+   (BEHAVIOR.md, A.1.6). While the machine's load is above `max_load` (the load hold,
+   `src/load.rs`, shared with the review queue) no card is claimed and the status line says
+   why. Otherwise skip the rest of that project, or stop at the total cap.
    Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
    first and skip the caps, the hold rule and the back-off; the requests live in memory in
    `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).

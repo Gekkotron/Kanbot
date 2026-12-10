@@ -67,13 +67,15 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
     forced.chain(rest.into_iter().map(|c| (c, false))).collect()
 }
 
-/// What a run did, as the status line.
+/// What a run did, as the status line. `held`: why cards wait for the load to drop, and
+/// how many.
 fn summary(
     started: &[String],
     cancelled: &[String],
     resumed: &[String],
     blocked: &[String],
     skipped: usize,
+    held: Option<(String, usize)>,
 ) -> String {
     let mut parts = Vec::new();
     if !started.is_empty() {
@@ -90,6 +92,9 @@ fn summary(
     }
     if skipped > 0 {
         parts.push(format!("{skipped} card(s) skipped"));
+    }
+    if let Some((why, n)) = held.filter(|(_, n)| *n > 0) {
+        parts.push(format!("{why} ({n} card(s) waiting)"));
     }
     if parts.is_empty() {
         "nothing to start".into()
@@ -133,10 +138,17 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         Vec::new()
     });
     let high = high_candidates(&projects);
+    // While the machine is overloaded only forced starts go (crate::load).
+    let hold = ctx.load.check(&settings).map(|h| h.text());
+    let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
     let (mut started, mut skipped, mut error) = (Vec::new(), 0, None);
     for (cand, forced) in ordered(ctx, queue(&projects)) {
+        if !forced && hold.is_some() {
+            held += 1;
+            continue;
+        }
         if !forced && closed_projects.contains(&cand.project_id) {
             continue;
         }
@@ -194,7 +206,14 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         }
     }
     PassResult {
-        result: summary(&started, &cancelled, &resumed, &blocked, skipped),
+        result: summary(
+            &started,
+            &cancelled,
+            &resumed,
+            &blocked,
+            skipped,
+            hold.map(|h| (h, held)),
+        ),
         error,
     }
 }
@@ -205,6 +224,9 @@ mod backoff_tests;
 #[cfg(test)]
 #[path = "dispatch_forced_tests.rs"]
 mod forced_tests;
+#[cfg(test)]
+#[path = "dispatch_load_tests.rs"]
+mod load_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;

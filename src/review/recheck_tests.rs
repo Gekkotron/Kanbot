@@ -231,6 +231,7 @@ fn without_a_github_user_the_note_says_so_once() {
             fx.hub.clone(),
             cfg,
             fx.dir.path().join("att"),
+            crate::load::LoadGate::idle(),
         )
     };
     let id = blocked_pr_card(&fx, REVIEW_ACTOR, TIMEOUT);

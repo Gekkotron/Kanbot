@@ -8,8 +8,10 @@ use tempfile::TempDir;
 use super::{AutopilotConfig, Ctx, SeCache};
 use crate::domain::worker::WorkerState;
 use crate::ext::FakeCmd;
+use crate::ext::load::FakeLoad;
 use crate::hooks::Hooks;
 use crate::live::ws::Hub;
+use crate::load::LoadGate;
 use crate::store::projects::{self, NewProject, ProjectPatch};
 use crate::store::task_ops::{self, NewTask};
 use crate::store::workers::{self, NewWorker};
@@ -33,6 +35,8 @@ pub struct Fixture {
     pub ctx: Ctx,
     pub fake: Arc<FakeCmd>,
     pub hooks: Arc<RecordingHooks>,
+    /// The machine's load as the gate reads it: 0 on 8 CPUs unless a test sets it.
+    pub load: Arc<FakeLoad>,
 }
 
 impl Fixture {
@@ -52,12 +56,14 @@ impl Fixture {
         tweak(&mut cfg);
         let fake = Arc::new(FakeCmd::new());
         let hooks = Arc::new(RecordingHooks::default());
-        let ctx = Self::ctx(store, &fake, &hooks, Arc::new(cfg), &dir);
+        let load = Arc::new(FakeLoad::new(Some(0.0), 8));
+        let ctx = Self::ctx(store, &fake, &hooks, &load, Arc::new(cfg), &dir);
         Fixture {
             dir,
             ctx,
             fake,
             hooks,
+            load,
         }
     }
 
@@ -65,14 +71,16 @@ impl Fixture {
         store: Store,
         fake: &Arc<FakeCmd>,
         hooks: &Arc<RecordingHooks>,
+        load: &Arc<FakeLoad>,
         cfg: Arc<AutopilotConfig>,
         dir: &TempDir,
     ) -> Ctx {
+        let hub = Hub::new();
         Ctx {
             store,
             cmd: fake.clone(),
             cfg,
-            hub: Hub::new(),
+            hub: hub.clone(),
             hooks: hooks.clone(),
             att_dir: dir.path().join("attachments"),
             se_cache: Arc::new(SeCache::default()),
@@ -80,6 +88,7 @@ impl Fixture {
             forced: Arc::default(),
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
+            load: Arc::new(LoadGate::new(load.clone(), hub)),
         }
     }
 
@@ -94,7 +103,7 @@ impl Fixture {
         )
         .expect("reopen store");
         let cfg = self.ctx.cfg.clone();
-        self.ctx = Self::ctx(store, &self.fake, &self.hooks, cfg, &self.dir);
+        self.ctx = Self::ctx(store, &self.fake, &self.hooks, &self.load, cfg, &self.dir);
     }
 
     /// A card in project `default`.

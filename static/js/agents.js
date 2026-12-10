@@ -3,6 +3,7 @@
 import { catchUpBoard } from "./board.js";
 import { $, $$, state, api, toast, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
+import { holdTitle, holdNotice } from "./hold.js";
 
 // ----------------------------------------------------------- Agents panel
 
@@ -25,9 +26,14 @@ export function renderAgentsButton(data) {
   const needs = c.needs_me || 0;
   const st = needs > 0 ? "needs" : n > 0 ? "running" : "idle";
   btn.dataset.state = st;
+  const held = holdTitle(data.hold);
+  btn.dataset.held = held ? "1" : "";
   btn.querySelector(".agents-btn__label").textContent =
-    st === "needs" ? `${needs} needs you` : st === "running" ? `${n} running` : "idle";
-  btn.setAttribute("aria-label", `Running agents: ${n}` + (needs ? `, ${needs} need you` : ""));
+    (st === "needs" ? `${needs} needs you` : st === "running" ? `${n} running` : "idle") +
+    (held ? " \u00b7 held" : "");
+  btn.title = held || "Running agents";
+  btn.setAttribute("aria-label", `Running agents: ${n}` + (needs ? `, ${needs} need you` : "") +
+    (held ? `. ${held}` : ""));
 }
 
 export function agentsRowAttrs(projectId, taskId) {
@@ -42,6 +48,8 @@ export function renderAgentsPanel(data) {
   }
   const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   const parts = [];
+  const notice = holdNotice(data.hold);
+  if (notice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(notice)}</div>`);
 
   const ws = data.workers || [];
   parts.push(`<section class="agents__sec"><h3>Workers</h3>` + (ws.length ? ws.map((w) => {
