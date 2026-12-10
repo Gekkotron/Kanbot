@@ -306,15 +306,18 @@ fn an_unreachable_se_stops_the_pass_at_the_first_card() {
             )
         })
         .unwrap();
+    // the preflight gets an answer, then `se` goes down: the probe after the first failure
+    // confirms it
+    s.f.fake
+        .once("/fake/bin/se agents list", CmdOutput::ok("{}"));
     s.f.fake.on(
-        "/fake/bin/se agents list --worktree /work/",
+        "/fake/bin/se agents list",
         CmdOutput {
             code: Some(4),
             stdout: r#"{"error":{"code":"transport","message":"could not verify app instance PID 7: could not read response headers"}}"#.into(),
             ..Default::default()
         },
     );
-    s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
     let msg = run_sync(&s.f.ctx);
     assert_eq!(
         worktree_lists(&s),
@@ -377,6 +380,47 @@ fn a_se_error_about_one_card_lets_the_others_sync() {
     assert!(
         msg.starts_with(&format!(
             "synced 1 card(s); 1 failed (first: {}: se agents list failed (2): unknown agent)",
+            s.card
+        )),
+        "{msg}"
+    );
+    let st =
+        s.f.ctx
+            .store
+            .read(|c| agent_status::get(c, &b))
+            .unwrap()
+            .unwrap();
+    assert_eq!(st.state, "working");
+}
+
+#[test]
+fn a_timeout_on_one_card_lets_the_others_sync_while_se_still_answers() {
+    let s = setup();
+    let b = second_card(&s, "b", "/work/wt-2");
+    // one hung agent: its call runs out of time, but `se` keeps answering for the rest
+    s.f.fake.on(
+        &format!("/fake/bin/se agents list --worktree {}", s.wt),
+        CmdOutput {
+            code: None,
+            timed_out: true,
+            ..Default::default()
+        },
+    );
+    s.f.fake.on(
+        "/fake/bin/se agents list --worktree /work/wt-2",
+        agents("working", "t:2"),
+    );
+    s.f.fake.on(
+        "/fake/bin/se agent read --worktree /work/wt-2",
+        read("busy"),
+    );
+    s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
+    s.f.fake.missing("gh");
+    let msg = run_sync(&s.f.ctx);
+    assert_eq!(worktree_lists(&s), 2, "the later card is still asked");
+    assert!(
+        msg.starts_with(&format!(
+            "synced 1 card(s); 1 failed (first: {}: se agents list failed (signal): timed out)",
             s.card
         )),
         "{msg}"

@@ -27,6 +27,7 @@ pub fn tool_path(se_bin: &Path) -> String {
 }
 
 pub use super::se_agent::{SeAgent, parse_agents, pick_agent};
+pub use super::se_errors::{is_refusal, is_timeout, is_transient, is_unreachable};
 
 /// Every dict with `id`, `project_id` and `path` in a `se workspace list --json` answer.
 pub fn workspace_items(data: &Value) -> Vec<Value> {
@@ -224,6 +225,21 @@ impl<'a> Se<'a> {
         }
     }
 
+    /// After a call failed with an [`is_unreachable`] error: whether super.engineering itself
+    /// is down, so the [`Se::probe`] call fails too or answers with a transport error. A
+    /// probe that answers, even with another error, says the failure was about one card (a
+    /// hung agent timing out).
+    pub fn still_down(&self, root: &Path) -> bool {
+        let root = root.to_string_lossy();
+        let args = ["agents", "list", "--worktree", &root];
+        match self.exec(&args, &["--output", "json"], AGENT_TIMEOUT) {
+            Ok(reply) if reply.json.as_ref().is_some_and(Value::is_object) => {
+                !reply.out.success() && is_unreachable(&Self::failure(&args, &reply))
+            }
+            _ => true,
+        }
+    }
+
     /// The worker in `worktree` (see [`pick_agent`]); `None` when there is no workspace.
     pub fn agent(
         &self,
@@ -361,47 +377,6 @@ impl<'a> Se<'a> {
             _ => Err(Self::failure(&args, &reply)),
         }
     }
-}
-
-/// Whether a failed `se` call says that `se` itself refuses or is unavailable (text with
-/// `forbidden`, `permission` or `unavailable`), as opposed to one card's start failing: no
-/// card can start until that is fixed. Not the exit code: `se` exits 3 for a refusal and
-/// for a conflict (a worktree name that already exists) alike.
-pub fn is_refusal(error: &str) -> bool {
-    let low = error.to_lowercase();
-    ["forbidden", "permission", "unavailable"]
-        .iter()
-        .any(|w| low.contains(w))
-}
-
-/// Whether a failed `se` call is a passing hiccup worth trying again: the app's socket or
-/// instance check failed, the connection broke, or the call timed out. Not a refusal of the
-/// work itself (dirty, unpushed, not found).
-pub fn is_transient(error: &str) -> bool {
-    let low = error.to_lowercase();
-    [
-        "could not configure socket",
-        "could not verify app instance",
-        "connection refused",
-        "connection reset",
-        "broken pipe",
-        "timed out",
-    ]
-    .iter()
-    .any(|w| low.contains(w))
-}
-
-/// Whether a failed `se` call says that super.engineering itself stopped answering (a
-/// transient transport error, or `se` not runnable), so every later call this pass would fail
-/// the same way. Only `se` errors count: a `gh` timeout says nothing about `se`.
-pub fn is_unreachable(error: &str) -> bool {
-    error.starts_with("se not runnable") || (error.starts_with("se ") && is_transient(error))
-}
-
-/// Whether a failed `se` call ran out of time. Such a call may have done its work before it
-/// was killed (a launch may have started the agent), so it is not simply run again.
-pub fn is_timeout(error: &str) -> bool {
-    error.to_lowercase().contains("timed out")
 }
 
 #[cfg(test)]

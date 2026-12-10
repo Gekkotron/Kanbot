@@ -317,8 +317,9 @@ pub fn run_sync(ctx: &Ctx) -> String {
     let gh = ctx.gh();
     let mut synced = 0;
     let mut failed: Vec<(&str, String)> = Vec::new();
-    // The first error saying `se` stopped answering: the open cards after it wait for the
-    // next pass instead of each waiting for its own `se` call to fail.
+    // The first error saying `se` stopped answering, confirmed by a second probe: the open
+    // cards after it wait for the next pass instead of each waiting for its own `se` call to
+    // fail. Without the probe, one hung agent timing out would hold back every later card.
     let mut down: Option<String> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for w in &tracked {
@@ -326,7 +327,7 @@ pub fn run_sync(ctx: &Ctx) -> String {
             Ok(Outcome::Synced) => synced += 1,
             Ok(Outcome::Untouched) => {}
             Ok(Outcome::Deferred) => skipped.push(&w.task_id),
-            Err(e) if down.is_none() && is_unreachable(&e) => {
+            Err(e) if down.is_none() && is_unreachable(&e) && se.still_down(&ctx.cfg.root) => {
                 skipped.push(&w.task_id);
                 down = Some(e);
             }

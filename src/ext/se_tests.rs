@@ -242,6 +242,39 @@ fn transport_errors_of_se_mean_it_is_unreachable() {
 }
 
 #[test]
+fn se_is_still_down_only_when_the_probe_fails_with_a_transport_error() {
+    let root = Path::new("/root");
+    let down = |out: Option<CmdOutput>| {
+        let fake = FakeCmd::new();
+        match out {
+            Some(o) => fake.on("/bin/se agents list --worktree /root", o),
+            None => fake.missing("/bin/se"),
+        };
+        Se::new(&fake, Path::new("/bin/se")).still_down(root)
+    };
+    // answers: the failure was about one card
+    assert!(!down(Some(CmdOutput::ok("{}"))));
+    assert!(!down(Some(CmdOutput {
+        code: Some(2),
+        stdout: r#"{"error":{"code":"not_found","message":"no workspace"}}"#.into(),
+        ..Default::default()
+    })));
+    // the app's instance check fails, the probe times out, or `se` does not run
+    assert!(down(Some(CmdOutput {
+        code: Some(4),
+        stdout: r#"{"error":{"code":"transport","message":"could not verify app instance PID 7"}}"#
+            .into(),
+        ..Default::default()
+    })));
+    assert!(down(Some(CmdOutput {
+        code: None,
+        timed_out: true,
+        ..Default::default()
+    })));
+    assert!(down(None));
+}
+
+#[test]
 fn only_a_call_that_ran_out_of_time_is_a_timeout() {
     assert!(is_timeout("se layout run failed (signal): timed out"));
     assert!(is_timeout("se layout run failed (1): Operation Timed Out"));
