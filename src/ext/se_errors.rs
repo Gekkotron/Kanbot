@@ -38,8 +38,13 @@ pub fn is_unreachable(error: &str) -> bool {
     error.starts_with("se not runnable") || (error.starts_with("se ") && is_transient(error))
 }
 
-/// Whether a failed `se` call ran out of time. Such a call may have done its work before it
-/// was killed (a launch may have started the agent), so it is not simply run again.
+/// The text [`super::se::Se`] writes when Kanbot killed `se` at its timeout.
+pub(super) const KILLED: &str = "(signal): timed out";
+
+/// Whether Kanbot killed a `se` call at its timeout. Such a call may have done its work
+/// before it was killed (a launch may have started the agent), so it is not simply run
+/// again. A `timed out` in `se`'s own error text (`connection timed out` reaching the app)
+/// is not one: `se` started nothing, and [`is_transient`] retries it.
 pub fn is_timeout(error: &str) -> bool {
-    error.to_lowercase().contains("timed out")
+    error.starts_with("se ") && error.ends_with(KILLED)
 }

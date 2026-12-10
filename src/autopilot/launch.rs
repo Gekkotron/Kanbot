@@ -6,7 +6,9 @@ use std::path::Path;
 
 use super::Ctx;
 use super::discover::ProjectInfo;
-use crate::ext::se::{AGENT_TIMEOUT, Se, is_refusal, is_timeout, is_transient, parse_created};
+use crate::ext::se::{
+    AGENT_TIMEOUT, Se, is_refusal, is_timeout, is_transient, parse_created, pick_launched,
+};
 use crate::ext::se_workspace::find_worktree;
 use crate::store::settings;
 use rusqlite::OptionalExtension;
@@ -173,21 +175,23 @@ fn run_agent(
 }
 
 /// A launch that timed out may have started the agent before `se` was killed: launching
-/// again would put a second worker in the same worktree. The worker `se` lists there is
-/// used; without one the launch failed.
+/// again would put a second worker in the same worktree. The one running agent of this card
+/// that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
+/// attempt in a reused worktree, nor another tab. Without one the launch failed.
 fn adopt(
     se: &Se<'_>,
     worktree: &str,
     label: &str,
     error: String,
 ) -> Result<serde_json::Value, String> {
-    match se.agent(worktree, None, Some(label)) {
+    let agents = se.agents(worktree).map(Option::unwrap_or_default);
+    match agents.map(|all| pick_launched(&all, label)) {
         Ok(Some(agent)) => {
             tracing::warn!("dispatch: {label}: launch timed out but the agent runs; using it");
             Ok(serde_json::json!({ "stable_target_id": agent.stable_target_id }))
         }
         Ok(None) => Err(format!(
-            "{error} (no agent in the worktree; not tried again)"
+            "{error} (no running agent of this card in the worktree; not tried again)"
         )),
         Err(list) => Err(format!(
             "{error} (its agents cannot be read: {list}; not tried again)"

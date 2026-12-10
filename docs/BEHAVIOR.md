@@ -519,30 +519,36 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
-     in a row: <error>` and releases the row `blocked`; nothing retries it. A card in back-off
+     in a row: <error>` (a card a person moved meanwhile stays put and gets that text as a
+     plain comment) and releases the row `blocked`; nothing retries it. A card in back-off
      is simply skipped: no `se` call, no claim, no comment and no history row, however many
      passes run in the window. A start that succeeds, or the block, clears its count. A
      restart forgets the back-off.
    - On failure of step two (the worktree exists): a transient `se` error (the texts of A.1.7:
      `could not configure socket`, `could not verify app instance`, `connection refused`,
-     `connection reset`, `broken pipe`) launches again in the same worktree, in the same pass,
+     `connection reset`, `broken pipe`, or `timed out` in `se`'s own error text, such as
+     `connection timed out` reaching the app) launches again in the same worktree, in the same pass,
      after 5, 10 and 20 s; the create is not repeated. Before each further try the card and the
      settings are read again: if the card left `analyst`, or the autopilot was turned off or
      paused, there is no further try, and `<error>` ends with ` (stopped after try <n>: the card
      moved to <status>)`, `(... : the card is gone)`, `(... : the autopilot was turned off)` or
      `(... : automation was paused)`.
-     A launch that `timed out` (A.1.7 lists it as transient) is never run again: `se` may have
-     started the agent before it was killed, and a second launch would put a second worker in
-     the same checkout. Kanbot reads `se agents list --worktree <path> --output json` instead:
-     the worker found there (by its label, else the first `claude` agent; A.2) is kept, and
-     the start succeeds with its `stable_target_id`. Without one, `<error>` ends with ` (no
-     agent in the worktree; not tried again)`, or ` (its agents cannot be read: <error>; not
+     A launch Kanbot killed at its 60 s timeout (`<error>` is `se layout run failed (signal):
+     timed out`, whatever `se` exited with) is never run again: `se` may have started the agent
+     before it was killed, and a second launch would put a second worker in the same checkout.
+     Kanbot reads `se agents list --worktree <path> --output json` instead: the one running
+     `claude` agent (state `working`, `idle`, `review`, or one waiting for an approval or a
+     permission) whose label starts with the card id is kept, and the start succeeds with its
+     `stable_target_id`. An exited agent of an earlier attempt, a tab with another or no label,
+     or two such agents are never kept: `<error>` then ends with ` (no running agent of this
+     card in the worktree; not tried again)`, or ` (its agents cannot be read: <error>; not
      tried again)` when the list fails.
      When the launch still fails (any other error at once, a transient one after 4 tries in a
      row, then `<error>` ends with ` (4 tries)`), the card moves to `blocked` with `autopilot:
      worktree <path> was created but the worker did not start: <error>`; the row keeps the
      worktree and is released `blocked`. A card a person moved meanwhile stays where it was
-     put (the move expects `analyst`) and its row is released `blocked` all the same. It is
+     put (the move expects `analyst`), gets the same text as a plain comment, and its row is
+     released `blocked` all the same. It is
      never retried automatically after that.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering

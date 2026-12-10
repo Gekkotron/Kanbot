@@ -81,6 +81,32 @@ pub fn pick_agent(
     }
 }
 
+/// Whether an agent's `state` says it still runs: `working`, `idle`, `review`, or waiting
+/// for an approval or a permission (the states [`pick_agent`]'s callers map, A.2). An
+/// exited, stopped or unknown agent does not.
+fn is_live(agent: &SeAgent) -> bool {
+    let low = agent.state.to_lowercase();
+    matches!(low.as_str(), "working" | "idle" | "review")
+        || low.contains("approv")
+        || low.contains("permission")
+}
+
+/// The worker a launch that timed out may have started: the one live `claude` agent whose
+/// label starts with the same card id as `label`. Never an exited agent of an earlier
+/// attempt, a tab without that label, or a guess among several.
+pub fn pick_launched(agents: &[SeAgent], label: &str) -> Option<SeAgent> {
+    let word = card_word(label)?;
+    let mut found = agents.iter().filter(|a| {
+        a.provider_key.as_deref() == Some("claude")
+            && a.label.as_deref().and_then(card_word) == Some(word)
+            && is_live(a)
+    });
+    match (found.next(), found.next()) {
+        (Some(one), None) => Some(one.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 #[path = "se_agent_tests.rs"]
 mod tests;
