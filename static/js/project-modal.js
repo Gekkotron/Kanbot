@@ -74,9 +74,16 @@ export function setMaxWorkersField(value) {
   }).catch(() => {});
 }
 
+// Auto-refill fields: the switch and its minimum (default 5).
+export function setRefillFields(on, min) {
+  $("#p-auto-refill").checked = Boolean(on);
+  $("#p-refill-min").value = min == null ? 5 : min;
+}
+
 export function openNewProj() {
   editingProjId = null;
   setMaxWorkersField(null);
+  setRefillFields(false, 5);
   $("#p-priority").value = "normal";
   $("#proj-modal-title").textContent = "New project";
   $("#btn-create-proj").textContent = "Create";
@@ -104,6 +111,7 @@ export function openEditProj(p) {
   $("#p-goal").value = p.goal || "";
   $("#p-path").value = p.path || "";
   setMaxWorkersField(p.max_workers);
+  setRefillFields(p.auto_refill, p.refill_min);
   $("#p-priority").value = p.priority || "normal";
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === p.color));
   resetSourceWizard();
@@ -131,12 +139,24 @@ export function parseMaxWorkers(raw) {
   return { value };
 }
 
-// Check the dialog before any request, in this order. Returns { maxWorkers }
+// Auto-refill minimum: a whole number from 1 to 50; empty means the default, 5.
+export function parseRefillMin(raw) {
+  const t = String(raw ?? "").trim();
+  const value = t === "" ? 5 : Number(t);
+  if (!Number.isInteger(value) || value < 1 || value > 50) {
+    return { error: "Auto-refill minimum: a whole number from 1 to 50" };
+  }
+  return { value };
+}
+
+// Check the dialog before any request, in this order. Returns { maxWorkers, refillMin }
 // when the form can be saved, else { error, focus } (focus: a selector or null).
-export function validateProjForm({ name, id, path, maxWorkersRaw, tab, selectedCount, editing }) {
+export function validateProjForm({ name, id, path, maxWorkersRaw, refillMinRaw, tab, selectedCount, editing }) {
   if (!name) return { error: "Name is required", focus: null };
   const mw = parseMaxWorkers(maxWorkersRaw);
   if (mw.error) return { error: mw.error, focus: "#p-max-workers" };
+  const rm = parseRefillMin(refillMinRaw);
+  if (rm.error) return { error: rm.error, focus: "#p-refill-min" };
   // Types new/local require a path. Otherwise the wizard does nothing and the
   // user ends up with an empty board.
   if ((tab === "new" || tab === "local") && !path) {
@@ -148,14 +168,20 @@ export function validateProjForm({ name, id, path, maxWorkersRaw, tab, selectedC
     if (!id) return { error: "ID is required", focus: null };
     if (!/^[a-z][a-z0-9-]{1,31}$/.test(id)) return { error: "ID: latin lowercase, 2-32 characters", focus: null };
   }
-  return { maxWorkers: mw.value };
+  return { maxWorkers: mw.value, refillMin: rm.value };
 }
 
 // Settings a new project gets in a second request, or null when they are the defaults.
-export function createExtraPatch(maxWorkers, priority) {
-  if (maxWorkers === null && priority === "normal") return null;
+// `refill`: { on, min } from the auto-refill fields (default off, 5).
+export function createExtraPatch(maxWorkers, priority, refill = { on: false, min: 5 }) {
+  const refillDefault = !refill.on && refill.min === 5;
+  if (maxWorkers === null && priority === "normal" && refillDefault) return null;
   const extra = { priority };
   if (maxWorkers !== null) extra.max_workers = maxWorkers;
+  if (!refillDefault) {
+    extra.auto_refill = refill.on;
+    extra.refill_min = refill.min;
+  }
   return extra;
 }
 
@@ -173,6 +199,7 @@ export async function saveProj() {
   const check = validateProjForm({
     name, id, path,
     maxWorkersRaw: $("#p-max-workers").value,
+    refillMinRaw: $("#p-refill-min").value,
     tab: activeSourceTab,
     selectedCount: activeSourceTab === "local" ? selectedFiles().length : 0,
     editing: Boolean(editingProjId),
@@ -188,6 +215,7 @@ export async function saveProj() {
   }
   const maxWorkers = check.maxWorkers;
   const priority = $("#p-priority").value;
+  const refill = { on: $("#p-auto-refill").checked, min: check.refillMin };
 
   // Save base project (create or edit)
   let savedId = editingProjId;
@@ -195,7 +223,7 @@ export async function saveProj() {
     try {
       await api("PATCH", `/api/projects/${editingProjId}`, {
         name, color, icon, path, max_workers: maxWorkers, priority,
-        description, goal,
+        description, goal, auto_refill: refill.on, refill_min: refill.min,
       });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
@@ -209,7 +237,7 @@ export async function saveProj() {
       toast(`Error: ${e.message}`, "err");
       return;
     }
-    const extra = createExtraPatch(maxWorkers, priority);
+    const extra = createExtraPatch(maxWorkers, priority, refill);
     if (extra) {
       try {
         await api("PATCH", `/api/projects/${id}`, extra);

@@ -1,14 +1,15 @@
 //! The dispatcher: starts workers for Approved cards, replacing the LLM main agent
 //! (docs/ARCHITECTURE.md, "Dispatcher"; docs/BEHAVIOR.md, A.1.8). One run is: read the
-//! projects, release workers the board no longer wants, block dead ones, then claim and
-//! start cards in pick order while the caps allow.
+//! projects, release workers the board no longer wants, block dead ones, top Approved up
+//! from agent-ready Backlog cards where a project asks for it, then claim and start cards
+//! in pick order while the caps allow.
 
 use std::collections::{HashMap, HashSet};
 
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card, start_forced};
-use super::{Ctx, PassResult, reconcile, resume};
+use super::{Ctx, PassResult, reconcile, refill, resume};
 use crate::domain::settings::Settings;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
@@ -107,6 +108,15 @@ fn summary(
     }
 }
 
+/// The run's status line with the auto-refill part first: `refilled 3 (demo 3); started …`.
+fn with_refills(refilled: Option<String>, rest: String) -> String {
+    match refilled {
+        Some(r) if rest == "nothing to start" => r,
+        Some(r) => format!("{r}; {rest}"),
+        None => rest,
+    }
+}
+
 /// One dispatcher run. Never fails: problems become the result text, and the first start
 /// that failed becomes the `error`.
 pub fn run_dispatch(ctx: &Ctx) -> PassResult {
@@ -141,6 +151,17 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         tracing::warn!("dispatch: dead worker check failed: {e}");
         Vec::new()
     });
+    // Auto-refill before the queue: a machine move into Approved wakes no dispatcher, so
+    // this run must read the Approved lists again to start the promoted cards.
+    let refilled = refill::refill(ctx, &projects);
+    let projects = if refilled.is_empty() {
+        projects
+    } else {
+        match discover(ctx, &se_map, &meta) {
+            Ok(p) => p,
+            Err(e) => return PassResult::classify(format!("error: {e}")),
+        }
+    };
     let high = high_candidates(&projects);
     // While the machine is overloaded only forced starts go (crate::load).
     // The same for the Claude usage (crate::usage), whose pace also lowers the total cap.
@@ -222,16 +243,17 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
             }
         }
     }
+    let rest = summary(
+        &started,
+        &cancelled,
+        &resumed,
+        &blocked,
+        skipped,
+        hold.map(|h| (h, held)),
+        pace.as_ref().map(|p| p.text.as_str()),
+    );
     PassResult {
-        result: summary(
-            &started,
-            &cancelled,
-            &resumed,
-            &blocked,
-            skipped,
-            hold.map(|h| (h, held)),
-            pace.as_ref().map(|p| p.text.as_str()),
-        ),
+        result: with_refills(refill::summary(&refilled), rest),
         error,
     }
 }
@@ -245,6 +267,9 @@ mod forced_tests;
 #[cfg(test)]
 #[path = "dispatch_load_tests.rs"]
 mod load_tests;
+#[cfg(test)]
+#[path = "dispatch_refill_tests.rs"]
+mod refill_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;

@@ -150,7 +150,12 @@ struct ProjectUpdate {
     priority: Option<Option<String>>,
     description: Option<String>,
     goal: Option<String>,
+    auto_refill: Option<bool>,
+    refill_min: Option<i64>,
 }
+
+/// The range of `refill_min`; a value outside is clamped, not refused.
+const REFILL_MIN: (i64, i64) = (1, 50);
 
 fn patch_from(req: ProjectUpdate) -> ApiResult<ProjectPatch> {
     if let Some(Some(n)) = req.max_workers {
@@ -190,6 +195,8 @@ fn patch_from(req: ProjectUpdate) -> ApiResult<ProjectPatch> {
         priority,
         description: req.description.map(|d| d.trim().to_string()),
         goal: req.goal.map(|g| g.trim().to_string()),
+        auto_refill: req.auto_refill,
+        refill_min: req.refill_min.map(|n| n.clamp(REFILL_MIN.0, REFILL_MIN.1)),
     })
 }
 
@@ -207,7 +214,10 @@ pub async fn update_project(
                 let after = projects::update(tx, &id, &patch)?;
                 let turned_on = after.auto_merge && before.as_ref().is_some_and(|b| !b.auto_merge);
                 let caps_changed = before.is_some_and(|b| {
-                    b.max_workers != after.max_workers || b.priority != after.priority
+                    b.max_workers != after.max_workers
+                        || b.priority != after.priority
+                        || b.auto_refill != after.auto_refill
+                        || b.refill_min != after.refill_min
                 });
                 Ok((after, turned_on, caps_changed))
             })?;

@@ -519,6 +519,15 @@
           <span class="field__hint">Empty: use the board default.</span>
         </div>
         <div class="field">
+          <label class="field__check">
+            <input type="checkbox" id="p-auto-refill" />
+            Auto-refill Approved
+          </label>
+          <label for="p-refill-min">Keep at least this many Approved cards</label>
+          <input type="number" id="p-refill-min" min="1" max="50" step="1" value="5" />
+          <span class="field__hint">When Approved drops below this number, the autopilot moves agent-ready Backlog cards to Approved: cards with acceptance criteria and a size, not assigned to <code>user</code>, with no external blocker and no open blocking card. Keep it off for projects where a person picks the work.</span>
+        </div>
+        <div class="field">
           <label for="p-priority">Priority</label>
           <select id="p-priority">
             <option value="high">High</option>

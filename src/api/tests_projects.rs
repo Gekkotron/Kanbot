@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::testutil::{Harness, keys};
 
-const PROJECT_KEYS: [&str; 16] = [
+const PROJECT_KEYS: [&str; 18] = [
     "id",
     "name",
     "color",
@@ -22,6 +22,8 @@ const PROJECT_KEYS: [&str; 16] = [
     "priority",
     "description",
     "goal",
+    "auto_refill",
+    "refill_min",
 ];
 
 #[tokio::test]
@@ -151,6 +153,48 @@ async fn patch_project_fields_and_presence_semantics() {
         (p["max_workers"].clone(), p["path"].clone()),
         (json!(null), json!(null))
     );
+}
+
+/// Auto-refill (A.1.8): off with a minimum of 5 until set; the minimum is clamped to 1..=50.
+#[tokio::test]
+async fn patch_auto_refill_and_clamped_minimum() {
+    let h = Harness::new();
+    let (_, list) = h.get("/api/projects").await;
+    let p = &list["projects"][0];
+    assert_eq!(
+        (&p["auto_refill"], &p["refill_min"]),
+        (&json!(false), &json!(5))
+    );
+    let refill = |body: serde_json::Value| async {
+        let (code, p) = h.req("PATCH", "/api/projects/default", Some(body)).await;
+        assert_eq!(code, StatusCode::OK);
+        (p["auto_refill"].clone(), p["refill_min"].clone())
+    };
+    let on = json!({"auto_refill": true, "refill_min": 8});
+    assert_eq!(refill(on).await, (json!(true), json!(8)));
+    assert_eq!(
+        refill(json!({"refill_min": 0})).await,
+        (json!(true), json!(1))
+    );
+    assert_eq!(
+        refill(json!({"refill_min": 99})).await,
+        (json!(true), json!(50))
+    );
+    assert_eq!(refill(json!({"name": "x"})).await, (json!(true), json!(50)));
+    assert_eq!(
+        refill(json!({"auto_refill": false})).await,
+        (json!(false), json!(50))
+    );
+    for bad in [
+        json!({"refill_min": 1.5}),
+        json!({"refill_min": "7"}),
+        json!({"auto_refill": "yes"}),
+    ] {
+        let (code, _) = h
+            .req("PATCH", "/api/projects/default", Some(bad.clone()))
+            .await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
 }
 
 /// The sidebar's drag-and-drop reorder: PATCH `sort_order` on each moved project, then the
