@@ -693,6 +693,15 @@ parts come from variables, not constants:
   - `pending` for 1800 s on the same head -> comment `review: waiting, CI still pending after 30
     min: <names of the checks in bucket pending, ", " joined> (re-run it on GitHub, or click
     Review & merge)`, key `builtin:review-ci-pending-comment`, once per head.
+  - Refused auto review (T-554): when the conflict or the 600 s no-checks path would submit the
+    review but it is refused, comment (actor `agent:review`) `review: auto review not started
+    (<cause>): <reason>`, cause `the PR conflicts with its base` or `no CI checks after 10 min`,
+    reason `Auto-merge is off for this project`, `automation is paused` or the `review_refusal`
+    text (`a review is already queued or running for this card`, ...); key
+    `builtin:review-auto-refused-comment`, anchor = head sha, once per head (a push can say it
+    again). Silent when the card left Testing, its PR changed or its auto review already fired
+    this stay. The sweep lists no refused card, so this covers a refusal that appears between
+    the listing and the start (a toggle, a click, a pause while `gh` runs).
   A green PR is auto-reviewed as above and never commented on.
 - Kanbot: merged on GitHub (`review/merged.rs`, `sweep_merged_prs`). A review moves a card to
   Done only when it merges the PR or finds it merged, so a PR a person merges on GitHub (the end
