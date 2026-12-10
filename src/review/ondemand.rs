@@ -40,10 +40,10 @@ impl Run<'_> {
     fn review_once(&mut self) -> Flow<()> {
         let pr = self.fresh_pr()?;
         self.reviews += 1;
+        let prompt = self.review_prompt(pr.number, None, "");
         let out = Self::claude_result(self.t.claude.review(
             self.wt(),
-            &self.url,
-            pr.number,
+            &prompt,
             &self.run_dir,
             self.reviews,
         ))?;

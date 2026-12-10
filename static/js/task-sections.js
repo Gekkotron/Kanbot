@@ -92,13 +92,21 @@ export function renderLinks(links) {
   el.innerHTML = "";
   for (const l of (links || [])) {
     const a = document.createElement("a");
-    if (l.type === "url" || l.type === "pr") a.href = l.value;
+    const href = linkHref(l);
+    if (href) a.href = href;
     a.target = "_blank";
     a.rel = "noopener";
     a.title = l.value;
     a.innerHTML = `<span class="link-type">${escapeHTML(l.type)}</span><span class="link-value">${escapeHTML(linkLabel(l))}</span>`;
     el.appendChild(a);
   }
+}
+
+// Only url and pr links are clickable, and only with an http(s) value: a link
+// value comes from an agent, and a javascript: or data: href would run in the
+// board's origin when clicked. Anything else renders as plain text.
+export function linkHref(l) {
+  return l.type === "url" || l.type === "pr" ? safeUrl(l.value) : "";
 }
 
 // GitHub PR URLs read better as owner/repo#123.

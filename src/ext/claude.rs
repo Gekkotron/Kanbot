@@ -140,18 +140,18 @@ impl<'a> Claude<'a> {
         self.model.as_deref()
     }
 
-    /// The review: reads the diff, answers with findings in the structured output.
+    /// A review with `prompt` (a full review or a re-review, `review::core`): reads the
+    /// diff, answers with findings in the structured output.
     pub fn review(
         &self,
         wt: &Path,
-        pr_url: &str,
-        number: i64,
+        prompt: &str,
         run_dir: &Path,
         n: u32,
     ) -> Result<ClaudeOut, ClaudeError> {
         let mut args = vec![
             "-p".to_string(),
-            core::review_prompt(pr_url, number),
+            prompt.to_string(),
             "--output-format".into(),
             "json".into(),
             "--json-schema".into(),
