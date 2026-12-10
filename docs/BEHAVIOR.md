@@ -678,7 +678,12 @@ HEAD:<head>`. OK -> comment `🔧 fix round N:` + commit subjects (`git log --fi
 --format=%s <old>..HEAD`). Push failure: only a line matching `^\s*! \[rejected\]` counts as a
 race: first time comment `review: push rejected (someone pushed meanwhile); re-checking` +
 refresh the checkout; second -> Block `review: push rejected twice: <tail 1500>`; non-race ->
-Block `review: push failed: <tail>`. Rounds are numbered across both budgets (`🔧 fix round 3`,
+Block `review: push failed: <tail>`. **Kanbot change:** the push and the dependency installs run
+with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
+`git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
+sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
+hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a

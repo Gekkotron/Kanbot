@@ -123,3 +123,15 @@ fn other_refusals_still_block_with_the_text() {
     );
     assert_eq!(h.called("/fake/claude"), 1);
 }
+
+#[test]
+fn a_coloured_refusal_blocks_as_plain_text() {
+    let h = Harness::new();
+    let why = "\u{1b}[31mX\u{1b}[0m Pull request is not mergeable: required checks";
+    h.world().merge = [CmdOutput::fail(1, why)].into();
+    assert_eq!(h.run(Mode::Button), 0);
+    assert_eq!(
+        h.moves()[0].1,
+        "review: merge refused: X Pull request is not mergeable: required checks"
+    );
+}

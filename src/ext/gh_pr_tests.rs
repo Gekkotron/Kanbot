@@ -201,6 +201,24 @@ fn failed_logs_keep_the_last_1500_chars_of_each_run() {
 }
 
 #[test]
+fn failed_logs_are_plain_text() {
+    let fake = FakeCmd::new();
+    fake.on("gh pr view", CmdOutput::ok(PR_JSON));
+    fake.on(
+        "gh run list",
+        CmdOutput::ok(r#"[{"databaseId":9,"conclusion":"failure","headSha":"abc1234def"}]"#),
+    );
+    fake.on(
+        "gh run view 9 --log-failed -R o/r",
+        CmdOutput::ok("test\tstep\t\u{1b}[31mFAIL\u{1b}[0m test_x\r\n"),
+    );
+    assert_eq!(
+        gh(&fake).failed_logs(URL).unwrap(),
+        "test\tstep\tFAIL test_x"
+    );
+}
+
+#[test]
 fn merge_methods_follow_the_repository_flags() {
     let fake = FakeCmd::new();
     fake.once(
