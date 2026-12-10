@@ -199,6 +199,7 @@ src/
     plan.rs               pure core of the sync: worker state, plan per card
     pr.rs                 the one pr_url resolver
     pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
+                          (the denial record the merged-PR sweep shares)
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -492,6 +493,8 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   whose PR it merges or finds merged, so a PR a person merges after `needs your merge` would
   leave its card in Testing. The 60 s sweep reads the project PR of every Testing and UAT card
   with no review job and moves the merged ones to Done; the sync's worktree cleanup follows.
+  A repository the GitHub account cannot see is read hourly, sharing the sync's memo
+  `pr_denied` (`autopilot/pr_lookup.rs`).
 - **Auto-merge dedupe** keeps `rule_firings` (`builtin:review-auto`, anchor `moved_at`).
 - **CI watch** (`review/waiting.rs`, `review/red_ci.rs`; BEHAVIOR.md, A.2.1): the auto review
   waits for green CI and the CI fix round only runs inside a review, so a PR that is not green
