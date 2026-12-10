@@ -380,6 +380,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_worker_sync_columns() {
         conn.execute_batch(
             "ALTER TABLE worker_sync DROP COLUMN resumed;
              ALTER TABLE worker_sync DROP COLUMN pr_denied;
+             ALTER TABLE workers DROP COLUMN model;
              INSERT INTO tasks (id, title, created_at, moved_at)
                VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
              INSERT INTO worker_sync (task_id, q_key) VALUES ('T-001', 'k');",
@@ -389,6 +390,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_worker_sync_columns() {
     let store = open(&path);
     assert!(cols(&store, "worker_sync").contains("resumed"));
     assert!(cols(&store, "worker_sync").contains("pr_denied"));
+    assert!(cols(&store, "workers").contains("model"));
     let (q_key, version): (String, i64) = store
         .read(|c| {
             Ok((

@@ -68,12 +68,14 @@ pub fn worktree_name(card_id: &str, short_title: &str) -> String {
     name.trim_end_matches('-').to_string()
 }
 
-/// Create the worktree, find its path and launch the agent in it.
+/// Create the worktree, find its path and launch the agent in it, on `model` (`None`: the
+/// provider's default).
 pub fn launch(
     ctx: &Ctx,
     project: &ProjectInfo,
     names: (&str, &str),
     label: &str,
+    model: Option<&str>,
     brief: &Path,
 ) -> Result<Launched, LaunchError> {
     let (Some(se_project), Some(workspace)) = (
@@ -118,7 +120,7 @@ pub fn launch(
             "worktree {name} not found in super.engineering after creating it"
         )));
     };
-    match run_agent(&se, &worktree, label, &prompt) {
+    match run_agent(&se, &worktree, model, label, &prompt) {
         Ok(answer) => Ok(Launched {
             target: parse_created(&answer).1.or(target),
             worktree,
@@ -133,12 +135,13 @@ pub fn launch(
 fn run_agent(
     se: &Se<'_>,
     worktree: &str,
+    model: Option<&str>,
     label: &str,
     prompt: &str,
 ) -> Result<serde_json::Value, String> {
     let (mut attempt, mut delay) = (1, LAUNCH_DELAY);
     loop {
-        match se.layout_run_tabs(worktree, label, prompt) {
+        match se.layout_run_tabs(worktree, model, label, prompt) {
             Ok(answer) => return Ok(answer),
             Err(e) if !is_transient(&e) => return Err(e),
             Err(e) if attempt >= LAUNCH_TRIES => return Err(format!("{e} ({attempt} tries)")),

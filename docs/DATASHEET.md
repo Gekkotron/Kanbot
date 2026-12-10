@@ -157,6 +157,8 @@ Everything is set with environment variables; the most used ones:
 | `KANBAN_GIT_NAME` · `KANBAN_GIT_EMAIL` | none | Commit identity given to workers |
 | `KANBAN_AUTOPILOT_EXCLUDE` | none | Projects the autopilot leaves alone |
 | `KANBAN_REVIEW_MAX_CONCURRENT` | `1` | Reviews running at once |
+| `KANBAN_WORKER_MODELS` | `S=haiku,M=sonnet,L=opus,XL=opus` | Worker model per card size (`off`: provider default) |
+| `KANBAN_WORKER_MODEL` | none | Worker model for a card not sized yet |
 
 The full list, with every default, is in [BEHAVIOR.md](BEHAVIOR.md) (B.2.1 and A.1.1).
 

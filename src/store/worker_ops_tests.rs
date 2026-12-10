@@ -41,6 +41,10 @@ fn launch_target_release_and_delete() {
         ),
         (Some("/wt/a"), Some("t:1"), Some("feat/a"), "T-001 Title")
     );
+    assert_eq!(w.model, None);
+    s.write(|tx| set_model(tx, id, Some("haiku"))).unwrap();
+    let w = s.read(|c| get(c, id)).unwrap().unwrap();
+    assert_eq!(w.model.as_deref(), Some("haiku"));
     assert!(
         s.write(|tx| set_target(tx, id, "/wt/a", Some("t:1"), "t:2"))
             .unwrap()

@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS workers (
     released_by       TEXT,
     worktree_cleanup  TEXT,
     cleanup_checked   TEXT,
-    gone_since        TEXT
+    gone_since        TEXT,
+    model             TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_workers_task ON workers(task_id);
 CREATE INDEX IF NOT EXISTS idx_workers_state ON workers(state);
@@ -118,6 +119,7 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     // Added to a v14 table after v14 shipped: a v14 file from an older kanbot gains it.
     add_column(&tx, "worker_sync", "resumed", "TEXT")?;
     add_column(&tx, "worker_sync", "pr_denied", "TEXT")?;
+    add_column(&tx, "workers", "model", "TEXT")?;
     bump(&tx, 14)?;
     tx.commit()?;
     Ok(())
