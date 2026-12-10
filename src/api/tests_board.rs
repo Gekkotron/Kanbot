@@ -221,6 +221,34 @@ async fn pages_serve_the_embedded_index() {
 }
 
 #[tokio::test]
+async fn the_page_inlines_every_partial() {
+    let h = Harness::new();
+    let res = h.send("GET", "/", &[], Vec::new()).await;
+    let body = super::testutil::parse(res).await;
+    let html = body.as_str().unwrap();
+    assert!(!html.contains("<!-- include "), "an include line was left");
+    // The modal ids of docs/BEHAVIOR.md, B.5.1.
+    for id in [
+        "modal",
+        "new-modal",
+        "stats-modal",
+        "agents-modal",
+        "settings-modal",
+        "proj-modal",
+    ] {
+        assert!(html.contains(&format!(r#" id="{id}""#)), "no #{id}");
+    }
+    let dir = std::path::PathBuf::from(format!("{}/static/partials", env!("CARGO_MANIFEST_DIR")));
+    let mut partials = Vec::new();
+    static_files(&dir, "", &mut partials);
+    assert!(!partials.is_empty());
+    for file in partials {
+        let text = std::fs::read_to_string(dir.join(&file)).unwrap();
+        assert!(html.contains(text.trim_end()), "{file} is not in the page");
+    }
+}
+
+#[tokio::test]
 async fn favicon_ico_is_the_embedded_icon() {
     let h = Harness::new();
     let res = h.send("GET", "/favicon.ico", &[], Vec::new()).await;
@@ -275,6 +303,7 @@ async fn static_files_are_served_unchanged() {
         let want_ct = match file.rsplit('.').next().unwrap() {
             "js" => "text/javascript",
             "css" => "text/css",
+            "html" => "text/html",
             "svg" => "image/svg+xml",
             "png" => "image/png",
             "ico" => "image/x-icon",

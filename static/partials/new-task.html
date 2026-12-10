@@ -1,0 +1,72 @@
+  <div class="modal" id="new-modal" hidden>
+    <div class="modal__backdrop"></div>
+    <div class="modal__panel">
+      <header class="modal__head">
+        <span class="task-id">New task</span>
+        <span class="chip chip--status" id="n-proj-chip">—</span>
+        <button class="btn btn--icon" data-close-new aria-label="Close">×</button>
+      </header>
+      <div class="modal__body">
+        <div class="field">
+          <div class="field__head">
+            <label for="n-title">Title</label>
+            <button type="button" class="mic" data-mic-for="n-title" data-mic-mode="quick" data-mic-rest="n-description" aria-label="Dictate the card: the first sentence is the title, the rest the description" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+          </div>
+          <input type="text" id="n-title" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label>Column</label>
+            <select id="n-status">
+              <option value="backlog">Backlog</option>
+              <option value="approved">Approved</option>
+              <option value="blocked">Blocked</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Priority</label>
+            <select id="n-priority">
+              <option value="normal">Normal</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Size</label>
+            <select id="n-size" title="Leave it to the worker: it sizes the card during analysis">
+              <option value="">Set during analysis</option>
+              <option value="S">S</option>
+              <option value="M">M</option>
+              <option value="L">L</option>
+              <option value="XL">XL</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <div class="field__head">
+            <label for="n-description">Description</label>
+            <button type="button" class="mic" data-mic-for="n-description" aria-label="Dictate into the description" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+          </div>
+          <textarea id="n-description" rows="5"></textarea>
+        </div>
+        <div class="field">
+          <label>Acceptance criteria</label>
+          <textarea id="n-acceptance" rows="3"></textarea>
+        </div>
+        <div class="field">
+          <label>Images</label>
+          <div class="images images--pending" id="n-images" hidden></div>
+          <div class="images__add">
+            <button type="button" class="btn btn--ghost" id="btn-n-add-image">Add image</button>
+            <span class="images__hint">or paste (⌘V / Ctrl+V) or drop images here</span>
+            <input type="file" id="n-image-input" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
+          </div>
+        </div>
+      </div>
+      <footer class="modal__foot">
+        <button class="btn btn--ghost" data-close-new>Cancel</button>
+        <button class="btn btn--primary" id="btn-create">Create</button>
+      </footer>
+    </div>
+  </div>
