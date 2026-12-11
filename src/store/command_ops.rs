@@ -231,6 +231,15 @@ pub fn record_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) 
     Ok(())
 }
 
+/// Forget the episode `key` recorded on the card at `anchor`.
+pub fn forget_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM rule_firings WHERE rule_key=?1 AND task_id=?2 AND anchor=?3",
+        params![key, task_id, anchor],
+    )?;
+    Ok(())
+}
+
 /// Forget every episode `key` recorded on the card, except `keep`.
 pub fn clear_firings(
     conn: &Connection,
@@ -373,5 +382,7 @@ mod tests {
         s.write(|tx| clear_firings(tx, k, "T-1", None)).unwrap();
         assert!(!fired("T-1", "b"));
         assert!(fired("T-2", "a"));
+        s.write(|tx| forget_firing(tx, k, "T-2", "a")).unwrap();
+        assert!(!fired("T-2", "a"));
     }
 }

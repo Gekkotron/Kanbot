@@ -13,6 +13,7 @@ use super::queue::{ReviewService, Submitted};
 use super::{AUTO_KEY, Mode, REVIEW_KEY};
 use crate::autopilot::discover::NO_GH_USER;
 use crate::domain::ci::ci_state_buckets;
+use crate::domain::provider::Provider;
 use crate::ext::gh::Gh;
 use crate::store::tasks::{ListQuery, Task};
 use crate::store::{Result, command_ops, projects, settings, tasks};
@@ -191,10 +192,46 @@ impl ReviewService {
         if let Some(why) = refused {
             return Ok(AutoStart::Refused(why));
         }
-        self.submit_review(&task, Mode::Auto)?;
-        self.store
-            .write(|tx| command_ops::record_firing(tx, AUTO_KEY, &task.id, &task.moved_at))?;
-        Ok(AutoStart::Submitted)
+        Ok(match self.submit_auto(&task, None)? {
+            Some(_) => AutoStart::Submitted,
+            None => AutoStart::Skipped,
+        })
+    }
+
+    /// Submit the `auto` review of `task` (with `reviewer`, when chosen) after recording its
+    /// firing for this stay in Testing, both unless it fired already (`None`). Firing first,
+    /// another sweep that reads the card in between skips it, instead of finding the job
+    /// without the firing and saying the auto review was refused (T-567). A submit that
+    /// fails forgets the firing, so a later sweep tries again.
+    pub(super) fn submit_auto(
+        &self,
+        task: &Task,
+        reviewer: Option<Provider>,
+    ) -> Result<Option<Submitted>> {
+        let (id, anchor) = (task.id.as_str(), task.moved_at.as_str());
+        let claimed = self.store.write(|tx| {
+            if command_ops::last_fired(tx, AUTO_KEY, id, anchor)?.is_some() {
+                return Ok(false);
+            }
+            command_ops::record_firing(tx, AUTO_KEY, id, anchor)?;
+            Ok(true)
+        })?;
+        if !claimed {
+            return Ok(None);
+        }
+        let submitted = self.submit_with_reviewer(
+            id,
+            &task.project_id,
+            &task.title,
+            Mode::Auto,
+            false,
+            reviewer,
+        );
+        if submitted.is_err() {
+            self.store
+                .write(|tx| command_ops::forget_firing(tx, AUTO_KEY, id, anchor))?;
+        }
+        submitted.map(Some)
     }
 
     /// `(task id, PR url)` of the cards whose CI must be read from GitHub: Testing cards of
