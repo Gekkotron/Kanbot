@@ -167,3 +167,19 @@ fn a_fallback_review_has_its_own_file_stem() {
     req.fallback = true;
     assert_eq!(req.stem(), "review-3-fallback");
 }
+
+/// T-561: every reviewer, not only Claude, is told what is never a nit.
+#[test]
+fn every_review_prompt_says_what_is_never_a_nit() {
+    let rule = crate::review::core::SEVERITY_RULE;
+    let url = "https://github.com/o/r/pull/7";
+    let diff = Path::new("/run/review-1.diff");
+    for p in [
+        agent_review_prompt(url, diff, None),
+        agent_review_prompt(url, diff, Some(&SCOPE)),
+        chat_system_prompt(false),
+        chat_system_prompt(true),
+    ] {
+        assert!(p.contains(rule), "{p}");
+    }
+}

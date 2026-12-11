@@ -151,6 +151,7 @@ merging {base} again",
             MergeOutcome::Merged => {
                 let short: String = reviewed.chars().take(7).collect();
                 self.move_done(&format!("✅ merged #{} at {short}", pr.number));
+                self.file_open_findings(pr.number);
                 Ok(true)
             }
         }

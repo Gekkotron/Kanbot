@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::scene::Scene;
 use super::world::CLAUDE;
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::followup::FollowUp;
 use crate::domain::review_usage::ReviewCall;
 use crate::domain::time::now_iso;
 use crate::ext::checkout::ReviewGit;
@@ -20,7 +21,7 @@ use crate::review::config::ReviewConfig;
 use crate::review::deps::Installer;
 use crate::review::flow::{Run, Tools};
 use crate::review::testutil::FakeClock;
-use crate::store::{Store, StoreError, projects, review_usage, task_ops, tasks};
+use crate::store::{Store, StoreError, followup, projects, review_usage, task_ops, tasks};
 
 /// The board as the review runner sees it, on the store; writes use the review actor.
 struct StoreBoard<'a> {
@@ -67,6 +68,12 @@ impl Board for StoreBoard<'_> {
         let _ = self
             .store
             .write(|tx| review_usage::insert(tx, id, call, &now_iso()));
+    }
+
+    fn followup(&self, id: &str, req: &FollowUp) -> Result<(String, bool), String> {
+        self.store
+            .write(|tx| followup::file(tx, id, req, REVIEW_ACTOR))
+            .map_err(|e| e.to_string())
     }
 }
 

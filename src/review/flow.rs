@@ -91,6 +91,9 @@ pub struct Run<'a> {
     /// for them is under way: the next review checks only the change since then (T-529).
     /// A merge round clears it.
     pub(super) rereview: Option<Rereview>,
+    /// The non-blocking findings of the last full review and the re-reviews after it: filed
+    /// as a follow-up card when the PR is merged (T-561).
+    pub(super) open_findings: Vec<core::Finding>,
     pub(super) url: String,
     pub(super) head: String,
     pub(super) repo_path: PathBuf,
@@ -133,6 +136,7 @@ impl<'a> Run<'a> {
             merge_conflict: false,
             reviewed_diff: None,
             rereview: None,
+            open_findings: Vec::new(),
             url: String::new(),
             head: String::new(),
             repo_path: PathBuf::new(),
@@ -316,6 +320,7 @@ impl<'a> Run<'a> {
                 }
             };
             self.say(&core::findings_comment(self.reviews, &findings));
+            self.keep_open_findings(rereview.is_none(), &findings);
             let must_fix = core::blocking(&findings);
             if !must_fix.is_empty() {
                 let listed = core::findings_text(&must_fix);

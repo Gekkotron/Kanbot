@@ -1,7 +1,7 @@
-// The Reviewer part of the Settings dialog (docs/BEHAVIOR.md, A.2.11). Pure helpers, so
+// The Reviewer part of the Settings dialog (docs/BEHAVIOR.md, A.2.11 and A.2.3). Pure helpers, so
 // `node --test` can import this module.
 
-const PLAIN = ["reviewer", "reviewer_model", "fixer", "fixer_model", "fallback"];
+const PLAIN = ["reviewer", "reviewer_model", "fixer", "fixer_model", "fallback", "followup_status"];
 const MODELS = new Set(["reviewer_model", "fixer_model"]);
 const KEYS = [["groq_api_key", "clear_groq"], ["nvidia_api_key", "clear_nvidia"]];
 

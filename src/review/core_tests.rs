@@ -75,8 +75,26 @@ merged. The PR head is checked out in the current directory; read the diff with 
 errors, broken edge cases, crashes, races, data loss, security problems, and violations of \
 the repo's CLAUDE.md rules. Verify each finding against the code before reporting it. \
 Report every finding in the structured output: severity 'important' for a bug that must be \
-fixed before merge, 'nit' for anything else (style, minor cleanups). An empty findings list \
-means the PR is clean. Do not edit any file and do not post anything to GitHub."
+fixed before merge, 'nit' for anything else (style, minor cleanups). Credential or \
+secret exposure, data loss and a regression of an existing behavior are never 'nit': \
+report them as 'important', so a fix round handles them. An empty findings list means the \
+PR is clean. Do not edit any file and do not post anything to GitHub."
+    );
+}
+
+/// T-561: findings left as nits are merged as they are, so the review prompts say which
+/// ones may never be nits.
+#[test]
+fn every_claude_review_prompt_says_what_is_never_a_nit() {
+    let full = review_prompt("https://github.com/o/r/pull/7", 7);
+    let again = rereview_prompt("https://github.com/o/r/pull/7", 7, "a", "b", "[nit] x — y");
+    for p in [full, again] {
+        assert!(p.contains(SEVERITY_RULE), "{p}");
+    }
+    assert_eq!(
+        SEVERITY_RULE,
+        "Credential or secret exposure, data loss and a regression of an existing behavior \
+are never 'nit': report them as 'important', so a fix round handles them."
     );
 }
 

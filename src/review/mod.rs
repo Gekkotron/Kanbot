@@ -19,6 +19,7 @@ pub mod deps;
 pub mod described;
 pub mod fix;
 pub mod flow;
+mod followup;
 pub mod hooks;
 mod job_env;
 pub mod manual;

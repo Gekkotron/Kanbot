@@ -18,6 +18,7 @@ pub mod blockers;
 pub mod claim;
 pub mod command_ops;
 pub mod comment_edit;
+pub mod followup;
 pub mod history;
 pub mod import;
 pub mod jobs;

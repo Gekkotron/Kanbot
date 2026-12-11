@@ -75,6 +75,13 @@
             </select>
           </div>
           <div class="field">
+            <label for="s-followup">Findings still open at merge</label>
+            <select id="s-followup">
+              <option value="backlog">File a follow-up card in Backlog</option>
+              <option value="approved">File a follow-up card in Approved</option>
+            </select>
+          </div>
+          <div class="field">
             <label for="s-groq-key">Groq API key</label>
             <div><input type="password" id="s-groq-key" autocomplete="off" />
               <button type="button" class="btn btn--ghost" id="btn-groq-clear">Clear</button></div>

@@ -146,12 +146,13 @@ src/
     runner.rs             Actions jobs that compete for the same runner OS
     settings.rs           board-wide settings: ints stored as text
     provider.rs           review providers (claude, codex, gemini, groq, nvidia), fallback
-    review_settings.rs    reviewer, fixer, fallback and API keys: text rows of `settings`
+    review_settings.rs    reviewer, fixer, fallback, follow-up column and API keys: text rows of `settings`
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
     usage.rs              usage gate rules: hold, the agent cap's text, the usage answer parsed
     review_usage.rs       the tokens of one review-runner claude call: checks, log line
+    followup.rs           the follow-up card of findings open at merge: request, title, text
     usage_forecast.rs     usage forecast: burn rate, forecast at the reset, the agent cap controller
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
@@ -181,6 +182,7 @@ src/
     import.rs             one-time import of the JSON worker files
     stats_rows.rs         raw facts for the statistics page
     review_usage.rs       `review_usage`: tokens per review call, card sums, top cards
+    followup.rs           files the follow-up card of a merged PR, once per PR
   api/                    axum routers
     mod.rs                `AppState`, router assembly
     errors.rs             one error type -> status + `{"detail": ...}`
@@ -201,6 +203,7 @@ src/
     agents.rs             `GET /api/agents`: worker slots and board jobs
     review.rs             `POST /api/tasks/{id}/review`
     review_usage.rs       `POST /api/tasks/{id}/review-usage`: the runner's tokens per call
+    review_followup.rs    `POST /api/tasks/{id}/review-followup`: findings open at merge
     settings_review.rs    `GET/PATCH /api/settings/review`: providers, write-only keys
     stats.rs              `GET /api/stats`
     usage.rs              `GET /api/usage`: the usage gate
@@ -286,6 +289,7 @@ src/
     fix.rs                fix rounds
     usage_log.rs          each claude call's tokens: a log line and a board row
     merge.rs              merge step and auto-merge gate
+    followup.rs           findings open at merge: kept per round, filed as one card
     deps.rs               dependency install in the PR checkout
     board.rs              REST client, as `agent:review`
     config.rs             settings from the environment
