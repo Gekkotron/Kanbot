@@ -126,8 +126,9 @@ pub fn evaluate(
 
 /// Run the `se` action. Never fails: a refused delete falls through to close, a refused
 /// close is `failed`. A delete that failed on a transient `se` error is `failed` without a
-/// close, so the cleanup is tried again (see `cleanup_retry`). A delete refused for a missing upstream is retried with `--force` when
-/// `verify` (HEAD is the PR's head commit) says the work is on GitHub; its `Err` is why not.
+/// close, so the cleanup is tried again (see `cleanup_retry`). A delete refused for a missing
+/// upstream is retried with `--force` when `verify` (HEAD is the PR's head commit) says the
+/// work is on GitHub; its `Err` is why not.
 pub fn act(
     se: &dyn Launcher,
     action: Action,

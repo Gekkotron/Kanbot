@@ -172,8 +172,8 @@ fn end_stale(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The comment with a leading `Blocked:` (any case) removed from each line, so the error line the card
-/// shows is the error itself.
+/// The comment with a leading `Blocked:` (any case) removed from each line, so the error line
+/// the card shows is the error itself.
 fn without_prefix(comment: &str) -> String {
     let strip = |l: &str| {
         let l = l.trim();

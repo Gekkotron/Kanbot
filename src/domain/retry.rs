@@ -42,8 +42,9 @@ pub const EPISODE_GAP_SECS: i64 = 2 * 3600;
 /// When try `attempt` (1-based) is due after a failure at `failed_at`.
 ///
 /// A usage limit waits for the reset (the board's `usage_reset` when its window holds the
-/// failure, that is it is after it and within 5 hours, else the reset named in the text) plus [`USAGE_RESET_GRACE_SECS`], but never
-/// less than the backoff. Other classes have only the backoff.
+/// failure, that is it is after it and within 5 hours, else the reset named in the text) plus
+/// [`USAGE_RESET_GRACE_SECS`], but never less than the backoff. Other classes have only the
+/// backoff.
 pub fn next_try_at(
     class: Class,
     attempt: u32,
