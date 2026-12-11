@@ -356,6 +356,37 @@ fn the_estimate_survives_a_five_hour_reset() {
     assert_eq!(
         fc.cap,
         Some(4),
-        "right after a reset the cap is the `of` default, still estimated"
+        "right after a reset, with no estimate from either window, the cap is the `of` default, still estimated"
+    );
+}
+
+#[test]
+fn after_a_five_hour_reset_the_week_estimate_sets_the_cap_at_once() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    // Four agents through the whole 5-hour window: the week climbs 2 %/h, 0.5 %/h per agent.
+    let week = |t: i64| 40.0 + 2.0 * hours(t);
+    let mut t = 0;
+    while t < WINDOW_SECS {
+        f.record(sample(T0 + t, 4.0 * hours(t), week(t), 4), &l, 6);
+        t += 5 * MIN;
+    }
+    // 30 s into the next 5-hour window: no 5-hour outlook yet, but the week has one.
+    let t = WINDOW_SECS + 30;
+    let mut s = sample(T0 + t, 0.0, week(t), 4);
+    s.reading.five_hour = Some(Window {
+        pct: 0.0,
+        resets_at: T0 + 2 * WINDOW_SECS,
+    });
+    f.record(s, &l, 6);
+    let fc = f.forecast(&l, 6, T0 + t).unwrap();
+    assert!(fc.five_hour.is_none());
+    let allowed = fc.week.as_ref().and_then(|o| o.allowed).unwrap();
+    assert!(allowed < 6.0, "{allowed}");
+    assert_eq!(fc.bound, Some(Kind::Week));
+    assert_eq!(
+        fc.cap,
+        Some(allowed.floor() as i64),
+        "the week estimate, not the `of` default"
     );
 }
