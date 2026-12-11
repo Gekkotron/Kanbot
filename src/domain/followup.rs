@@ -18,13 +18,18 @@ pub struct OpenFinding {
 }
 
 impl OpenFinding {
-    /// `[sev] file[:line] — summary`, as the review comments list it.
+    /// `[sev] file[:line] — summary`, as the review comments list it. A blank file is a
+    /// finding about the whole PR: `[sev] (whole PR) — summary`.
     pub fn text(&self) -> String {
-        let at = self.line.map(|l| format!(":{l}")).unwrap_or_default();
+        let place = if self.file.trim().is_empty() {
+            "(whole PR)".to_string()
+        } else {
+            let at = self.line.map(|l| format!(":{l}")).unwrap_or_default();
+            format!("{}{at}", self.file.trim())
+        };
         format!(
-            "[{}] {}{at} — {}",
+            "[{}] {place} — {}",
             self.severity.trim(),
-            self.file.trim(),
             self.summary.trim()
         )
     }
@@ -38,9 +43,14 @@ pub struct FollowUp {
     pub findings: Vec<OpenFinding>,
 }
 
-/// The number of a `https://github.com/<owner>/<repo>/pull/<n>` URL.
+/// The PR URL without the one trailing slash the review runner accepts.
+pub fn canonical_pr_url(url: &str) -> &str {
+    url.strip_suffix('/').unwrap_or(url)
+}
+
+/// The number of a `https://github.com/<owner>/<repo>/pull/<n>` URL (a trailing slash allowed).
 pub fn pr_number(url: &str) -> Option<i64> {
-    let rest = url.strip_prefix("https://github.com/")?;
+    let rest = canonical_pr_url(url).strip_prefix("https://github.com/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [owner, repo, "pull", n]
@@ -61,14 +71,24 @@ impl FollowUp {
         if self.findings.is_empty() {
             return Err(Invalid::new("findings must not be empty"));
         }
-        if self
-            .findings
-            .iter()
-            .any(|f| f.file.trim().is_empty() || f.summary.trim().is_empty())
-        {
-            return Err(Invalid::new("every finding needs a file and a summary"));
+        if self.findings.iter().all(|f| f.summary.trim().is_empty()) {
+            return Err(Invalid::new("every finding needs a summary"));
         }
         Ok(n)
+    }
+
+    /// The request as it is filed: the PR URL in canonical form, and only the findings that
+    /// have a summary (a blank summary is skipped; a blank file is a PR-wide finding).
+    pub fn filed(&self) -> FollowUp {
+        FollowUp {
+            pr_url: canonical_pr_url(&self.pr_url).to_string(),
+            findings: self
+                .findings
+                .iter()
+                .filter(|f| !f.summary.trim().is_empty())
+                .cloned()
+                .collect(),
+        }
     }
 
     /// `Review follow-up: N open finding(s) of PR #n (<parent>)`.
@@ -129,7 +149,21 @@ mod tests {
     }
 
     #[test]
-    fn a_request_needs_a_pr_url_and_findings_with_a_file_and_summary() {
+    fn the_pr_number_accepts_one_trailing_slash() {
+        assert_eq!(pr_number("https://github.com/o/r/pull/7/"), Some(7));
+        assert_eq!(pr_number("https://github.com/o/r/pull/7//"), None);
+        assert_eq!(
+            canonical_pr_url("https://github.com/o/r/pull/7/"),
+            "https://github.com/o/r/pull/7"
+        );
+        assert_eq!(
+            canonical_pr_url("https://github.com/o/r/pull/7"),
+            "https://github.com/o/r/pull/7"
+        );
+    }
+
+    #[test]
+    fn a_request_needs_a_pr_url_and_a_finding_with_a_summary() {
         let ok = follow_up(vec![finding("nit", "a.rs", Some(3), "x")]);
         assert_eq!(ok.check(), Ok(72));
         let no_findings = follow_up(vec![]);
@@ -142,10 +176,47 @@ mod tests {
             ..ok.clone()
         };
         assert!(bad_url.check().is_err());
-        let blank = follow_up(vec![finding("nit", " ", None, "x")]);
+        let blank = follow_up(vec![finding("nit", "a.rs", None, " ")]);
         assert_eq!(
             blank.check(),
-            Err(Invalid::new("every finding needs a file and a summary"))
+            Err(Invalid::new("every finding needs a summary"))
+        );
+    }
+
+    #[test]
+    fn a_blank_file_is_a_pr_wide_finding_and_is_accepted() {
+        let whole = follow_up(vec![finding("nit", "  ", Some(9), "docs typo")]);
+        assert_eq!(whole.check(), Ok(72));
+        assert_eq!(
+            whole.description(72, "T-522").lines().last(),
+            Some("Fix the real defects, each with a test; answer the others in a comment.")
+        );
+        assert!(
+            whole
+                .description(72, "T-522")
+                .contains("- [nit] (whole PR) — docs typo")
+        );
+    }
+
+    #[test]
+    fn a_finding_without_a_summary_is_skipped_and_the_others_are_filed() {
+        let req = FollowUp {
+            pr_url: "https://github.com/o/r/pull/72/".into(),
+            findings: vec![
+                finding("nit", "a.rs", None, "  "),
+                finding("nit", "", None, "kept"),
+                finding("important", "b.rs", Some(2), "also kept"),
+            ],
+        };
+        assert_eq!(req.check(), Ok(72));
+        let filed = req.filed();
+        assert_eq!(filed.pr_url, "https://github.com/o/r/pull/72");
+        assert_eq!(
+            filed.findings,
+            vec![
+                finding("nit", "", None, "kept"),
+                finding("important", "b.rs", Some(2), "also kept"),
+            ]
         );
     }
 
