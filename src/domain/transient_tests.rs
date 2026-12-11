@@ -330,8 +330,20 @@ fn strict_ignores_prose() {
         classify_strict("fixed line 429 in src/x.rs").class,
         Class::Permanent
     );
+    // a marker inside a sentence is prose, not a machine line
+    for prose in [
+        "Blocked: repeated API errors from the staging DB (connection refused); needs a human",
+        "I hit an API error while testing, so I stopped",
+        "The agent printed `API Error: Connection error.` in its log, which I could not fix",
+        "staging answered HTTP 503; needs a human",
+        "the proxy said error connecting to the db; needs a human",
+        "it returned 429 Too Many Requests twice, so I stopped",
+    ] {
+        assert_eq!(classify_strict(prose).class, Class::Permanent, "{prose}");
+    }
     for line in [
         "HTTP 503",
+        "  API Error: 529 overloaded",
         "429 Too Many Requests",
         "Claude usage limit reached",
         "error connecting to api.github.com",
