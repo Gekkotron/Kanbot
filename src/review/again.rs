@@ -7,7 +7,9 @@
 //! `moved_at` and the exit code) written when the job finishes; the 60 s sweep turns it into
 //! a new `auto` review once retry k's delay has passed, at most [`AGAIN_MAX`] times per stay
 //! in Testing. It drops the row when the card left Testing, its project left Auto-merge, its
-//! PR is gone or its PR head moved since the run ended.
+//! PR is gone or its PR head moved since the run ended. A retry whose process cannot be
+//! spawned uses its slot without a comment and is due again after the next delay, so a
+//! spawn that keeps failing ends in the give-up comment too (T-577).
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
@@ -18,7 +20,7 @@ use super::queue::{ReviewService, Submitted};
 use super::{Mode, REVIEW_KEY};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::provider::Provider;
-use crate::domain::time::parse_iso;
+use crate::domain::time::{format_iso, parse_iso};
 use crate::store::command_ops::{self, JobRow};
 use crate::store::{Result, projects, settings, task_ops, tasks};
 
@@ -34,6 +36,9 @@ pub const AGAIN_GAVE_UP_KEY: &str = "builtin:review-again-gave-up";
 /// Automatic retries per stay in Testing.
 pub const AGAIN_MAX: u32 = 3;
 const FIRST_DELAY_SECS: i64 = 10 * 60;
+/// The tail of an [`AGAIN_DUE_KEY`] anchor, in place of the exit code, after a retry whose
+/// process could not be spawned.
+const SPAWN_FAILED: &str = "spawn";
 
 /// How long after the run ended retry `k` (1-based) waits: 10, 20, then 40 minutes.
 pub fn again_delay_secs(k: u32) -> i64 {
@@ -47,6 +52,14 @@ pub fn again_reason(rc: i32) -> String {
     } else {
         format!("the review run crashed (exit {rc})")
     }
+}
+
+/// Why the run is tried again, from the tail of its [`AGAIN_DUE_KEY`] anchor.
+fn tail_reason(tail: &str) -> Option<String> {
+    if tail == SPAWN_FAILED {
+        return Some("the review process could not be started".into());
+    }
+    tail.parse::<i32>().ok().map(again_reason)
 }
 
 /// The comment of retry `k`.
@@ -74,26 +87,34 @@ fn forget(tx: &Connection, id: &str) -> Result<()> {
     command_ops::clear_firings(tx, AGAIN_HEAD_KEY, id, None)
 }
 
-/// The rows of the card's ended run (`(key, anchor, fired_at)`), to put back with
-/// [`restore`].
-type Kept = Vec<(&'static str, String, String)>;
+/// The PR head rows of the card's ended run (`(anchor, fired_at)`), to put back with
+/// [`spawn_failed`].
+type Heads = Vec<(String, String)>;
 
-fn keep(tx: &Connection, id: &str) -> Result<Kept> {
-    let mut kept = Vec::new();
-    for key in [AGAIN_DUE_KEY, AGAIN_HEAD_KEY] {
-        for (_, anchor, at) in command_ops::firings(tx, key, Some(id))? {
-            kept.push((key, anchor, at));
-        }
-    }
-    Ok(kept)
+fn heads(tx: &Connection, id: &str) -> Result<Heads> {
+    Ok(command_ops::firings(tx, AGAIN_HEAD_KEY, Some(id))?
+        .into_iter()
+        .map(|(_, anchor, at)| (anchor, at))
+        .collect())
 }
 
-fn restore(tx: &Connection, id: &str, kept: &Kept) -> Result<()> {
+/// Retry `k` of stay `stay` could not spawn its process: its slot is used, not announced,
+/// and the run is due again from `now` (the next retry's delay), its PR head kept.
+fn spawn_failed(
+    tx: &Connection,
+    id: &str,
+    stay: &str,
+    k: u32,
+    heads: &Heads,
+    now: DateTime<Utc>,
+) -> Result<()> {
     forget(tx, id)?;
-    for (key, anchor, at) in kept {
-        command_ops::record_firing_at(tx, key, id, anchor, at)?;
+    command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#{k}"))?;
+    for (anchor, at) in heads {
+        command_ops::record_firing_at(tx, AGAIN_HEAD_KEY, id, anchor, at)?;
     }
-    Ok(())
+    let anchor = format!("{stay}|{SPAWN_FAILED}");
+    command_ops::record_firing_at(tx, AGAIN_DUE_KEY, id, &anchor, &format_iso(now))
 }
 
 /// The first retry of the stay `stay` not done yet, `None` when they are spent.
@@ -181,13 +202,12 @@ impl ReviewService {
     }
 
     fn again_one(&self, id: &str, anchor: &str, ended: &str, now: DateTime<Utc>) -> Result<bool> {
-        let Some((stay, rc)) = anchor
+        let Some((stay, reason)) = anchor
             .rsplit_once('|')
-            .and_then(|(s, rc)| Some((s.to_string(), rc.parse::<i32>().ok()?)))
+            .and_then(|(s, tail)| Some((s.to_string(), tail_reason(tail)?)))
         else {
             return self.drop_due(id, "unreadable");
         };
-        let reason = again_reason(rc);
         let waited = parse_iso(ended).map_or(0, |t| (now - t).num_seconds());
         let step = self.store.read(|c| self.plan_again(c, id, &stay, waited))?;
         let (url, known, k, due) = match step {
@@ -223,7 +243,7 @@ impl ReviewService {
             Some(h) if h != head => return self.drop_due(id, "its PR head moved"),
             Some(_) => {}
         }
-        self.queue_again(id, &stay, k, &reason)
+        self.queue_again(id, &stay, k, &reason, now)
     }
 
     /// Read what to do with the run of card `id` that ended `waited` s ago in stay `stay`.
@@ -287,8 +307,15 @@ impl ReviewService {
     /// Retry `k` of stay `stay`: forget the run and submit an `auto` review with the
     /// reviewer of the run that ended. The retry is recorded and announced only when the
     /// review was queued or started ([`Self::announce_retry`]); when its process could not
-    /// be spawned the run is put back as it was, still due.
-    fn queue_again(&self, id: &str, stay: &str, k: u32, reason: &str) -> Result<bool> {
+    /// be spawned the slot is used silently and the run is due again ([`spawn_failed`]).
+    fn queue_again(
+        &self,
+        id: &str,
+        stay: &str,
+        k: u32,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
         let claimed = self.store.write(|tx| {
             let anchor = format!("{stay}#{k}");
             // Done by another sweep, or a review was queued since the plan was read.
@@ -303,16 +330,16 @@ impl ReviewService {
             if task.status != "testing" || task.moved_at != stay {
                 return Ok(None);
             }
-            let kept = keep(tx, id)?;
+            let heads = heads(tx, id)?;
             forget(tx, id)?;
             let reviewer = command_ops::last_reviewer(tx, REVIEW_KEY, id)?;
             Ok(Some((
                 task,
                 reviewer.as_deref().and_then(Provider::parse),
-                kept,
+                heads,
             )))
         })?;
-        let Some((task, reviewer, kept)) = claimed else {
+        let Some((task, reviewer, heads)) = claimed else {
             return Ok(false);
         };
         let outcome = self.submit_with_reviewer(
@@ -324,8 +351,10 @@ impl ReviewService {
             reviewer,
         )?;
         if outcome == Submitted::SpawnFailed {
-            // Nothing ran: the run that ended stays due, for the next sweep.
-            self.store.write(|tx| restore(tx, id, &kept))?;
+            // Nothing ran: the slot is spent so a spawn that keeps failing ends in give_up.
+            self.store
+                .write(|tx| spawn_failed(tx, id, stay, k, &heads, now))?;
+            tracing::warn!("review again: {id}: retry {k} could not start its process");
         }
         self.announce_retry(id, stay, k, reason, outcome)
     }
