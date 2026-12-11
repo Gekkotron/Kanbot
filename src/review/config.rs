@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::autopilot::config::DEFAULT_COAUTHOR;
 use crate::config::{env_var, expand_home};
+use crate::domain::provider::{Fallback, Provider, Secret};
 
 /// Where node, package managers and claude live when the board runs without a login shell,
 /// relative to the home dir for the first one.
@@ -28,6 +29,24 @@ pub struct ReviewConfig {
     pub review_model: Option<String>,
     /// `CLAUDE_BIN`.
     pub claude_bin: Option<String>,
+    /// `KANBAN_REVIEWER`; unset or unknown is Claude.
+    pub reviewer: Provider,
+    /// `KANBAN_REVIEWER_MODEL`.
+    pub reviewer_model_env: Option<String>,
+    /// `KANBAN_FIXER`; unset, unknown or not an agent is Claude.
+    pub fixer: Provider,
+    /// `KANBAN_FIXER_MODEL`.
+    pub fixer_model_env: Option<String>,
+    /// `KANBAN_REVIEW_FALLBACK`; unset or unknown is `stop`.
+    pub fallback: Fallback,
+    /// `GROQ_API_KEY`.
+    pub groq_key: Option<Secret>,
+    /// `NVIDIA_API_KEY`.
+    pub nvidia_key: Option<Secret>,
+    /// `CODEX_BIN`.
+    pub codex_bin: Option<String>,
+    /// `GEMINI_BIN`.
+    pub gemini_bin: Option<String>,
     /// The process `PATH`.
     pub path: String,
     pub home: Option<PathBuf>,
@@ -77,6 +96,22 @@ impl ReviewConfig {
             merge_method: set("KANBAN_MERGE_METHOD"),
             review_model: set("KANBAN_REVIEW_MODEL"),
             claude_bin: set("CLAUDE_BIN"),
+            reviewer: set("KANBAN_REVIEWER")
+                .and_then(|v| Provider::parse(&v))
+                .unwrap_or(Provider::Claude),
+            reviewer_model_env: set("KANBAN_REVIEWER_MODEL"),
+            fixer: set("KANBAN_FIXER")
+                .and_then(|v| Provider::parse(&v))
+                .filter(|p| p.is_agent())
+                .unwrap_or(Provider::Claude),
+            fixer_model_env: set("KANBAN_FIXER_MODEL"),
+            fallback: set("KANBAN_REVIEW_FALLBACK")
+                .and_then(|v| Fallback::parse(&v))
+                .unwrap_or_default(),
+            groq_key: set("GROQ_API_KEY").map(Secret::new),
+            nvidia_key: set("NVIDIA_API_KEY").map(Secret::new),
+            codex_bin: set("CODEX_BIN"),
+            gemini_bin: set("GEMINI_BIN"),
             path: env("PATH").unwrap_or_default(),
             home: home.map(Path::to_path_buf),
             lang_fallback: env("LANG").is_none_or(|v| v.is_empty())
@@ -153,6 +188,27 @@ impl ReviewConfig {
     }
 }
 
+impl ReviewConfig {
+    /// The model of `p`: `set` when given, else `KANBAN_REVIEW_MODEL` for Claude, else the
+    /// provider's default (`None` for the CLIs, which pick their own).
+    pub fn model_for(&self, p: Provider, set: Option<&str>) -> Option<String> {
+        if let Some(m) = set.map(str::trim).filter(|m| !m.is_empty()) {
+            return Some(m.to_string());
+        }
+        if p == Provider::Claude {
+            return self.review_model.clone();
+        }
+        p.default_model().map(String::from)
+    }
+
+    /// The environment of codex and gemini: tool dirs first and the git identity, no token.
+    pub fn agent_env(&self) -> Vec<(String, String)> {
+        let mut env = vec![("PATH".to_string(), self.path_prefixed())];
+        env.extend(self.git_identity());
+        env
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +274,107 @@ mod tests {
         assert_eq!(c.git_identity().len(), 4);
         let env = c.claude_env("tok");
         assert_eq!(env[0], ("GH_TOKEN".into(), "tok".into()));
+    }
+
+    #[test]
+    fn provider_settings_default_to_claude_and_stop() {
+        let c =
+            ReviewConfig::from_lookup(Path::new("/d"), env(&[]), Some(Path::new("/h")), "k".into());
+        assert_eq!((c.reviewer, c.fixer), (Provider::Claude, Provider::Claude));
+        assert_eq!(c.fallback, Fallback::Stop);
+        assert_eq!(
+            (&c.reviewer_model_env, &c.fixer_model_env, &c.groq_key),
+            (&None, &None, &None)
+        );
+    }
+
+    #[test]
+    fn provider_settings_are_read_from_the_environment() {
+        let c = ReviewConfig::from_lookup(
+            Path::new("/d"),
+            env(&[
+                ("KANBAN_REVIEWER", "groq"),
+                ("KANBAN_REVIEWER_MODEL", "openai/gpt-oss-20b"),
+                ("KANBAN_FIXER", "codex"),
+                ("KANBAN_FIXER_MODEL", "gpt-x"),
+                ("KANBAN_REVIEW_FALLBACK", "fixer"),
+                ("GROQ_API_KEY", "gk"),
+                ("NVIDIA_API_KEY", "nk"),
+                ("CODEX_BIN", "/x/codex"),
+                ("GEMINI_BIN", "/x/gemini"),
+            ]),
+            Some(Path::new("/h")),
+            "k".into(),
+        );
+        assert_eq!((c.reviewer, c.fixer), (Provider::Groq, Provider::Codex));
+        assert_eq!(c.reviewer_model_env.as_deref(), Some("openai/gpt-oss-20b"));
+        assert_eq!(c.fixer_model_env.as_deref(), Some("gpt-x"));
+        assert_eq!(c.fallback, Fallback::Fixer);
+        assert_eq!(c.groq_key.as_ref().map(Secret::expose), Some("gk"));
+        assert_eq!(c.nvidia_key.as_ref().map(Secret::expose), Some("nk"));
+        let shown = format!("{c:?}");
+        assert!(
+            !shown.contains("\"gk\"") && !shown.contains("\"nk\""),
+            "{shown}"
+        );
+        assert_eq!(c.codex_bin.as_deref(), Some("/x/codex"));
+        assert_eq!(c.gemini_bin.as_deref(), Some("/x/gemini"));
+    }
+
+    #[test]
+    fn a_bad_reviewer_or_a_fixer_that_is_not_an_agent_is_claude() {
+        let c = ReviewConfig::from_lookup(
+            Path::new("/d"),
+            env(&[
+                ("KANBAN_REVIEWER", "openai"),
+                ("KANBAN_FIXER", "groq"),
+                ("KANBAN_REVIEW_FALLBACK", "claude"),
+            ]),
+            Some(Path::new("/h")),
+            "k".into(),
+        );
+        assert_eq!((c.reviewer, c.fixer), (Provider::Claude, Provider::Claude));
+        assert_eq!(c.fallback, Fallback::Stop);
+    }
+
+    #[test]
+    fn model_for_prefers_the_setting_then_claudes_env_then_the_default() {
+        let c = ReviewConfig::from_lookup(
+            Path::new("/d"),
+            env(&[("KANBAN_REVIEW_MODEL", "opus")]),
+            Some(Path::new("/h")),
+            "k".into(),
+        );
+        assert_eq!(
+            c.model_for(Provider::Claude, Some("haiku")).as_deref(),
+            Some("haiku")
+        );
+        assert_eq!(c.model_for(Provider::Claude, None).as_deref(), Some("opus"));
+        assert_eq!(c.model_for(Provider::Codex, None), None);
+        assert_eq!(
+            c.model_for(Provider::Groq, None).as_deref(),
+            Some("openai/gpt-oss-120b")
+        );
+        assert_eq!(
+            c.model_for(Provider::Groq, Some(" ")).as_deref(),
+            c.model_for(Provider::Groq, None).as_deref()
+        );
+    }
+
+    #[test]
+    fn agent_env_has_the_tool_dirs_and_identity_but_no_token() {
+        let mut c = ReviewConfig::from_lookup(
+            Path::new("/d"),
+            env(&[("PATH", "/usr/bin")]),
+            Some(Path::new("/h")),
+            "k".into(),
+        );
+        c.git_name = Some("Bot".into());
+        c.git_email = Some("b@x.test".into());
+        let e = c.agent_env();
+        assert_eq!(e[0].0, "PATH");
+        assert!(e[0].1.starts_with("/h/.local/bin:"));
+        assert!(e.iter().any(|(k, _)| k == "GIT_AUTHOR_NAME"));
+        assert!(e.iter().all(|(k, _)| k != "GH_TOKEN"));
     }
 }

@@ -17,6 +17,7 @@
   backdrop-filter: blur(2px);
 }
 
+.modal__panel:focus { outline: none; }  /* focused on open (focus trap) */
 .modal__panel {
   position: relative;
   width: min(680px, 92vw);
@@ -86,6 +87,28 @@
   color: var(--muted);
 }
 
+/* A group of fields under one heading (Settings › Reviewer): no browser frame, the heading
+   reads like a section title. */
+fieldset.field {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  gap: 8px;
+}
+
+fieldset.field > legend {
+  padding: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.field__hint a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .field .field__check {
   text-transform: none;
   letter-spacing: normal;
@@ -107,9 +130,10 @@
   padding: 8px 10px;
   border: 1px solid var(--card-line);
   border-radius: var(--radius-sm);
-  background: var(--card-bg);
+  background: var(--field-bg);
   color: var(--text);
   resize: vertical;
+  transition: border-color 0.12s, box-shadow 0.12s;
 }
 
 .field input:focus,
@@ -208,6 +232,8 @@ input.field--error {
   padding: 7px 10px;
   border: 1px solid var(--card-line);
   border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
   font: inherit;
   font-size: 13px;
 }

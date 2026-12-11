@@ -1,9 +1,12 @@
 /* The card dialog: opening, live refresh, saving, links, comments, approve, archive. */
 
 import { catchUpBoard, loadBoard } from "./board.js";
-import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage } from "./core.js";
+import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage, trapFocus, releaseFocus } from "./core.js";
 import { cancelDictation } from "./mic.js";
 import { parseTaskRoute } from "./router.js";
+import {
+  keepStatusControl, statusEventAction, statusMover, statusOptions, statusOptionsHTML,
+} from "./status-control.js";
 import { loadProjects } from "./sidebar.js";
 import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
 import { initWorkerLog, resetWorkerLog } from "./worker-log.js";
@@ -55,6 +58,15 @@ export function approveErrorText(id, err) {
   return err.message.startsWith("HTTP 409") ? `${id} was moved meanwhile, not approved` : `Error: ${err.message}`;
 }
 
+// Show status `s` in the dialog's status control.
+function paintStatus(s) {
+  const sel = $("#m-status");
+  sel.innerHTML = statusOptionsHTML(statusOptions(state.board && state.board.columns, s), s);
+  sel.value = s;
+  $("#m-status-pill").dataset.status = s;
+  delete $("#m-status-pill").dataset.pending;
+}
+
 export function archiveToast(t) {
   return t.archived_at ? `${t.id} restored to the board` : `${t.id} archived`;
 }
@@ -76,8 +88,7 @@ export async function openTaskModal(taskId) {
   $("#modal").dataset.taskId = t.id;
   $("#m-id").textContent = t.id;
   $("#m-id").title = "Copy link to this card";
-  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
-  $("#m-status").dataset.status = t.status;
+  paintStatus(t.status);
   $("#m-archived").hidden = !t.archived_at;
   $("#m-title").value = t.title || "";
   $("#m-priority").value = t.priority || "normal";
@@ -93,6 +104,7 @@ export async function openTaskModal(taskId) {
   $("#m-comment").value = "";
   syncModalPriority();
   $("#modal").hidden = false;
+  trapFocus($("#modal"));
   $(".td__body").scrollTop = 0;
   fitTitle();
   history.replaceState(history.state, "", taskUrl(t.project_id, t.id));
@@ -117,10 +129,15 @@ export async function reloadOpenTask(id) {
   const top = body.scrollTop;
   const active = document.activeElement;
   const sel = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  const status = $("#m-status");
+  const keep = keepStatusControl(state.modalTask.status, t.status, {
+    value: status.value,
+    held: "pending" in $("#m-status-pill").dataset ? status.value : moveStatus.sending(id),
+    focused: active === status,
+  });
   // Keep the editable-field baseline (assignee) so saveModal's diff stays correct.
   state.modalTask = { ...t, assignee: state.modalTask.assignee };
-  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
-  $("#m-status").dataset.status = t.status;
+  if (!keep) paintStatus(t.status);
   $("#m-archived").hidden = !t.archived_at;
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   paintTaskSections(t);
@@ -192,6 +209,51 @@ export async function approveTask() {
   await loadProjects();
 }
 
+// The status control committed a new status: the human's own move, sent without an
+// actor header like a drag, guarded by the status the dialog shows. The dialog
+// stays open with unsaved edits kept; the board catches up when it closes. The
+// dialog shows the new status as soon as the move is accepted, and a second commit
+// (a blur right after Enter, a second pick) is dropped until the reload has
+// finished, and the control shows the card's real status again (statusMover).
+const moveStatus = statusMover({
+  open: () => state.modalTask,
+  post: (t, to) =>
+    api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, { to_status: to, expected_from: t.status }),
+  paint: paintStatus,
+  reload: (id) => reloadOpenTask(id),
+  toast,
+});
+export async function moveFromModal() {
+  const t = state.modalTask;
+  const to = $("#m-status").value;
+  if (!t || to === t.status) return;
+  if (!(await moveStatus.commit(t, to))) return;
+  await loadBoard();
+  await loadProjects();
+}
+
+// Wire the status select: keyboard changes wait for Enter or blur, see statusEventAction.
+let statusKeyed = false;
+function initStatusControl() {
+  const sel = $("#m-status");
+  sel.addEventListener("pointerdown", () => { statusKeyed = false; });
+  const handle = (e) => {
+    if (e.type === "keydown" && e.key !== "Enter" && e.key !== "Escape") statusKeyed = true;
+    const action = statusEventAction(e.type, { key: e.key, keyed: statusKeyed });
+    const t = state.modalTask;
+    if (action === "hold") {
+      if (t && sel.value !== t.status) $("#m-status-pill").dataset.pending = "";
+      else delete $("#m-status-pill").dataset.pending;
+    } else if (action === "revert") {
+      if (t && sel.value !== t.status) { e.preventDefault(); e.stopPropagation(); paintStatus(t.status); }
+    } else if (action === "commit") {
+      if (e.type === "keydown" && t && sel.value !== t.status) e.preventDefault();
+      moveFromModal();
+    }
+  };
+  ["change", "keydown", "blur"].forEach((type) => sel.addEventListener(type, handle));
+}
+
 // Force the card past the worker limits: the autopilot starts it on its next run.
 export async function startNow() {
   const t = state.modalTask;
@@ -210,6 +272,7 @@ export function closeModal() {
   cancelDictation();
   const wasOpen = !$("#modal").hidden;
   $("#modal").hidden = true;
+  releaseFocus($("#modal"));
   delete $("#modal").dataset.taskId;
   // The Review menu, Force and the fix box start closed when a card opens again.
   delete $("#m-review-field").dataset.task;
@@ -286,6 +349,7 @@ export function initTaskModal() {
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
   $("#m-priority").addEventListener("change", syncModalPriority);
+  initStatusControl();
   FIT_FIELDS.forEach((sel) => $(sel).addEventListener("input", (e) => fitField(e.target)));
   // Re-fit once web fonts land (glyph widths change line breaks) and on resize.
   const refit = () => { if (!$("#modal").hidden) fitTitle(); };

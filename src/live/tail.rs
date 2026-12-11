@@ -144,33 +144,69 @@ impl Tail {
     /// Read and dispatch new rows; returns how many. Without `force` nothing is read when
     /// no other connection committed since the last poll.
     pub fn poll(&mut self, force: bool) -> Result<usize> {
+        self.poll_with(force, MAX_ROWS_PER_POLL, history::since)
+    }
+
+    /// [`Tail::poll`] reading pages with `read` (after id, limit), at most `cap` rows. The
+    /// rows read are dispatched even when a later page fails, and the cursor moves only past
+    /// dispatched rows. The database version is recorded only once every row was read, so a
+    /// failed or capped poll leaves the next unforced poll to read on.
+    pub(crate) fn poll_with(
+        &mut self,
+        force: bool,
+        cap: usize,
+        mut read: impl FnMut(&Connection, i64, i64) -> Result<Vec<HistoryRow>>,
+    ) -> Result<usize> {
         let version = self.data_version()?;
         if !force && self.last_version == Some(version) {
             return Ok(0);
         }
-        self.last_version = Some(version);
         let mut batch: Vec<HistoryRow> = Vec::new();
-        while batch.len() < MAX_ROWS_PER_POLL {
-            let rows = history::since(&self.conn, self.cursor, BATCH)?;
-            let Some(last) = rows.last() else { break };
-            self.cursor = last.id;
-            batch.extend(rows);
+        let mut cursor = self.cursor;
+        let mut drained = false;
+        let mut failed = None;
+        while batch.len() < cap {
+            match read(&self.conn, cursor, BATCH) {
+                Ok(rows) => {
+                    let Some(last) = rows.last() else {
+                        drained = true;
+                        break;
+                    };
+                    cursor = last.id;
+                    batch.extend(rows);
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
         }
+        self.dispatch(&batch);
+        self.cursor = cursor;
+        self.last_version = drained.then_some(version);
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(batch.len()),
+        }
+    }
+
+    /// Hand a batch to the hooks and the live clients.
+    fn dispatch(&self, batch: &[HistoryRow]) {
         if batch.is_empty() {
-            return Ok(0);
+            return;
         }
-        for id in review_candidates(&batch, &self.quiet_actors) {
+        for id in review_candidates(batch, &self.quiet_actors) {
             self.hooks.maybe_auto_review(id);
         }
-        if approved_in(&batch) {
+        if approved_in(batch) {
             self.hooks.wake_dispatcher();
         }
-        if answered_waiting(&batch, |id| self.agent_state(id)) {
+        if answered_waiting(batch, |id| self.agent_state(id)) {
             self.hooks.wake_sync();
         }
         if self.hub.client_count() > 0 {
             let mut cache: HashMap<String, Option<String>> = HashMap::new();
-            let msgs = live_messages(&batch, |id| {
+            let msgs = live_messages(batch, |id| {
                 cache
                     .entry(id.to_string())
                     .or_insert_with(|| self.project_of(id))
@@ -180,7 +216,6 @@ impl Tail {
                 self.hub.publish(msg);
             }
         }
-        Ok(batch.len())
     }
 
     /// Run the tail until the returned handle is aborted: a poll every `interval`, or at

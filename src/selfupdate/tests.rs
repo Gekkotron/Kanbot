@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -19,6 +20,7 @@ fn env(dir: &Path) -> UpdateEnv {
         exe: Some(dir.join("bin/kanbot")),
         home: Some(dir.join("home")),
         path: "/usr/bin:/bin".into(),
+        commit: None,
     }
 }
 
@@ -266,3 +268,56 @@ fn run_state_words() {
     assert_eq!(RunState::Done.exit_code(), Some(0));
     assert_eq!(RunState::Running.exit_code(), None);
 }
+
+#[test]
+fn an_update_restarts_the_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("logs/u.log");
+    let fake = FakeCmd::new();
+    fake.hold_detached();
+    let up = Updater::new(String::new());
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+    assert!(up.since_last(later) >= std::time::Duration::from_secs(3600));
+    up.start_auto(&fake, &test_plan(), &log).unwrap();
+    assert!(up.since_last(std::time::Instant::now()) < std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn an_automatic_update_never_truncates_a_log_written_by_hand() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("logs/u.log");
+    let fake = FakeCmd::new();
+    let up = Updater::new(String::new());
+    up.start(&fake, &test_plan(), &log).unwrap();
+    up.wait();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&log)
+        .unwrap()
+        .write_all(b"update: on branch feature, not main\n")
+        .unwrap();
+    up.start_auto(&fake, &test_plan(), &log).unwrap();
+    up.wait();
+    let text = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(!lines[0].ends_with(" by itself"), "{text}");
+    assert_eq!(lines[1], "update: on branch feature, not main");
+    assert!(
+        lines[2].starts_with("update: started ") && lines[2].ends_with(" by itself"),
+        "{text}"
+    );
+    // A log an automatic update wrote is started afresh, by either kind.
+    std::fs::write(&log, "update: started x (checkout, k) by itself\nold\n").unwrap();
+    up.start_auto(&fake, &test_plan(), &log).unwrap();
+    up.wait();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    up.start(&fake, &test_plan(), &log).unwrap();
+    up.wait();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(!text.trim_end().ends_with(" by itself"), "{text}");
+}
+
+mod hold;

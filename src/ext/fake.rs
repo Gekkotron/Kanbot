@@ -93,6 +93,11 @@ impl FakeCmd {
         self.push(prefix, Reply::Missing, false)
     }
 
+    /// The next call starting with `prefix` fails to start, once.
+    pub fn missing_once(&self, prefix: &str) -> &Self {
+        self.push(prefix, Reply::Missing, true)
+    }
+
     /// Exit code reported by commands started with `spawn_detached` (default 0).
     pub fn detached_exit(&self, code: Option<i32>) -> &Self {
         *lock(&self.detached_exit) = code;
@@ -166,13 +171,17 @@ impl Cmd for FakeCmd {
     fn spawn_detached(&self, spec: &CmdSpec, _log: &Path) -> io::Result<Detached> {
         lock(&self.calls).push(spec.clone());
         let line = spec.line();
-        let rules = lock(&self.rules);
-        if rules
+        let mut rules = lock(&self.rules);
+        let missing = rules
             .iter()
-            .any(|r| line.starts_with(&r.prefix) && matches!(r.reply, Reply::Missing))
-        {
+            .position(|r| line.starts_with(&r.prefix) && matches!(r.reply, Reply::Missing));
+        if let Some(i) = missing {
+            if rules[i].once {
+                rules.remove(i);
+            }
             return Err(io::Error::new(io::ErrorKind::NotFound, line));
         }
+        drop(rules);
         let pid = self.next_pid.fetch_add(1, Ordering::Relaxed);
         if self.hold.load(Ordering::Relaxed) {
             let (handle, tx) = Detached::pending(pid);

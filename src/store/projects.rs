@@ -30,6 +30,11 @@ pub struct Project {
     pub priority: String,
     pub description: String,
     pub goal: String,
+    /// Kanbot: the dispatcher tops Approved up from agent-ready Backlog cards
+    /// (docs/BEHAVIOR.md, A.1.8). Off by default.
+    pub auto_refill: bool,
+    /// The Approved count auto-refill keeps the project at (1..=50).
+    pub refill_min: i64,
     /// Why the autopilot cannot start workers here; set by `GET /api/projects` when the
     /// autopilot runs, absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,7 +42,7 @@ pub struct Project {
 }
 
 const COLUMNS: &str = "id, name, color, icon, sort_order, archived, created_at, path, \
-     auto_merge, max_workers, priority, description, goal";
+     auto_merge, max_workers, priority, description, goal, auto_refill, refill_min";
 
 fn from_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -57,6 +62,8 @@ fn from_row(r: &Row) -> rusqlite::Result<Project> {
         priority: r.get(10)?,
         description: r.get(11)?,
         goal: r.get(12)?,
+        auto_refill: r.get::<_, i64>(13)? != 0,
+        refill_min: r.get(14)?,
         problem: None,
     })
 }
@@ -235,6 +242,9 @@ pub struct ProjectPatch {
     pub priority: Option<String>,
     pub description: Option<String>,
     pub goal: Option<String>,
+    pub auto_refill: Option<bool>,
+    /// Stored as given; the API clamps it to 1..=50.
+    pub refill_min: Option<i64>,
 }
 
 /// Update a project; no fields returns it as it is.
@@ -272,6 +282,11 @@ pub fn update(conn: &Connection, id: &str, patch: &ProjectPatch) -> Result<Proje
                 .max_workers
                 .map(|m| m.map_or(Value::Null, Value::Integer)),
         ),
+        (
+            "auto_refill",
+            patch.auto_refill.map(|b| Value::Integer(i64::from(b))),
+        ),
+        ("refill_min", patch.refill_min.map(Value::Integer)),
     ] {
         if let Some(v) = val {
             sets.push((col, v));

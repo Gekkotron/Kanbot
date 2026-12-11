@@ -179,6 +179,33 @@ pub fn set_rc(conn: &Connection, key: &str, task_id: &str, rc: Option<i32>) -> R
     Ok(())
 }
 
+/// Remember the reviewer the last run was started with (`reviewer` in its ctx); `None` when
+/// it followed the settings. Kept until the run counter is reset.
+pub fn set_reviewer(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    reviewer: Option<&str>,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE command_runs SET last_reviewer=?3 WHERE rule_key=?1 AND task_id=?2",
+        params![key, task_id, reviewer],
+    )?;
+    Ok(())
+}
+
+/// The reviewer the card's last run was started with, when one was chosen for it.
+pub fn last_reviewer(conn: &Connection, key: &str, task_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT last_reviewer FROM command_runs WHERE rule_key=?1 AND task_id=?2",
+            [key, task_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
 /// When `key` acted on the card in episode `anchor`, if it did.
 pub fn last_fired(
     conn: &Connection,
@@ -196,10 +223,47 @@ pub fn last_fired(
 }
 
 pub fn record_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
+    record_firing_at(conn, key, task_id, anchor, &now_iso())
+}
+
+/// [`record_firing`] with the time it fired, to put back a row as it was.
+pub fn record_firing_at(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    anchor: &str,
+    at: &str,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO rule_firings (rule_key, task_id, anchor, fired_at) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT(rule_key, task_id, anchor) DO UPDATE SET fired_at=excluded.fired_at",
-        params![key, task_id, anchor, now_iso()],
+        params![key, task_id, anchor, at],
+    )?;
+    Ok(())
+}
+
+/// Every `(task_id, anchor, fired_at)` recorded under `key`, oldest first; `task_id` limits
+/// it to one card.
+pub fn firings(
+    conn: &Connection,
+    key: &str,
+    task_id: Option<&str>,
+) -> Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, anchor, fired_at FROM rule_firings WHERE rule_key=?1 \
+         AND (?2 IS NULL OR task_id=?2) ORDER BY fired_at, task_id, anchor",
+    )?;
+    let rows = stmt.query_map(params![key, task_id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Forget the episode `key` recorded on the card at `anchor`.
+pub fn forget_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM rule_firings WHERE rule_key=?1 AND task_id=?2 AND anchor=?3",
+        params![key, task_id, anchor],
     )?;
     Ok(())
 }
@@ -252,6 +316,28 @@ mod tests {
         assert_eq!(job.pid, Some(77));
         s.write(|tx| delete_job(tx, KEY, "T-2")).unwrap();
         assert!(s.read(|c| get_job(c, KEY, "T-2")).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_last_runs_reviewer_is_kept_until_the_counter_is_reset() {
+        let (_d, s) = temp_store();
+        add_task(&s, "T-1");
+        let last = || s.read(|c| last_reviewer(c, KEY, "T-1")).unwrap();
+        assert_eq!(last(), None, "no row yet");
+        s.write(|tx| {
+            bump_runs(tx, KEY, "T-1", 1)?;
+            set_reviewer(tx, KEY, "T-1", Some("claude"))
+        })
+        .unwrap();
+        assert_eq!(last().as_deref(), Some("claude"));
+        s.write(|tx| set_reviewer(tx, KEY, "T-1", None)).unwrap();
+        assert_eq!(last(), None, "a run that followed the settings");
+        s.write(|tx| {
+            set_reviewer(tx, KEY, "T-1", Some("groq"))?;
+            reset_runs(tx, KEY, "T-1")
+        })
+        .unwrap();
+        assert_eq!(last(), None, "a reset forgets it");
     }
 
     #[test]
@@ -324,5 +410,7 @@ mod tests {
         s.write(|tx| clear_firings(tx, k, "T-1", None)).unwrap();
         assert!(!fired("T-1", "b"));
         assert!(fired("T-2", "a"));
+        s.write(|tx| forget_firing(tx, k, "T-2", "a")).unwrap();
+        assert!(!fired("T-2", "a"));
     }
 }

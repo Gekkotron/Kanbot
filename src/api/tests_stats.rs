@@ -27,7 +27,8 @@ async fn an_empty_board_has_zero_totals() {
             "totals",
             "projects",
             "daily",
-            "running"
+            "running",
+            "review_tokens"
         ]
     );
     assert_eq!(body["tz"], "UTC");

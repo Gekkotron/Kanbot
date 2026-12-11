@@ -1,7 +1,7 @@
 /* The New task dialog. */
 
 import { catchUpBoard, loadBoard } from "./board.js";
-import { $, $$, state, api, toast } from "./core.js";
+import { $, $$, state, api, toast, trapFocus, releaseFocus } from "./core.js";
 import { uploadImage, clearPendingImages } from "./images.js";
 import { cancelDictation } from "./mic.js";
 import { loadProjects } from "./sidebar.js";
@@ -19,12 +19,14 @@ export function openNewModal() {
   clearPendingImages();
   $("#n-proj-chip").textContent = state.project ? state.project.name : state.projectId;
   $("#new-modal").hidden = false;
+  trapFocus($("#new-modal"));
   $("#n-title").focus();
 }
 
 export function closeNewModal() {
   cancelDictation();
   $("#new-modal").hidden = true;
+  releaseFocus($("#new-modal"));
   clearPendingImages();
   catchUpBoard();
 }

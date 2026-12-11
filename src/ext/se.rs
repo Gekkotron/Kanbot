@@ -26,7 +26,9 @@ pub fn tool_path(se_bin: &Path) -> String {
     )
 }
 
-pub use super::se_agent::{SeAgent, parse_agents, pick_agent};
+pub use super::se_agent::{SeAgent, parse_agents, pick_agent, pick_launched};
+use super::se_errors::KILLED;
+pub use super::se_errors::{is_refusal, is_timeout, is_transient, is_unreachable};
 
 /// Every dict with `id`, `project_id` and `path` in a `se workspace list --json` answer.
 pub fn workspace_items(data: &Value) -> Vec<Value> {
@@ -147,7 +149,8 @@ impl<'a> Se<'a> {
         Ok(Reply { out, json })
     }
 
-    /// A failed call's text: `se <a> <b> failed (<code>): <detail>`.
+    /// A failed call's text: `se <a> <b> failed (<code>): <detail>`, or `se <a> <b> failed
+    /// (signal): timed out` when Kanbot killed it at its timeout.
     fn failure(args: &[&str], reply: &Reply) -> String {
         let err = reply.json.as_ref().and_then(|j| j.get("error"));
         let field = |k: &str| {
@@ -155,9 +158,12 @@ impl<'a> Se<'a> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
         };
-        let raw = if reply.out.timed_out {
-            "timed out".to_string()
-        } else if let Some(d) = field("message").or_else(|| field("code")) {
+        let cmd = args[..2.min(args.len())].join(" ");
+        // Kanbot's own kill reads the same whatever `se` exited with after the SIGTERM.
+        if reply.out.timed_out {
+            return format!("se {cmd} failed {KILLED}");
+        }
+        let raw = if let Some(d) = field("message").or_else(|| field("code")) {
             d.to_string()
         } else if !reply.out.stderr.is_empty() {
             reply.out.stderr.clone()
@@ -169,10 +175,7 @@ impl<'a> Se<'a> {
             .out
             .code
             .map_or("signal".to_string(), |c| c.to_string());
-        format!(
-            "se {} failed ({code}): {detail}",
-            args[..2.min(args.len())].join(" ")
-        )
+        format!("se {cmd} failed ({code}): {detail}")
     }
 
     /// `--output json` call: `Ok(None)` when `se` says `not_found` (no such workspace).
@@ -224,6 +227,27 @@ impl<'a> Se<'a> {
         }
     }
 
+    /// After a call failed with an [`is_unreachable`] error: whether super.engineering itself
+    /// is down, so the [`Se::probe`] call fails too or answers with a transport error. A
+    /// probe that answers, even with another error, says the failure was about one card (a
+    /// hung agent timing out).
+    pub fn still_down(&self, root: &Path) -> bool {
+        let root = root.to_string_lossy();
+        let args = ["agents", "list", "--worktree", &root];
+        match self.exec(&args, &["--output", "json"], AGENT_TIMEOUT) {
+            Ok(reply) if reply.json.as_ref().is_some_and(Value::is_object) => {
+                !reply.out.success() && is_unreachable(&Self::failure(&args, &reply))
+            }
+            _ => true,
+        }
+    }
+
+    /// Every agent `se` lists in `worktree`; `None` when there is no workspace.
+    pub fn agents(&self, worktree: &str) -> Result<Option<Vec<SeAgent>>, String> {
+        let data = self.call(&["agents", "list", "--worktree", worktree])?;
+        Ok(data.as_ref().map(parse_agents))
+    }
+
     /// The worker in `worktree` (see [`pick_agent`]); `None` when there is no workspace.
     pub fn agent(
         &self,
@@ -231,10 +255,9 @@ impl<'a> Se<'a> {
         target: Option<&str>,
         label: Option<&str>,
     ) -> Result<Option<SeAgent>, String> {
-        let Some(data) = self.call(&["agents", "list", "--worktree", worktree])? else {
-            return Ok(None);
-        };
-        Ok(pick_agent(&parse_agents(&data), target, label))
+        Ok(self
+            .agents(worktree)?
+            .and_then(|all| pick_agent(&all, target, label)))
     }
 
     /// The worker's last message: `se agent read ... --last 1`.
@@ -361,34 +384,6 @@ impl<'a> Se<'a> {
             _ => Err(Self::failure(&args, &reply)),
         }
     }
-}
-
-/// Whether a failed `se` call says that `se` itself refuses or is unavailable (text with
-/// `forbidden`, `permission` or `unavailable`), as opposed to one card's start failing: no
-/// card can start until that is fixed. Not the exit code: `se` exits 3 for a refusal and
-/// for a conflict (a worktree name that already exists) alike.
-pub fn is_refusal(error: &str) -> bool {
-    let low = error.to_lowercase();
-    ["forbidden", "permission", "unavailable"]
-        .iter()
-        .any(|w| low.contains(w))
-}
-
-/// Whether a failed `se` call is a passing hiccup worth trying again: the app's socket or
-/// instance check failed, the connection broke, or the call timed out. Not a refusal of the
-/// work itself (dirty, unpushed, not found).
-pub fn is_transient(error: &str) -> bool {
-    let low = error.to_lowercase();
-    [
-        "could not configure socket",
-        "could not verify app instance",
-        "connection refused",
-        "connection reset",
-        "broken pipe",
-        "timed out",
-    ]
-    .iter()
-    .any(|w| low.contains(w))
 }
 
 #[cfg(test)]

@@ -25,6 +25,7 @@ r2d2_sqlite = "0.38.0"
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "client", "transport-io", "transport-streamable-http-server"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 rust-embed = "8.14.0"
+scheduled-thread-pool = "0.2.8"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha1 = "0.10.7"
@@ -44,6 +45,9 @@ tokio-tungstenite = "0.30.0"
 tower = "0.5.3"
 
 [profile.release]
+# Optimised for size: every process maps the same binary, and the code pages a short-lived
+# `kanbot mcp` touches are most of its resident memory (docs/ARCHITECTURE.md, goal 6).
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true

@@ -10,9 +10,11 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::queue::{ReviewService, Submitted};
+use super::red_ci::prune_red_bases;
 use super::{AUTO_KEY, Mode, REVIEW_KEY};
 use crate::autopilot::discover::NO_GH_USER;
 use crate::domain::ci::ci_state_buckets;
+use crate::domain::provider::Provider;
 use crate::ext::gh::Gh;
 use crate::store::tasks::{ListQuery, Task};
 use crate::store::{Result, command_ops, projects, settings, tasks};
@@ -20,6 +22,23 @@ use crate::store::{Result, command_ops, projects, settings, tasks};
 /// The CI state of a PR whose checks GitHub could not give: it never starts a review and
 /// never counts as "no checks".
 pub const UNREAD: &str = "unknown";
+/// Why an auto review was refused when the project is not Auto-merge.
+pub const AUTO_MERGE_OFF: &str = "Auto-merge is off for this project";
+/// Why an auto review was refused while automation is paused.
+pub const PAUSED: &str = "automation is paused";
+
+/// What [`ReviewService::start_auto_review`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum AutoStart {
+    /// A review was submitted.
+    Submitted,
+    /// The card would be reviewed but cannot be: Auto-merge off, automation paused, or a
+    /// [`ReviewService::refusal`] reason.
+    Refused(String),
+    /// Nothing to start and nothing to say: the card left Testing, its PR changed, or its
+    /// auto review already fired during this stay in Testing.
+    Skipped,
+}
 
 /// The card's PR: the agent status's `pr_url`, else the first `pr` link.
 pub fn pr_url_for(task: &Task) -> Option<String> {
@@ -116,19 +135,20 @@ impl ReviewService {
     }
 
     fn try_auto_review(&self, task_id: &str, github_ci: Option<(&str, &str)>) -> Result<bool> {
-        self.auto_review_if(task_id, |task, url| {
+        let started = self.auto_review_if(task_id, |task, url| {
             let worker_green = task
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.ci.as_deref() == Some("success"));
             worker_green || github_ci == Some((url, "success"))
-        })
+        })?;
+        Ok(started == AutoStart::Submitted)
     }
 
     /// Submit an `auto` review of the card whose current PR is `url`, on the conditions of
     /// [`Self::maybe_auto_review`] but CI: the sweep found that PR conflicting, or without
-    /// checks for long enough ([`super::waiting`]). `true` when a review was submitted.
-    pub(super) fn start_auto_review(&self, task_id: &str, url: &str) -> Result<bool> {
+    /// checks for long enough ([`super::waiting`]), which says a refusal on the card.
+    pub(super) fn start_auto_review(&self, task_id: &str, url: &str) -> Result<AutoStart> {
         self.auto_review_if(task_id, |_, current| current == url)
     }
 
@@ -137,41 +157,82 @@ impl ReviewService {
         &self,
         task_id: &str,
         ready: impl FnOnce(&Task, &str) -> bool,
-    ) -> Result<bool> {
+    ) -> Result<AutoStart> {
         let Some(task) = self.load(task_id)? else {
-            return Ok(false);
+            return Ok(AutoStart::Skipped);
         };
         if task.status != "testing" || task.archived_at.is_some() {
-            return Ok(false);
+            return Ok(AutoStart::Skipped);
         }
-        let (project, paused) = self.store.read(|c| {
+        let Some(url) = pr_url_for(&task) else {
+            return Ok(AutoStart::Skipped);
+        };
+        if !ready(&task, &url) {
+            return Ok(AutoStart::Skipped);
+        }
+        let (project, paused, refused, fired) = self.store.read(|c| {
             Ok((
                 projects::get(c, &task.project_id)?,
                 settings::current(c)?.automation_paused,
-            ))
-        })?;
-        if !project.is_some_and(|p| p.auto_merge) || paused {
-            return Ok(false);
-        }
-        let Some(url) = pr_url_for(&task) else {
-            return Ok(false);
-        };
-        if !ready(&task, &url) {
-            return Ok(false);
-        }
-        let (refused, fired) = self.store.read(|c| {
-            Ok((
                 self.refusal(c, &task)?,
                 command_ops::last_fired(c, AUTO_KEY, &task.id, &task.moved_at)?,
             ))
         })?;
-        if refused.is_some() || fired.is_some() {
-            return Ok(false);
+        let Some(project) = project else {
+            return Ok(AutoStart::Skipped);
+        };
+        if fired.is_some() {
+            return Ok(AutoStart::Skipped);
         }
-        self.submit_review(&task, Mode::Auto)?;
-        self.store
-            .write(|tx| command_ops::record_firing(tx, AUTO_KEY, &task.id, &task.moved_at))?;
-        Ok(true)
+        if !project.auto_merge {
+            return Ok(AutoStart::Refused(AUTO_MERGE_OFF.into()));
+        }
+        if paused {
+            return Ok(AutoStart::Refused(PAUSED.into()));
+        }
+        if let Some(why) = refused {
+            return Ok(AutoStart::Refused(why));
+        }
+        Ok(match self.submit_auto(&task, None)? {
+            Some(_) => AutoStart::Submitted,
+            None => AutoStart::Skipped,
+        })
+    }
+
+    /// Submit the `auto` review of `task` (with `reviewer`, when chosen) after recording its
+    /// firing for this stay in Testing, both unless it fired already (`None`). Firing first,
+    /// another sweep that reads the card in between skips it, instead of finding the job
+    /// without the firing and saying the auto review was refused (T-567). A submit that
+    /// fails forgets the firing, so a later sweep tries again.
+    pub(super) fn submit_auto(
+        &self,
+        task: &Task,
+        reviewer: Option<Provider>,
+    ) -> Result<Option<Submitted>> {
+        let (id, anchor) = (task.id.as_str(), task.moved_at.as_str());
+        let claimed = self.store.write(|tx| {
+            if command_ops::last_fired(tx, AUTO_KEY, id, anchor)?.is_some() {
+                return Ok(false);
+            }
+            command_ops::record_firing(tx, AUTO_KEY, id, anchor)?;
+            Ok(true)
+        })?;
+        if !claimed {
+            return Ok(None);
+        }
+        let submitted = self.submit_with_reviewer(
+            id,
+            &task.project_id,
+            &task.title,
+            Mode::Auto,
+            false,
+            reviewer,
+        );
+        if submitted.is_err() {
+            self.store
+                .write(|tx| command_ops::forget_firing(tx, AUTO_KEY, id, anchor))?;
+        }
+        submitted.map(Some)
     }
 
     /// `(task id, PR url)` of the cards whose CI must be read from GitHub: Testing cards of
@@ -256,6 +317,9 @@ impl ReviewService {
     }
 
     pub(super) fn sweep_github_ci_at(&self, only: Option<&str>, now: DateTime<Utc>) -> Vec<String> {
+        if let Err(e) = self.store.write(|tx| prune_red_bases(tx)) {
+            tracing::warn!("CI watch: could not prune the red bases: {e}");
+        }
         let cands = match self.github_candidates(only) {
             Ok(c) => c,
             Err(e) => {
@@ -277,6 +341,7 @@ impl ReviewService {
                 .iter()
                 .find(|(u, _, _)| *u == url)
                 .map_or((UNREAD, &[][..]), |(_, s, c)| (*s, &c[..]));
+            self.forget_red_base(&id, state);
             if self.maybe_auto_review(&id, Some((&url, state)))
                 || self.watch_pr(&gh, &id, &url, state, checks, now)
             {

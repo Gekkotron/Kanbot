@@ -1,10 +1,10 @@
 /* The Agents panel and the header status: Claude sign-in and the automation pause. */
 
 import { catchUpBoard } from "./board.js";
-import { $, $$, state, api, toast, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit } from "./core.js";
+import { $, $$, state, api, toast, refreshErrors, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit, trapFocus, releaseFocus } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
-import { usageLine, usageNotice } from "./usage.js";
+import { usageLine, usageNotice, forecastLine, sparkline } from "./usage.js";
 
 // ----------------------------------------------------------- Agents panel
 
@@ -13,7 +13,11 @@ let agentsClock = null;
 export async function loadAgents() {
   try {
     state.agents = await api("GET", "/api/agents");
-  } catch { return; }
+  } catch (e) {
+    refreshErrors.fail("Agents", e);
+    return;
+  }
+  refreshErrors.ok("Agents");
   renderAgentsButton(state.agents);
   updateRunningBadges();
   if (!$("#agents-modal").hidden) renderAgentsPanel(state.agents);
@@ -52,6 +56,8 @@ export function renderAgentsPanel(data) {
   const parts = [];
   const line = usageLine(data.usage);
   if (line) parts.push(`<div class="agents__usage">${escapeHTML(line)}</div>`);
+  const fline = forecastLine(data.usage);
+  if (fline) parts.push(`<div class="agents__forecast"><div>${escapeHTML(fline)}</div>${sparkline(data.usage)}</div>`);
   const notice = holdNotice(data.hold);
   if (notice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(notice)}</div>`);
   const unotice = usageNotice(data.usage);
@@ -103,6 +109,7 @@ export async function openAgentsPanel() {
   if (!state.agents) await loadAgents();
   renderAgentsPanel(state.agents);
   $("#agents-modal").hidden = false;
+  trapFocus($("#agents-modal"));
   clearInterval(agentsClock);
   agentsClock = setInterval(tickAgentsElapsed, 60000);
   loadAgents();
@@ -113,6 +120,7 @@ export function closeAgentsPanel() {
   clearInterval(agentsClock);
   agentsClock = null;
   $("#agents-modal").hidden = true;
+  releaseFocus($("#agents-modal"));
   catchUpBoard();
 }
 
@@ -179,7 +187,11 @@ export async function refreshAutomation() {
   try {
     const st = await api("GET", "/api/automation/status");
     state.automationPaused = !!(st.rules && st.rules.paused);
-  } catch { return; }
+  } catch (e) {
+    refreshErrors.fail("Automation status", e);
+    return;
+  }
+  refreshErrors.ok("Automation status");
   const btn = $("#btn-automation");
   btn.classList.toggle("is-paused", state.automationPaused);
   btn.textContent = state.automationPaused ? "▶" : "⏸";

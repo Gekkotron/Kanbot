@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  liveActions, debounceWait, reconnectDelay, liveDotText,
-  LIVE_DEBOUNCE_MS, LIVE_MAX_WAIT_MS,
+  liveActions, debounceWait, reconnectDelay, liveDotText, shouldPoll, connectLive,
+  LIVE_DEBOUNCE_MS, LIVE_MAX_WAIT_MS, RECONNECT_MAX_MS,
 } from "./live.js";
 
 const ctx = (over = {}) => ({ projectId: "kanbot", modalTaskId: null, settingsOpen: () => false, ...over });
@@ -60,11 +60,69 @@ test("a stream of messages cannot postpone the reload past the max wait", () => 
 });
 
 test("reconnecting backs off by doubling up to 30 s", () => {
-  assert.equal(reconnectDelay(0), 1000);
-  assert.equal(reconnectDelay(1), 2000);
-  assert.equal(reconnectDelay(4), 16000);
-  assert.equal(reconnectDelay(5), 30000);
-  assert.equal(reconnectDelay(12), 30000);
+  const top = () => 0.999999;
+  assert.equal(RECONNECT_MAX_MS, 30000);
+  assert.equal(reconnectDelay(0, top), 1000);
+  assert.equal(reconnectDelay(1, top), 2000);
+  assert.equal(reconnectDelay(4, top), 16000);
+  assert.equal(reconnectDelay(5, top), 30000);
+  assert.equal(reconnectDelay(12, top), 30000);
+});
+
+test("the reconnect delay is jittered over the upper half of each step", () => {
+  const low = () => 0;
+  assert.equal(reconnectDelay(0, low), 500);
+  assert.equal(reconnectDelay(4, low), 8000);
+  assert.equal(reconnectDelay(12, low), 15000);
+  assert.equal(reconnectDelay(4, () => 0.5), 12000);
+});
+
+test("the reconnect delay stays bounded with the real random source", () => {
+  for (let retry = 0; retry < 40; retry++) {
+    const cap = Math.min(RECONNECT_MAX_MS, 1000 * 2 ** retry);
+    for (let i = 0; i < 50; i++) {
+      const d = reconnectDelay(retry);
+      assert.ok(d >= cap / 2 && d <= cap, `retry ${retry}: ${d} outside [${cap / 2}, ${cap}]`);
+    }
+  }
+  // Tabs reconnecting after the same restart do not all pick the same delay.
+  const seen = new Set(Array.from({ length: 50 }, () => reconnectDelay(5)));
+  assert.ok(seen.size > 1);
+});
+
+test("a WebSocket that cannot be created is retried", (t) => {
+  const saved = {
+    WebSocket: globalThis.WebSocket, location: globalThis.location, document: globalThis.document,
+  };
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete globalThis[k]; else globalThis[k] = v;
+    }
+  });
+  let created = 0;
+  globalThis.WebSocket = class { constructor() { created++; throw new Error("blocked"); } };
+  Object.defineProperty(globalThis, "location", {
+    value: { protocol: "http:", host: "127.0.0.1:7777" }, configurable: true, writable: true,
+  });
+  globalThis.document = { querySelector: () => null };
+  t.mock.method(Math, "random", () => 0.999999);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  connectLive();
+  assert.equal(created, 1);
+  t.mock.timers.tick(999);
+  assert.equal(created, 1);
+  t.mock.timers.tick(1);
+  assert.equal(created, 2, "the first retry comes after the first backoff step");
+  t.mock.timers.tick(2000);
+  assert.equal(created, 3, "and keeps backing off");
+});
+
+test("the offline poll runs only while disconnected and visible", () => {
+  assert.equal(shouldPoll(false, false), true);
+  assert.equal(shouldPoll(false, true), false);
+  assert.equal(shouldPoll(true, false), false);
+  assert.equal(shouldPoll(true, true), false);
 });
 
 test("the live dot says whether updates are live or polled", () => {

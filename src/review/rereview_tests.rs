@@ -1,6 +1,12 @@
 //! Review rounds after a fix round (T-529): the next review checks the fix only, unless a
 //! merge round came in between.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::Path;
+
+use crate::domain::provider::Provider;
+use crate::ext::agent::{Agent, AgentError, AgentOut, ReviewReq};
 use crate::ext::cmd::CmdOutput;
 use crate::review::Mode;
 use crate::review::testutil::*;
@@ -103,4 +109,70 @@ fn review_only_is_always_a_full_review() {
         review_prompts(&h),
         [crate::review::core::review_prompt(URL, 7)]
     );
+}
+
+/// A re-review's `(old, new, findings)`.
+type Scope = (String, String, String);
+
+/// A Codex that reviews from the diff text and records each review it was asked for: the
+/// diff and the re-review's scope.
+struct DiffReviewer {
+    replies: RefCell<VecDeque<String>>,
+    asked: RefCell<Vec<(String, Option<Scope>)>>,
+}
+
+fn reply(text: &str) -> AgentOut {
+    AgentOut {
+        value: serde_json::from_str(text).unwrap(),
+        rc: Some(0),
+        stderr: String::new(),
+    }
+}
+
+impl Agent for DiffReviewer {
+    fn provider(&self) -> Provider {
+        Provider::Codex
+    }
+
+    fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {
+        let scope = req
+            .rereview
+            .map(|r| (r.old.to_string(), r.new.to_string(), r.findings.to_string()));
+        self.asked.borrow_mut().push((req.diff.to_string(), scope));
+        Ok(reply(&self.replies.borrow_mut().pop_front().unwrap()))
+    }
+
+    fn fix(&self, _: &Path, _: &str, _: &str, _: &Path, _: u32) -> Result<AgentOut, AgentError> {
+        Ok(reply(r#"{"result":"fixed"}"#))
+    }
+
+    fn wants_diff(&self) -> bool {
+        true
+    }
+
+    fn runner_commits(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_reviewer_given_the_diff_re_reviews_only_the_fix() {
+    let h = Harness::new();
+    h.world().status = " M a.rs\n".into();
+    let codex = DiffReviewer {
+        replies: RefCell::new([important(), CLEAN.to_string()].into()),
+        asked: RefCell::default(),
+    };
+    assert_eq!(h.run_with_agents(Mode::Button, None, &codex, &codex), 0);
+    let asked = codex.asked.borrow();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].1, None);
+    let (old, new, findings) = asked[1].1.clone().expect("a re-review");
+    assert_eq!(old, "sha1aaaaaaa");
+    assert_eq!(new, h.world().local);
+    assert_eq!(findings, BOOM);
+    let range = format!("diff --no-color --no-ext-diff {old}..{new}");
+    assert_eq!(h.called(&range), 1, "{:?}", h.calls());
+    assert_eq!(h.called("diff --no-color --no-ext-diff origin/"), 1);
+    assert!(runner_log(&h).contains("review round 2: re-review of the fix"));
 }

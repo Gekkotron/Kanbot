@@ -31,6 +31,8 @@ pub fn transient_kind(error: &str) -> Option<&'static str> {
         "connection error",
         "connection reset",
         "connection refused",
+        "connection lost",
+        "connection closed",
         "econnreset",
         "socket hang up",
         "fetch failed",
@@ -96,6 +98,11 @@ mod tests {
                 "overloaded",
             ),
             ("API Error: Connection error.", "connection"),
+            (
+                "API Error: Connection lost mid-response. The response above may be incomplete.",
+                "connection",
+            ),
+            ("API Error: connection closed by peer", "connection"),
             ("API Error: Request timed out.", "timeout"),
             (
                 r#"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#,

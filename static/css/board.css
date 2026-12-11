@@ -74,7 +74,11 @@
   border-radius: 4px;
   display: none;
 }
-.col__head:hover .col__quickadd { display: inline-flex; align-items: center; justify-content: center; }
+.col__head:hover .col__quickadd,
+.col__head:focus-within .col__quickadd { display: inline-flex; align-items: center; justify-content: center; }
+/* Keyboard focus (T-535): column titles and cards are buttons. */
+.col__title:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; border-radius: 3px; }
+.card:focus-visible { outline: 2px solid var(--red); outline-offset: 2px; }
 .col__quickadd:hover { color: var(--fg-strong); background: var(--bg-panel-2); border-color: var(--line); }
 
 /* Blocked column: recheck its cards (docs/BEHAVIOR.md, A.2.9). */

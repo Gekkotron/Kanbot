@@ -66,6 +66,9 @@ pub struct ProjectInfo {
     pub target: String,
     pub problem: Option<String>,
     pub approved: Vec<Candidate>,
+    /// Auto-refill (A.1.8 step 3): top Approved up to `refill_min` from the Backlog.
+    pub auto_refill: bool,
+    pub refill_min: i64,
 }
 
 /// Every project that is not archived and not excluded, with its Approved cards. A project
@@ -128,6 +131,8 @@ pub fn discover(
             target,
             problem,
             approved,
+            auto_refill: p.auto_refill,
+            refill_min: p.refill_min,
         });
     }
     Ok(out)

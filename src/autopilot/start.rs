@@ -325,7 +325,8 @@ fn block_half_started(
     Start::HalfStarted(format!("worktree {worktree}: {error}"))
 }
 
-/// Move the card to `blocked` and release its row `blocked` (nothing retries it).
+/// Move the card to `blocked` and release its row `blocked` (nothing retries it). A card a
+/// person moved meanwhile stays where it is, and gets the reason as a plain comment.
 fn block(ctx: &Ctx, card_id: &str, row_id: i64, comment: &str, worktree: Option<(&str, &str)>) {
     let done = ctx.store.write(|tx| {
         if let Some((worktree, label)) = worktree {
@@ -340,7 +341,10 @@ fn block(ctx: &Ctx, card_id: &str, row_id: i64, comment: &str, worktree: Option<
             None,
             Some("analyst"),
         ) {
-            Ok(()) | Err(StoreError::Conflict(_)) => {}
+            Ok(()) => {}
+            Err(StoreError::Conflict(_)) => {
+                task_ops::comment(tx, card_id, comment, AUTOPILOT_ACTOR)?
+            }
             Err(e) => return Err(e),
         }
         worker_ops::release(
@@ -360,6 +364,9 @@ fn block(ctx: &Ctx, card_id: &str, row_id: i64, comment: &str, worktree: Option<
 #[cfg(test)]
 #[path = "start_launch_tests.rs"]
 mod launch_tests;
+#[cfg(test)]
+#[path = "start_retry_tests.rs"]
+mod retry_tests;
 #[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;

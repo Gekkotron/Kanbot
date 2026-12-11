@@ -11,6 +11,7 @@ mod coverage;
 mod diff;
 mod mcp;
 mod rest;
+mod routes;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -32,6 +33,9 @@ const LOAD: &str = "Kanbot holds new workers and reviews above a load limit and 
 
 /// T-523: new work waits while the Claude usage is over a limit.
 const USAGE: &str = "Kanbot reads the Claude usage, shows it and holds or slows new work on it";
+
+/// T-546: a project can top its Approved column up from agent-ready Backlog cards.
+const REFILL: &str = "Kanbot projects carry the auto-refill switch and its minimum (A.1.8)";
 
 /// The Python note named its LLM main agent; Kanbot's workers come from the autopilot.
 const STATS_NOTE: &str = "the worker note names the autopilot instead of kanban-main";
@@ -78,6 +82,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         reason: STATS_NOTE,
     },
     Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.review_tokens",
+        reason: "Kanbot's stats list the cards whose reviews spent the most tokens in the last 24 h",
+    },
+    Allow {
         fixture: "rest/board-alpha.json",
         path: "$.body.tasks.blocked[*].blocked_reason",
         reason: "Kanbot's blocked cards carry why they are blocked (their latest move into Blocked)",
@@ -86,6 +95,56 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/board-alpha.json",
         path: "$.body.tasks.testing[*].pr_url",
         reason: "Kanbot's cards with a PR link carry its URL, for the card's next-step line",
+    },
+    Allow {
+        fixture: "rest/board.json",
+        path: "$.body.project.auto_refill",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/board.json",
+        path: "$.body.project.refill_min",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/board-alpha.json",
+        path: "$.body.project.auto_refill",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/board-alpha.json",
+        path: "$.body.project.refill_min",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/projects.json",
+        path: "$.body.projects[*].auto_refill",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/projects.json",
+        path: "$.body.projects[*].refill_min",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/projects-archived.json",
+        path: "$.body.projects[*].auto_refill",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/projects-archived.json",
+        path: "$.body.projects[*].refill_min",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "mcp/01-projects.json",
+        path: "$.response.data.projects[*].auto_refill",
+        reason: REFILL,
+    },
+    Allow {
+        fixture: "mcp/01-projects.json",
+        path: "$.response.data.projects[*].refill_min",
+        reason: REFILL,
     },
     Allow {
         fixture: "rest/projects.json",
@@ -136,6 +195,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/settings.json",
         path: "$.body.usage_pace",
         reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.auto_update",
+        reason: "Kanbot can update itself when idle and behind main",
     },
     Allow {
         fixture: "rest/agents.json",

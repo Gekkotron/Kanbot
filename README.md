@@ -60,6 +60,13 @@ columns, limits, footprint and configuration.
    Testing can be reviewed, fixed and merged for you.
 5. **You close it.** Done stays a human decision; the worker's worktree is cleaned up.
 
+**Choosing who reviews.** In Settings, pick the reviewer (Claude, Codex, Gemini, Groq or NVIDIA)
+and the fixer (Claude, Codex or Gemini). Groq and NVIDIA only read the diff, so they review but
+never fix; paste their API key in Settings (or set `GROQ_API_KEY` / `NVIDIA_API_KEY`); it is never
+shown again. Both have a free tier, but Groq's is about 8K tokens per minute, so a large diff
+follows the "When Codex, Gemini, Groq or NVIDIA cannot review" setting (a Claude limit still waits, as before): stop and say why, or review with the fixer.
+The Review & merge menu on a card can pick another reviewer for one run.
+
 ## Screenshots
 
 <table>

@@ -136,76 +136,60 @@ fn hold_ignores_a_window_that_reset() {
     assert!(hold(&r, &limits(90, 98, false), NOW).is_none());
 }
 
-#[test]
-fn projected_rules() {
-    // 2h into the window, 60% used -> 150%.
-    assert_eq!(projected(&win(60.0, 3 * 3600), NOW), Some(150.0));
-    // Grace period: 29 min in is too early, 30 min is fine.
-    assert_eq!(projected(&win(5.0, WINDOW_SECS - 29 * 60), NOW), None);
-    assert_eq!(projected(&win(5.0, WINDOW_SECS - 30 * 60), NOW), Some(50.0));
-    // Window not started yet (resets more than 5 h away).
-    assert_eq!(projected(&win(5.0, WINDOW_SECS + 60), NOW), None);
-    // Reset passed.
-    assert_eq!(projected(&win(60.0, 0), NOW), None);
-    assert_eq!(projected(&win(60.0, -10), NOW), None);
-    // Last second of the window.
-    assert!(projected(&win(60.0, 1), NOW).is_some());
+fn outlook(at_reset: f64, target: i64, burn: f64) -> Outlook {
+    Outlook {
+        pct: 50.0,
+        burn,
+        at_reset,
+        resets_at: NOW + 3600,
+        target,
+        hold_at: None,
+        allowed: Some(1.0),
+    }
+}
+
+fn fc(cap: Option<i64>, of: i64, bound: Option<Kind>) -> Forecast {
+    Forecast {
+        five_hour: Some(outlook(112.4, 90, 21.0)),
+        week: Some(outlook(101.0, 98, 1.24)),
+        cap,
+        of,
+        bound,
+        readings: Vec::new(),
+    }
 }
 
 #[test]
-fn pace_cap_text_and_value() {
-    let r = reading(Some(win(60.0, 3 * 3600)), None);
-    let c = pace_cap(4, &r, &limits(0, 0, true), NOW).unwrap();
-    assert_eq!(c.cap, 2);
-    assert_eq!(c.of, 4);
-    assert_eq!(c.projected, 150.0);
+fn pace_cap_text_names_the_window_that_sets_it() {
+    let c = pace_cap(&fc(Some(2), 4, Some(Kind::FiveHour))).unwrap();
+    assert_eq!((c.cap, c.of, c.projected), (2, 4, 112.4));
     assert_eq!(
         c.text,
-        "5-hour usage on pace for 150% (60% used, 2h00 into the window): at most 2 of 4 workers"
+        "5-hour usage on course for 112% at the reset (hold 90%, burn 21.0%/h): at most 2 of 4 agents"
+    );
+    let c = pace_cap(&fc(Some(1), 4, Some(Kind::Week))).unwrap();
+    assert_eq!(
+        c.text,
+        "weekly usage on course for 101% at the reset (hold 98%, burn 1.2%/h): at most 1 of 4 agents"
+    );
+    // A cap still stepping down after the bound went away names the 5-hour window.
+    assert!(
+        pace_cap(&fc(Some(3), 4, None))
+            .unwrap()
+            .text
+            .starts_with("5-hour")
     );
 }
 
 #[test]
-fn pace_cap_minutes_are_padded() {
-    let r = reading(Some(win(60.0, WINDOW_SECS - (2 * 3600 + 5 * 60))), None);
-    let c = pace_cap(4, &r, &limits(0, 0, true), NOW).unwrap();
-    assert!(c.text.contains("2h05 into"), "{}", c.text);
-}
-
-#[test]
-fn pace_cap_floor_is_one() {
-    let r = reading(Some(win(95.0, 2 * 3600)), None);
-    let c = pace_cap(2, &r, &limits(0, 0, true), NOW).unwrap();
-    assert_eq!(c.cap, 1);
-    let r = reading(Some(win(400.0, 2 * 3600)), None);
-    assert_eq!(pace_cap(10, &r, &limits(0, 0, true), NOW).unwrap().cap, 1);
-}
-
-#[test]
 fn pace_cap_none_cases() {
-    let on = reading(Some(win(60.0, 3 * 3600)), None);
-    assert!(pace_cap(4, &on, &limits(0, 0, false), NOW).is_none());
-    assert!(pace_cap(4, &Reading::default(), &limits(0, 0, true), NOW).is_none());
-    let week_only = reading(None, Some(win(99.0, 3 * 3600)));
-    assert!(pace_cap(4, &week_only, &limits(0, 0, true), NOW).is_none());
-    // On or under pace: projected 100% exactly, and 50%.
-    let exact = reading(Some(win(40.0, 3 * 3600)), None);
-    assert!(pace_cap(4, &exact, &limits(0, 0, true), NOW).is_none());
-    let low = reading(Some(win(20.0, 3 * 3600)), None);
-    assert!(pace_cap(4, &low, &limits(0, 0, true), NOW).is_none());
-    // Grace period and reset.
-    let early = reading(Some(win(50.0, WINDOW_SECS - 60)), None);
-    assert!(pace_cap(4, &early, &limits(0, 0, true), NOW).is_none());
-    let reset = reading(Some(win(90.0, -5)), None);
-    assert!(pace_cap(4, &reset, &limits(0, 0, true), NOW).is_none());
-}
-
-#[test]
-fn pace_cap_none_when_cap_reaches_total() {
-    // projected 101% on 4 workers -> floor(3.96) = 3 < 4 still caps ...
-    let r = reading(Some(win(40.4, 3 * 3600)), None);
-    assert_eq!(pace_cap(4, &r, &limits(0, 0, true), NOW).unwrap().cap, 3);
-    // ... but with 1 worker the cap (1) is not below the total.
-    assert!(pace_cap(1, &r, &limits(0, 0, true), NOW).is_none());
-    assert!(pace_cap(0, &r, &limits(0, 0, true), NOW).is_none());
+    assert_eq!(pace_cap(&fc(None, 4, None)), None, "pace off");
+    assert_eq!(pace_cap(&fc(Some(4), 4, None)), None, "not below the total");
+    let mut empty = fc(Some(1), 4, None);
+    empty.five_hour = None;
+    empty.week = None;
+    assert_eq!(pace_cap(&empty), None);
+    let mut week_only = fc(Some(1), 4, None);
+    week_only.five_hour = None;
+    assert!(pace_cap(&week_only).unwrap().text.starts_with("weekly"));
 }

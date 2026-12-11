@@ -1,15 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  projIdSlug, parseMaxWorkers, validateProjForm, createExtraPatch, sourceLabel,
+  projIdSlug, parseMaxWorkers, parseRefillMin, validateProjForm, createExtraPatch, sourceLabel,
   localImportText, planNewText,
 } from "./project-modal.js";
 
 const form = (over = {}) => ({
-  name: "Kanbot", id: "kanbot", path: "/srv/kanbot", maxWorkersRaw: "",
+  name: "Kanbot", id: "kanbot", path: "/srv/kanbot", maxWorkersRaw: "", refillMinRaw: "5",
   tab: "new", selectedCount: 0, editing: false, ...over,
 });
 const MW_ERROR = "Max workers: a whole number from 1 to 20, or empty";
+const RM_ERROR = "Auto-refill minimum: a whole number from 1 to 50";
 const PATH_ERROR = 'First specify the project directory (field "Project directory")';
 
 test("the id slug is lowercase words joined by dashes, at most 32 characters", () => {
@@ -34,9 +35,26 @@ test("max workers is empty or a whole number from 1 to 20", () => {
   }
 });
 
-test("a valid new project passes with its max workers", () => {
-  assert.deepEqual(validateProjForm(form()), { maxWorkers: null });
-  assert.deepEqual(validateProjForm(form({ maxWorkersRaw: "4" })), { maxWorkers: 4 });
+test("the auto-refill minimum is a whole number from 1 to 50, empty meaning 5", () => {
+  assert.deepEqual(parseRefillMin(""), { value: 5 });
+  assert.deepEqual(parseRefillMin(" 12 "), { value: 12 });
+  assert.deepEqual(parseRefillMin("50"), { value: 50 });
+  for (const bad of ["0", "51", "2.5", "abc"]) {
+    assert.deepEqual(parseRefillMin(bad), { error: RM_ERROR }, bad);
+  }
+});
+
+test("a valid new project passes with its max workers and refill minimum", () => {
+  assert.deepEqual(validateProjForm(form()), { maxWorkers: null, refillMin: 5 });
+  assert.deepEqual(validateProjForm(form({ maxWorkersRaw: "4", refillMinRaw: "8" })),
+    { maxWorkers: 4, refillMin: 8 });
+});
+
+test("then the refill minimum, after max workers", () => {
+  assert.deepEqual(validateProjForm(form({ refillMinRaw: "0" })),
+    { error: RM_ERROR, focus: "#p-refill-min" });
+  assert.deepEqual(validateProjForm(form({ maxWorkersRaw: "99", refillMinRaw: "0" })),
+    { error: MW_ERROR, focus: "#p-max-workers" });
 });
 
 test("the name is checked first", () => {
@@ -52,13 +70,13 @@ test("then max workers", () => {
 test("the new and local plan sources need a project directory", () => {
   assert.deepEqual(validateProjForm(form({ path: "", id: "" })), { error: PATH_ERROR, focus: "#p-path" });
   assert.deepEqual(validateProjForm(form({ path: "", tab: "local" })), { error: PATH_ERROR, focus: "#p-path" });
-  assert.deepEqual(validateProjForm(form({ path: "", tab: "none" })), { maxWorkers: null });
+  assert.deepEqual(validateProjForm(form({ path: "", tab: "none" })), { maxWorkers: null, refillMin: 5 });
 });
 
 test("local plan files need at least one ticked file", () => {
   assert.deepEqual(validateProjForm(form({ tab: "local", id: "" })),
     { error: "Tick at least one plan file", focus: null });
-  assert.deepEqual(validateProjForm(form({ tab: "local", selectedCount: 2 })), { maxWorkers: null });
+  assert.deepEqual(validateProjForm(form({ tab: "local", selectedCount: 2 })), { maxWorkers: null, refillMin: 5 });
 });
 
 test("a new project needs a well-formed id, checked last", () => {
@@ -67,17 +85,22 @@ test("a new project needs a well-formed id, checked last", () => {
     assert.deepEqual(validateProjForm(form({ id: bad })),
       { error: "ID: latin lowercase, 2-32 characters", focus: null }, bad);
   }
-  assert.deepEqual(validateProjForm(form({ id: "a-1" })), { maxWorkers: null });
+  assert.deepEqual(validateProjForm(form({ id: "a-1" })), { maxWorkers: null, refillMin: 5 });
 });
 
 test("an edited project keeps its id, so the id is not checked", () => {
-  assert.deepEqual(validateProjForm(form({ id: "", editing: true })), { maxWorkers: null });
+  assert.deepEqual(validateProjForm(form({ id: "", editing: true })), { maxWorkers: null, refillMin: 5 });
 });
 
 test("a new project sends extra settings only when they differ from the defaults", () => {
   assert.equal(createExtraPatch(null, "normal"), null);
+  assert.equal(createExtraPatch(null, "normal", { on: false, min: 5 }), null);
   assert.deepEqual(createExtraPatch(null, "high"), { priority: "high" });
   assert.deepEqual(createExtraPatch(3, "normal"), { priority: "normal", max_workers: 3 });
+  assert.deepEqual(createExtraPatch(null, "normal", { on: true, min: 5 }),
+    { priority: "normal", auto_refill: true, refill_min: 5 });
+  assert.deepEqual(createExtraPatch(null, "normal", { on: false, min: 9 }),
+    { priority: "normal", auto_refill: false, refill_min: 9 });
 });
 
 test("the current source names its plan files and last sync", () => {

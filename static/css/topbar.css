@@ -257,3 +257,13 @@
   color: var(--muted);
 }
 .modal__panel .btn--icon:hover { color: var(--text); background: var(--card-bg-2); }
+
+/* Merged changes the running board does not have yet (Settings › Update). */
+.behind-btn {
+  padding: 0 12px;
+  background: transparent;
+  border-color: var(--amber);
+  color: var(--fg);
+}
+.behind-btn:hover { background: var(--bg-hover-overlay); }
+.field__hint.update-behind { color: var(--amber); }

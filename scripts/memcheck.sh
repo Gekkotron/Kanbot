@@ -4,9 +4,11 @@
 #     average over the idle window (its CPU time across IDLE_SECS, nothing asking it
 #     anything);
 #   - `kanbot mcp` stays under 8 MB after initialize and tools/list;
-#   - the review runner (`kanbot review <card> button`) stays under 10 MB while it waits on
-#     `claude`. It reviews a Testing card of a scratch project (a local git repo) with stub
-#     `gh` and `claude` scripts: the stub `claude` sleeps, and only the runner is measured.
+#   - the review runner (`kanbot review <card> button`) stays under 10 MB at its peak, from
+#     its start until it waits on `claude`. It reviews a Testing card of a scratch project
+#     (a local git repo) with stub `gh` and `claude` scripts: the stub `claude` sleeps, and
+#     only the runner is measured. Linux reads the kernel's high-water mark (VmHWM); macOS
+#     has none, so the runner's RSS is sampled every 0.1 s over the run and the maximum kept.
 #
 #   scripts/memcheck.sh                 # builds a release binary, then measures
 #   KANBOT_BIN=path/to/kanbot scripts/memcheck.sh
@@ -55,6 +57,13 @@ export KANBAN_PORT=$port
 export KANBAN_URL="http://127.0.0.1:$port"
 
 rss_kb() { ps -o rss= -p "$1" | tr -d ' '; }
+
+# Peak resident memory of a process since it started, in KB, on Linux (VmHWM); empty
+# elsewhere.
+hwm_kb() {
+  [ -r "/proc/$1/status" ] || return 0
+  awk '/^VmHWM:/ { print $2 }' "/proc/$1/status"
+}
 
 # CPU time (user + system) of a process so far, in hundredths of a second. Linux: from
 # /proc (clock ticks; `ps -o time` only has whole seconds there). macOS: `ps -o time`,
@@ -176,8 +185,19 @@ PATH="$tmp/bin:$PATH" CLAUDE_BIN="$tmp/bin/claude" KANBAN_GH_USER=memcheck \
   "$KANBOT_BIN" review "$card" button >"$tmp/review.log" 2>&1 &
 review_pid=$!
 
+# Where there is no VmHWM: the largest RSS sampled so far, and how many samples.
+review_max_kb=0
+review_samples=0
+sample_review() {
+  kb=$(rss_kb "$review_pid")
+  [ -n "$kb" ] || return 0
+  review_samples=$((review_samples + 1))
+  [ "$kb" -le "$review_max_kb" ] || review_max_kb=$kb
+}
+
 tries=0
 until [ -s "$tmp/claude.pid" ]; do
+  sample_review
   tries=$((tries + 1))
   if [ "$tries" -gt 300 ] || ! kill -0 "$review_pid" 2>/dev/null; then
     echo "memcheck: the review runner did not reach claude" >&2
@@ -188,14 +208,32 @@ until [ -s "$tmp/claude.pid" ]; do
   fi
   sleep 0.1
 done
-sleep 1
-review_kb=$(rss_kb "$review_pid")
+# One more second, in case the runner still grows while it waits.
+i=0
+while [ "$i" -lt 10 ]; do
+  sample_review
+  sleep 0.1
+  i=$((i + 1))
+done
+kill -0 "$review_pid" 2>/dev/null || {
+  echo "memcheck: the review runner exited while it should wait on claude" >&2
+  cat "$tmp/review.log" >&2
+  exit 2
+}
+# Read just before the runner is stopped (cleanup), so the peak covers the whole run.
+review_kb=$(hwm_kb "$review_pid")
+if [ -n "$review_kb" ]; then
+  review_how="peak (VmHWM) up to waiting on claude"
+else
+  review_kb=$review_max_kb
+  review_how="largest of $review_samples samples up to waiting on claude"
+fi
 
 echo "board idle (${IDLE_SECS}s): ${board_kb} KB (limit ${BOARD_MAX_KB} KB)," \
   "CPU ${board_cpu_pct}% (limit ${BOARD_MAX_CPU_PCT}%; ${board_cpu_cs} cs)"
 echo "kanbot mcp:        ${mcp_kb} KB (limit ${MCP_MAX_KB} KB;" \
   "${mcp_start_kb} KB at start, ${mcp_init_kb} KB after initialize)"
-echo "review runner:     ${review_kb} KB (limit ${REVIEW_MAX_KB} KB; waiting on claude)"
+echo "review runner:     ${review_kb} KB (limit ${REVIEW_MAX_KB} KB; ${review_how})"
 
 status=0
 [ "$board_kb" -le "$BOARD_MAX_KB" ] || { echo "memcheck: the board is over its limit" >&2; status=1; }

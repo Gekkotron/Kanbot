@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::Mode;
-use super::board::Board;
 use super::config::ReviewConfig;
 use super::deps::Installer;
 use super::flow::{Clock, Run, Tools};
+pub use super::testutil_board::{FakeBoard, card, project};
 use crate::ext::FakeCmd;
+use crate::ext::agent::Agent;
 use crate::ext::checkout::ReviewGit;
 use crate::ext::claude::Claude;
 use crate::ext::cmd::CmdOutput;
@@ -37,7 +38,7 @@ pub fn nit_only() -> String {
 }
 
 /// The next scripted value; the last one repeats.
-fn next<T: Clone>(q: &mut VecDeque<T>) -> T {
+pub(super) fn next<T: Clone>(q: &mut VecDeque<T>) -> T {
     if q.len() > 1 {
         q.pop_front().expect("non-empty")
     } else {
@@ -80,6 +81,10 @@ pub struct World {
     pub origin: String,
     /// `gh api repos/bot/r/actions/jobs/<id>` answers; an unknown id is a 404.
     pub jobs: HashMap<i64, Value>,
+    /// What `git status --porcelain` prints: a runner-commit fixer's edits.
+    pub status: String,
+    /// A merge is in progress (`MERGE_HEAD`): a runner-started merge stopped on conflicts.
+    pub merging: bool,
 }
 
 impl World {
@@ -111,6 +116,8 @@ impl World {
             pr_view_blips: VecDeque::new(),
             origin: String::new(),
             jobs: HashMap::new(),
+            status: " M a.rs\n".into(),
+            merging: false,
         }
     }
 
@@ -128,60 +135,6 @@ impl World {
             "changedFiles": self.changed,
         })
         .to_string()
-    }
-}
-
-pub struct FakeBoard {
-    pub cards: Mutex<VecDeque<Value>>,
-    pub project: Mutex<VecDeque<Value>>,
-    pub comments: Mutex<Vec<String>>,
-    /// `(to, comment, expected_from)` of each move asked for.
-    pub moves: Mutex<Vec<(String, String, String)>>,
-    pub move_result: Mutex<Result<bool, String>>,
-}
-
-pub fn card(status: &str) -> Value {
-    json!({
-        "id": "T-001", "status": status, "archived_at": null, "project_id": "proj",
-        "agent": null, "links": [{"type": "pr", "value": URL}],
-    })
-}
-
-pub fn project(auto_merge: bool) -> Value {
-    json!({"id": "proj", "path": "/repo", "auto_merge": auto_merge})
-}
-
-impl FakeBoard {
-    fn new() -> Self {
-        FakeBoard {
-            cards: Mutex::new(VecDeque::from([card("testing")])),
-            project: Mutex::new(VecDeque::from([project(true)])),
-            comments: Mutex::default(),
-            moves: Mutex::default(),
-            move_result: Mutex::new(Ok(true)),
-        }
-    }
-}
-
-impl Board for FakeBoard {
-    fn task(&self, _id: &str) -> Result<Value, String> {
-        Ok(next(&mut self.cards.lock().unwrap()))
-    }
-
-    fn project(&self, _id: &str) -> Result<Value, String> {
-        Ok(next(&mut self.project.lock().unwrap()))
-    }
-
-    fn comment(&self, _id: &str, text: &str) {
-        self.comments.lock().unwrap().push(text.to_string());
-    }
-
-    fn move_to(&self, _id: &str, to: &str, comment: &str, from: &str) -> Result<bool, String> {
-        self.moves
-            .lock()
-            .unwrap()
-            .push((to.into(), comment.into(), from.into()));
-        self.move_result.lock().unwrap().clone()
     }
 }
 
@@ -326,6 +279,29 @@ impl Harness {
             });
             CmdOutput::ok(text)
         });
+        self.on(&format!("git -C {wt} status"), |w, _| {
+            CmdOutput::ok(w.status.clone())
+        });
+        self.on(&format!("git -C {wt} merge"), |w, _| {
+            w.merging = true;
+            CmdOutput::fail(1, "CONFLICT (content): Merge conflict in a.rs\n")
+        });
+        self.on(
+            &format!("git -C {wt} rev-parse -q --verify MERGE_HEAD"),
+            |w, _| {
+                if w.merging {
+                    CmdOutput::ok("")
+                } else {
+                    CmdOutput::fail(1, "")
+                }
+            },
+        );
+        self.on(&format!("git -C {wt} commit"), |w, _| {
+            w.merging = false;
+            w.commits += 1;
+            w.local = format!("sha{}bbbbbbb", w.commits);
+            CmdOutput::ok("")
+        });
         self.on(&format!("git -C {wt} checkout --detach"), |w, _| {
             w.local = w.remote.clone();
             CmdOutput::ok("")
@@ -354,17 +330,29 @@ impl Harness {
 
     /// [`run`](Self::run) with a fix brief.
     pub fn run_with_brief(&self, mode: Mode, brief: Option<&str>) -> i32 {
+        let claude = Claude::new(&*self.fake, self.claude_bin.clone(), vec![], None);
+        self.run_with_agents(mode, brief, &claude, &claude)
+    }
+
+    /// [`run_with_brief`](Self::run_with_brief) with the given reviewer and fixer.
+    pub fn run_with_agents(
+        &self,
+        mode: Mode,
+        brief: Option<&str>,
+        reviewer: &dyn Agent,
+        fixer: &dyn Agent,
+    ) -> i32 {
         let gh = Gh::new(&*self.fake, "/usr/bin".into(), self.cfg.gh_user.clone())
             .with_net_pauses(vec![std::time::Duration::ZERO; 2]);
         gh.review_token().expect("token");
         let git = ReviewGit::new(&*self.fake, &self.run_dir(), vec![]);
-        let claude = Claude::new(&*self.fake, self.claude_bin.clone(), vec![], None);
         let installer = Installer::default();
         let tools = Tools {
             board: &self.board,
             gh: &gh,
             git: &git,
-            claude: &claude,
+            reviewer,
+            fixer,
             clock: &self.clock,
             installer: &installer,
         };

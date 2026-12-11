@@ -2,7 +2,7 @@
 //! B.1.4 and A.1.1).
 
 /// Every key the board reads from `settings`. Rows with other keys are ignored.
-pub const SETTINGS_KEYS: [&str; 9] = [
+pub const SETTINGS_KEYS: [&str; 10] = [
     "max_workers_total",
     "max_workers_per_project",
     "max_reviewers",
@@ -12,6 +12,7 @@ pub const SETTINGS_KEYS: [&str; 9] = [
     "usage_pace",
     "autopilot_enabled",
     "automation_paused",
+    "auto_update",
 ];
 
 /// The settings with defaults filled in.
@@ -27,10 +28,13 @@ pub struct Settings {
     pub usage_hold_5h: i64,
     /// Hold new work at this weekly usage percent; 0 is off.
     pub usage_hold_week: i64,
-    /// Slow the dispatcher down while the 5-hour window runs ahead of pace.
+    /// Cap the agents so the usage lands on the hold at the reset (the forecast controller).
     pub usage_pace: bool,
     pub autopilot_enabled: bool,
     pub automation_paused: bool,
+    /// Update kanbot by itself when it runs behind `origin/main` and nothing runs
+    /// (`crate::selfupdate::auto`).
+    pub auto_update: bool,
 }
 
 impl Settings {
@@ -46,6 +50,7 @@ impl Settings {
             usage_pace: true,
             autopilot_enabled: false,
             automation_paused: false,
+            auto_update: false,
         }
     }
 
@@ -73,6 +78,7 @@ impl Settings {
             "usage_pace" => self.usage_pace = n != 0,
             "autopilot_enabled" => self.autopilot_enabled = n != 0,
             "automation_paused" => self.automation_paused = n != 0,
+            "auto_update" => self.auto_update = n != 0,
             _ => {}
         }
     }
@@ -104,6 +110,16 @@ mod tests {
         );
         assert!(!s.autopilot_enabled);
         assert!(!s.automation_paused);
+        assert!(!s.auto_update);
+    }
+
+    #[test]
+    fn auto_update_row_turns_it_on() {
+        let mut s = Settings::defaults(None);
+        s.apply("auto_update", "1");
+        assert!(s.auto_update);
+        s.apply("auto_update", "0");
+        assert!(!s.auto_update);
     }
 
     #[test]

@@ -7,7 +7,9 @@
 //! - starts it once the head has reported no checks for [`NONE_WAIT_SECS`] (checks that are
 //!   only slow to register show up within that time);
 //! - comments once per head when CI stays red ([`super::red_ci`]) or pending for
-//!   [`PENDING_WAIT_SECS`].
+//!   [`PENDING_WAIT_SECS`];
+//! - comments once per head when one of the first two would start the review but it is
+//!   refused ([`auto_refused_comment`]).
 //!
 //! Each wait is a `rule_firings` row (anchor = head sha) recording when the sweep first saw
 //! that head in that state; a new head, or another state, starts it over.
@@ -16,8 +18,11 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde_json::Value;
 
+use super::auto::{AutoStart, UNREAD};
 use super::queue::ReviewService;
-use super::red_ci::{RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment};
+use super::red_ci::{
+    RED_BASE_KEY, RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment,
+};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::time::parse_iso;
 use crate::ext::gh::Gh;
@@ -34,6 +39,13 @@ pub const PENDING_SAID_KEY: &str = "builtin:review-ci-pending-comment";
 /// How long a head stays pending before the card says so.
 pub const PENDING_WAIT_SECS: i64 = 1800;
 
+/// `rule_firings` key: the PR heads (the anchor) a refused auto review was explained for.
+pub const AUTO_REFUSED_SAID_KEY: &str = "builtin:review-auto-refused-comment";
+/// Why the sweep would review a conflicting PR.
+pub const REFUSED_CONFLICT: &str = "the PR conflicts with its base";
+/// Why the sweep would review a PR that has reported no checks.
+pub const REFUSED_NO_CHECKS: &str = "no CI checks after 10 min";
+
 /// Every "first seen in this state" key: a card waits in one state at a time.
 const SEEN_KEYS: [&str; 3] = [RED_SEEN_KEY, NONE_SEEN_KEY, PENDING_SEEN_KEY];
 
@@ -44,6 +56,12 @@ pub fn pending_ci_comment(names: &[String]) -> String {
 Review & merge)",
         names.join(", ")
     )
+}
+
+/// The card comment for an auto review the sweep would start (`cause`) but cannot
+/// (`reason`).
+pub fn auto_refused_comment(cause: &str, reason: &str) -> String {
+    format!("review: auto review not started ({cause}): {reason}")
 }
 
 /// The names of the checks still running or queued, each once, in GitHub's order.
@@ -100,6 +118,21 @@ fn say_once(
 }
 
 impl ReviewService {
+    /// The sweep read `state` for the card's PR, before anything else uses it: CI that reads
+    /// anything but red (an unread one aside) ends the red wait, so the base it waited on is
+    /// no longer the one to compare with. Never fails.
+    pub(super) fn forget_red_base(&self, task_id: &str, state: &str) {
+        if state == "failure" || state == UNREAD {
+            return;
+        }
+        let cleared = self
+            .store
+            .write(|tx| command_ops::clear_firings(tx, RED_BASE_KEY, task_id, None));
+        if let Err(e) = cleared {
+            tracing::warn!("CI watch of {task_id}: could not drop the red base: {e}");
+        }
+    }
+
     /// The sweep read `state` (with `checks`) for the card's PR and started no review. `true`
     /// when this started one. Never fails.
     pub(super) fn watch_pr(
@@ -152,14 +185,14 @@ impl ReviewService {
                 return Ok(false);
             }
         };
+        let sha = head.oid.as_str();
         if head.mergeable == "CONFLICTING" {
             tracing::info!("review: {task_id}: PR conflicts with its base, auto review");
-            return self.start_auto_review(task_id, url);
+            return self.start_or_say(task_id, url, sha, REFUSED_CONFLICT);
         }
-        let sha = head.oid.as_str();
-        let (waited, said) = self.store.write(|tx| {
+        let (waited, said, red) = self.store.write(|tx| {
             let Some(age) = seen_for(tx, key, task_id, sha, now)? else {
-                return Ok((false, false));
+                return Ok((false, false, false));
             };
             let said = match state {
                 "failure" if age >= RED_WAIT_SECS => {
@@ -172,14 +205,36 @@ impl ReviewService {
                 }
                 _ => false,
             };
-            Ok((state == "none" && age >= NONE_WAIT_SECS, said))
+            let red = state == "failure" && age >= RED_WAIT_SECS;
+            Ok((state == "none" && age >= NONE_WAIT_SECS, said, red))
         })?;
         if said {
             tracing::info!("review: {task_id}: CI {state} on {sha}, waiting comment posted");
         }
+        if red {
+            self.recheck_red_base(gh, task_id, url, &head.base)?;
+        }
         if waited {
             tracing::info!("review: {task_id}: no checks on {sha}, auto review");
-            return self.start_auto_review(task_id, url);
+            return self.start_or_say(task_id, url, sha, REFUSED_NO_CHECKS);
+        }
+        Ok(false)
+    }
+
+    /// Start the auto review of the card's PR at head `sha` for `cause`; when it is refused,
+    /// say why once for that head. `true` when a review was submitted.
+    fn start_or_say(&self, task_id: &str, url: &str, sha: &str, cause: &str) -> Result<bool> {
+        let reason = match self.start_auto_review(task_id, url)? {
+            AutoStart::Submitted => return Ok(true),
+            AutoStart::Skipped => return Ok(false),
+            AutoStart::Refused(reason) => reason,
+        };
+        let text = auto_refused_comment(cause, &reason);
+        let said = self
+            .store
+            .write(|tx| say_once(tx, AUTO_REFUSED_SAID_KEY, task_id, sha, &text))?;
+        if said {
+            tracing::info!("review: {task_id}: auto review refused on {sha}: {reason}");
         }
         Ok(false)
     }

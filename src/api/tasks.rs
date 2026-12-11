@@ -16,7 +16,7 @@ use crate::store::comment_edit;
 use crate::store::slots::running_slots;
 use crate::store::task_ops::{self, NewTask, TaskPatch};
 use crate::store::tasks::{self, Task};
-use crate::store::{history, projects};
+use crate::store::{StoreError, history, projects, review_usage};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -50,17 +50,22 @@ pub async fn get_task(
     state
         .blocking(move |st| {
             let att = &st.cfg.attachments_dir;
-            let (task, slot) = st.store.read(|c| {
+            let (task, slot, usage) = st.store.read(|c| {
                 let task = tasks::get_required(c, att, &id, Some(limit as usize))?;
+                let usage = review_usage::card_totals(c, &task.id)?;
                 let slots = running_slots(c, Some(std::slice::from_ref(&task.project_id)))?;
                 let known = projects::get(c, &task.project_id)?.is_some();
                 let slot = known
                     .then(|| slots.get(&task.id).map(worker_public))
                     .flatten();
-                Ok((task, slot))
+                Ok((task, slot, usage))
             })?;
             let mut body = to_json(&task);
             body["worker"] = slot.unwrap_or(Value::Null);
+            // Kanbot: only on a card the review runner spent tokens on.
+            if let Some(u) = usage {
+                body["review_usage"] = serde_json::to_value(u).map_err(StoreError::from)?;
+            }
             Ok(Json(body))
         })
         .await
