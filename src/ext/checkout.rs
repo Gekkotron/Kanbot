@@ -204,13 +204,15 @@ impl<'a> ReviewGit<'a> {
             .collect())
     }
 
-    /// `git push origin HEAD:<head>` with colour off (its pre-push hook prints the output
-    /// a failure quotes): success and the trimmed output.
+    /// `git push --no-verify origin HEAD:<head>` with colour off: success and the trimmed
+    /// output. `--no-verify` skips the pre-push hook: the hook comes from the PR's own tree
+    /// (`core.hooksPath` often points into its `.husky/`), so it would run with `GH_TOKEN`.
+    /// CI runs the same checks on the pushed commit.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
         let refspec = format!("HEAD:{head}");
         let mut extra = NO_COLOR_ENV.to_vec();
         extra.extend(self.remote_env());
-        let (ok, text) = self.git_with(wt, &["push", "origin", &refspec], &extra);
+        let (ok, text) = self.git_with(wt, &["push", "--no-verify", "origin", &refspec], &extra);
         (ok, text.trim().to_string())
     }
 

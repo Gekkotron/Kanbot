@@ -885,10 +885,13 @@ start():
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
    `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) `GH_TOKEN` (the
    `KANBAN_GH_USER` token read at start) only on the calls that reach `origin`: every `git
-   fetch origin ...` and `git push origin HEAD:<head>`, so gh's credential helper (`gh auth
+   fetch origin ...` and `git push --no-verify origin HEAD:<head>`, so gh's credential helper (`gh auth
    git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
    account. Every other git call and the dependency installs get none: the installs run the
-   PR's lifecycle scripts (A.2.11, child environment). The push's own hooks still run with it.
+   PR's lifecycle scripts (A.2.11, child environment). The push skips the repo's hooks with
+   `--no-verify` (Kanbot, T-585): `core.hooksPath` often points into the PR's own `.husky/`
+   (set by `npm ci`'s `prepare`), so a hook would run with the token. CI checks the pushed
+   commit instead, as it does for every push.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -1006,8 +1009,9 @@ Block `review: push failed: <tail>`. **Kanbot change:** the push and the depende
 with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
 `git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
 sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
-shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
-hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a push
+rejection's text is not pushed out by colour codes (the push runs `--no-verify`, so no hook
+output comes back from it). Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
@@ -2420,7 +2424,9 @@ user accounts, one shared token. Off by default.
   Disconnect phones or turning phone access off.
 - **Turning it off** closes the LAN listener at once, ends its WebSocket clients and deletes
   the token; a connection the listener had already accepted is refused from then on, since no
-  token is valid. Disconnect phones ends the LAN WebSocket clients too.
+  token is valid. Disconnect phones ends the LAN WebSocket clients too. (Kanbot, T-585) The
+  gate takes the revoke signal before it checks the token, so a revoke that lands between the
+  gate and the socket's handler still ends that socket at once.
 - **Start.** When `kanbot serve` starts with phone access on, the LAN listener starts with the
   stored token (a new one if none is stored). A failure (no address, bind error, non-loopback
   host) is logged and shown in Settings, never retried; the loopback board starts anyway.

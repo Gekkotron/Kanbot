@@ -97,7 +97,7 @@ fn only_the_chat_api_call_authenticates_and_no_child_inherits_a_secret() {
         // `gh` and git's fetch and push (they authenticate to `origin` as the configured
         // user) are the children handed the token on purpose.
         let remote = spec.program == "git"
-            && (line.contains(" fetch origin ") || line.contains(" push origin "));
+            && (line.contains(" fetch origin ") || line.contains(" push --no-verify origin "));
         let allowed: &[&str] = if spec.program == "gh" || remote {
             &["GH_TOKEN"]
         } else {

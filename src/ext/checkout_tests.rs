@@ -244,10 +244,30 @@ fn head_subjects_push_refresh_and_remove() {
     g.remove(Path::new("/repo"), Path::new("/wt"));
     let calls = fake.calls();
     assert!(calls.contains(&"git -C /wt log --first-parent --format=%s old..HEAD".to_string()));
-    assert!(calls.contains(&"git -C /wt push origin HEAD:feat/x".to_string()));
+    assert!(calls.contains(&"git -C /wt push --no-verify origin HEAD:feat/x".to_string()));
     assert!(calls.contains(&"git -C /wt checkout --detach origin/feat/x".to_string()));
     assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
     assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
+}
+
+#[test]
+fn the_push_skips_the_repo_hooks_so_no_hook_runs_with_the_token() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let g = git(&fake).with_token("tok");
+    let (ok, _) = g.push(Path::new("/wt"), "feat/x");
+    assert!(ok);
+    let spec = &fake.specs()[0];
+    assert_eq!(
+        spec.line(),
+        "git -C /wt push --no-verify origin HEAD:feat/x"
+    );
+    let token = spec
+        .env
+        .iter()
+        .find(|(k, _)| k == "GH_TOKEN")
+        .map(|(_, v)| v.to_string_lossy().into_owned());
+    assert_eq!(token.as_deref(), Some("tok"), "the push authenticates");
 }
 
 #[test]
@@ -266,7 +286,7 @@ fn only_the_calls_that_reach_origin_carry_the_token() {
     g.exec("npm", ["ci"], wt, GIT_TIMEOUT).unwrap();
     for spec in fake.specs() {
         let line = spec.line();
-        let remote = line.contains(" fetch origin ") || line.contains(" push origin ");
+        let remote = line.contains(" fetch origin ") || line.contains(" push --no-verify origin ");
         let token = spec
             .env
             .iter()
@@ -281,7 +301,7 @@ fn only_the_calls_that_reach_origin_carry_the_token() {
     let remotes = fake
         .calls()
         .iter()
-        .filter(|c| c.contains(" fetch origin ") || c.contains(" push origin "))
+        .filter(|c| c.contains(" fetch origin ") || c.contains(" push --no-verify origin "))
         .count();
     assert_eq!(remotes, 6, "{:?}", fake.calls());
 }

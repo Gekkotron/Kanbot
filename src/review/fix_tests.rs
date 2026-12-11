@@ -55,7 +55,11 @@ fn an_important_finding_gets_a_fix_round_then_a_second_review() {
     )));
     assert!(!fix.contains(&"--json-schema".to_string()));
     let calls = h.calls();
-    assert!(calls.iter().any(|c| c.ends_with("push origin HEAD:feat/x")));
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.ends_with("push --no-verify origin HEAD:feat/x"))
+    );
     assert!(calls.contains(&format!(
         "gh pr merge {URL} --merge --match-head-commit sha2bbbbbbb"
     )));
@@ -75,7 +79,7 @@ fn nits_never_block() {
         ]
     );
     assert_eq!(h.moves()[0].0, "done");
-    assert_eq!(h.called("push origin"), 0);
+    assert_eq!(h.called("push --no-verify origin"), 0);
 }
 
 #[test]
@@ -84,7 +88,7 @@ fn two_fix_rounds_are_the_limit() {
     h.world().reviews = [important()].into();
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, &format!("{CODE_LIMIT}\n{BOOM}"));
-    assert_eq!(h.called("push origin"), 2);
+    assert_eq!(h.called("push --no-verify origin"), 2);
 }
 
 #[test]
@@ -100,7 +104,7 @@ fn a_fix_round_that_commits_nothing_or_fails_blocks() {
     h.world().fix_out = [CmdOutput::ok(r#"{"is_error":true,"result":"it broke"}"#)].into();
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, "review: fix round 1 failed: it broke");
-    assert_eq!(h.called("push origin"), 0);
+    assert_eq!(h.called("push --no-verify origin"), 0);
 }
 
 #[test]
@@ -137,7 +141,7 @@ fn a_fix_round_stops_when_the_card_left_testing() {
     h.script_cards(vec![card("testing"), card("testing"), card("done")]);
     assert_eq!(h.run(Mode::Button), 0);
     assert_eq!(h.comments()[1], "review: card left Testing, stopping");
-    assert_eq!(h.called("push origin"), 0);
+    assert_eq!(h.called("push --no-verify origin"), 0);
 }
 
 #[test]
@@ -358,7 +362,7 @@ fn merging_the_base_branch_does_not_use_up_the_code_fix_rounds() {
         h.comments()
             .contains(&"🔧 fix round 3:\nfix: the thing".to_string())
     );
-    assert_eq!(h.called("push origin"), 3);
+    assert_eq!(h.called("push --no-verify origin"), 3);
     assert_eq!(h.moves()[0].0, "done");
 }
 
@@ -368,7 +372,7 @@ fn merge_rounds_have_their_own_limit() {
     h.world().mergeable = ["MERGEABLE", "CONFLICTING"].map(String::from).into();
     assert_eq!(h.run(Mode::Button), 0);
     blocked(&h, &format!("{MERGE_LIMIT}\nmerge conflicts with main"));
-    assert_eq!(h.called("push origin"), 3);
+    assert_eq!(h.called("push --no-verify origin"), 3);
 }
 
 #[test]
