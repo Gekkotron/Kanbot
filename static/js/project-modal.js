@@ -1,7 +1,7 @@
 /* The project dialog: create or edit, source wizard, folder picker. */
 
 import { catchUpBoard, loadBoard } from "./board.js";
-import { $, $$, api, toast, httpErrorMessage } from "./core.js";
+import { $, $$, api, toast, httpErrorMessage, trapFocus, releaseFocus } from "./core.js";
 import { loadPlanCandidates, resetSelection, selectedFiles } from "./plan-candidates.js";
 import { navigateTo } from "./router.js";
 import { fetchSettings } from "./settings.js";
@@ -71,7 +71,7 @@ export function setMaxWorkersField(value) {
   el.placeholder = "default";
   fetchSettings().then((s) => {
     el.placeholder = `default (${s.max_workers_per_project})`;
-  }).catch(() => {});
+  }).catch((e) => toast(`Settings: ${httpErrorMessage(e)}`, "err"));
 }
 
 // Auto-refill fields: the switch and its minimum (default 5).
@@ -97,6 +97,7 @@ export function openNewProj() {
   resetSourceWizard();
   $("#p-connect").checked = true;    // new project: offer .mcp.json by default
   $("#proj-modal").hidden = false;
+  trapFocus($("#proj-modal"));
   $("#p-name").focus();
 }
 
@@ -120,11 +121,13 @@ export function openEditProj(p) {
   // user's back — only when they tick the box.
   $("#p-connect").checked = false;
   $("#proj-modal").hidden = false;
+  trapFocus($("#proj-modal"));
   $("#p-name").focus();
 }
 
 export function closeNewProj() {
   $("#proj-modal").hidden = true;
+  releaseFocus($("#proj-modal"));
   editingProjId = null;
   catchUpBoard();
 }
@@ -313,7 +316,7 @@ export async function pickFolder() {
     btn.textContent = "Opening…";
   }
   try {
-    const r = await api("POST", "/api/system/pick-folder");
+    const r = await api("POST", "/api/system/pick-folder", undefined, { timeoutMs: 0 });
     if (r.cancelled) return;
     if (r.path) {
       $("#p-path").value = r.path;

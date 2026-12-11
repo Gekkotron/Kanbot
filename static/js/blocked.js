@@ -34,7 +34,8 @@ export function recheckSummary(res) {
 export async function recheckBlocked(projectId, button) {
   if (button) button.disabled = true;
   try {
-    const res = await api("POST", `/api/projects/${encodeURIComponent(projectId)}/recheck-blocked`);
+    // The server runs one `gh` lookup per blocked card before it answers: no time limit.
+    const res = await api("POST", `/api/projects/${encodeURIComponent(projectId)}/recheck-blocked`, undefined, { timeoutMs: 0 });
     toast(recheckSummary(res));
   } catch (e) {
     toast(`Recheck failed: ${httpErrorMessage(e)}`, "err");

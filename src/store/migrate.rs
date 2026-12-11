@@ -56,6 +56,30 @@ CREATE TABLE IF NOT EXISTS worker_sync (
     pr_denied   TEXT
 );
 INSERT OR IGNORE INTO settings(key, value) VALUES ('automation_paused', '0');
+CREATE TABLE IF NOT EXISTS review_usage (
+    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id                TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    ts                     TEXT NOT NULL,
+    kind                   TEXT NOT NULL,
+    round                  INTEGER NOT NULL,
+    model                  TEXT,
+    input_tokens           INTEGER NOT NULL DEFAULT 0,
+    output_tokens          INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens  INTEGER NOT NULL DEFAULT 0,
+    cost_usd               REAL,
+    num_turns              INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_review_usage_task ON review_usage(task_id);
+CREATE INDEX IF NOT EXISTS idx_review_usage_ts ON review_usage(ts);
+";
+
+/// Indexes `GET /api/stats` reads through (docs/BEHAVIOR.md, B.1.2): the moves in id
+/// order, and the `✅ merged #` rows. Created on every open; an older server ignores them.
+const STATS_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS idx_history_action ON task_history(action, id);
+CREATE INDEX IF NOT EXISTS idx_history_merged ON task_history(id)
+    WHERE comment LIKE '✅ merged #%';
 ";
 
 /// The project a fresh database starts with (`KANBAN_DEFAULT_PROJECT_*`).
@@ -120,9 +144,13 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     add_column(&tx, "worker_sync", "resumed", "TEXT")?;
     add_column(&tx, "worker_sync", "pr_denied", "TEXT")?;
     add_column(&tx, "workers", "model", "TEXT")?;
+    // The reviewer a person chose for a card's last review run, for its A.2.8 retry.
+    add_column(&tx, "command_runs", "last_reviewer", "TEXT")?;
     // Kanbot's auto-refill (A.1.8): additive, off by default, so an older server still runs.
     add_column(&tx, "projects", "auto_refill", "INTEGER NOT NULL DEFAULT 0")?;
     add_column(&tx, "projects", "refill_min", "INTEGER NOT NULL DEFAULT 5")?;
+    // Kanbot: indexes for the statistics page, so it reads only the rows it counts.
+    tx.execute_batch(STATS_INDEXES)?;
     bump(&tx, 14)?;
     tx.commit()?;
     Ok(())

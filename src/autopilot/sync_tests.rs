@@ -192,7 +192,14 @@ fn a_se_failure_skips_the_card_for_this_pass() {
         CmdOutput::fail(2, "boom"),
     );
     s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
-    assert_eq!(run_sync(&s.f.ctx), "synced 0 card(s)");
+    let msg = run_sync(&s.f.ctx);
+    let head = format!("synced 0 card(s); 1 failed (first: {}: ", s.card);
+    assert!(msg.starts_with(&head) && msg.contains("boom"), "{msg}");
+    assert_eq!(
+        crate::autopilot::PassResult::classify(msg.clone()).error,
+        Some(msg),
+        "the status line's last_error shows it"
+    );
     assert!(status(&s).is_none());
 }
 
@@ -255,4 +262,11 @@ fn the_message_lists_cleanups() {
         msg.contains("; worktrees ") && msg.contains("(failed)"),
         "{msg}"
     );
+}
+
+#[test]
+fn clip_keeps_one_line_and_cuts_long_errors() {
+    assert_eq!(clip("gh:\n  token expired", 200), "gh: token expired");
+    assert_eq!(clip("éééé", 2), "éé…");
+    assert_eq!(clip("abc", 3), "abc");
 }

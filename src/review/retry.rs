@@ -11,8 +11,9 @@ use super::ci::NO_RUNNER_BLOCK;
 use super::flow::NETWORK_BLOCK;
 use super::queue::ReviewService;
 use super::start::MISSING_REMOTE_REF;
-use super::{AUTO_KEY, Mode, REVIEW_KEY, auto::pr_url_for};
+use super::{Mode, REVIEW_KEY, auto::pr_url_for};
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
 use crate::domain::time::parse_iso;
 use crate::store::history::{self, HistoryRow};
@@ -20,7 +21,12 @@ use crate::store::tasks::{ListQuery, Task};
 use crate::store::{Result, StoreError, command_ops, projects, settings, task_ops, tasks};
 
 const BLOCK_PREFIX: &str = "review: ";
-const TIMEOUT_BLOCK: &str = "review: claude timed out";
+/// `review: <provider id> timed out`, for any provider (claude's is the original).
+fn is_timeout_block(comment: &str) -> bool {
+    Provider::ALL
+        .iter()
+        .any(|p| comment == format!("review: {} timed out", p.as_str()))
+}
 const CHECKOUT_BLOCK_PREFIX: &str = "review: could not check out the PR branch";
 const RETRY_PREFIX: &str = "review: retrying after a transient failure";
 const GIVE_UP_PREFIX: &str = "review: still failing after automatic retries";
@@ -59,7 +65,7 @@ fn starts_with(r: &HistoryRow, prefix: &str) -> bool {
 pub(super) fn transient_block(rows: &[HistoryRow]) -> Option<(&HistoryRow, String)> {
     let block = rows.iter().rev().find(|r| is_move(r, "blocked"))?;
     let comment = block.comment.as_deref().unwrap_or("");
-    let transient = comment == TIMEOUT_BLOCK
+    let transient = is_timeout_block(comment)
         || (comment.starts_with(CHECKOUT_BLOCK_PREFIX) && !comment.contains(MISSING_REMOTE_REF))
         || comment.starts_with(NO_RUNNER_BLOCK)
         || comment.starts_with(NETWORK_BLOCK);
@@ -200,22 +206,25 @@ Testing and click Review & merge to try again"
                 None,
                 Some("blocked"),
             ) {
-                Err(StoreError::Conflict(_)) => return Ok(false),
+                Err(StoreError::Conflict(_)) => return Ok(None),
                 other => other?,
             }
+            // The run that failed was started with this reviewer: the retry keeps it.
+            let reviewer = command_ops::last_reviewer(tx, REVIEW_KEY, id)?;
             command_ops::reset_runs(tx, REVIEW_KEY, id)?;
-            Ok(true)
+            Ok(Some(reviewer.as_deref().and_then(Provider::parse)))
         })?;
-        if !moved {
+        let Some(reviewer) = moved else {
             return Ok(false);
-        }
-        self.start_retried_review(id)?;
+        };
+        self.start_retried_review(id, reviewer)?;
         Ok(true)
     }
 
-    /// Submit the review of a card just moved back to Testing; for Auto-merge also record
-    /// the firing, so the automatic trigger does not start a second review for this stay.
-    fn start_retried_review(&self, id: &str) -> Result<()> {
+    /// Submit the review of a card just moved back to Testing, with `reviewer` when one was
+    /// chosen for the run that failed; for Auto-merge an `auto` review whose firing is
+    /// recorded first, so the automatic trigger does not start a second review for this stay.
+    fn start_retried_review(&self, id: &str, reviewer: Option<Provider>) -> Result<()> {
         let Some(task): Option<Task> = self
             .store
             .read(|c| tasks::get(c, &self.att_dir, id, Some(0)))?
@@ -226,11 +235,17 @@ Testing and click Review & merge to try again"
             .store
             .read(|c| projects::get(c, &task.project_id))?
             .is_some_and(|p| p.auto_merge);
-        let mode = if auto { Mode::Auto } else { Mode::Button };
-        self.submit_review(&task, mode)?;
         if auto {
-            self.store
-                .write(|tx| command_ops::record_firing(tx, AUTO_KEY, id, &task.moved_at))?;
+            self.submit_auto(&task, reviewer)?;
+        } else {
+            self.submit_with_reviewer(
+                &task.id,
+                &task.project_id,
+                &task.title,
+                Mode::Button,
+                false,
+                reviewer,
+            )?;
         }
         Ok(())
     }

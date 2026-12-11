@@ -1,13 +1,18 @@
 // Popups follow the theme (T-521): in the dark theme every dialog takes a dark surface
 // that matches the theme style, readable at WCAG AA; the light theme keeps white sheets.
-// Settings is grouped into titled sections. Static checks of the CSS and index.html.
+// Settings is grouped into titled sections. Static checks of the CSS and the assembled page.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const css = (name) => read(`../css/${name}`).replace(/\/\*[\s\S]*?\*\//g, "");
-const html = read("../index.html");
+// The page as the server serves it: index.html with each `<!-- include partials/… -->` line
+// replaced by that file (src/api/pages.rs).
+const html = read("../index.html").replace(
+  /^[ \t]*<!-- include ([\w./-]+) -->[ \t]*$/gm,
+  (_, path) => read(`../${path}`).replace(/\n$/, ""),
+);
 
 // Declarations of every rule whose selector list contains `selector` exactly.
 function decls(text, selector) {
@@ -125,8 +130,8 @@ const settings = html.slice(html.indexOf('id="settings-modal"'), html.indexOf("<
 test("settings is grouped into titled sections", () => {
   const titles = [...settings.matchAll(/<h3 class="settings-section__title"[^>]*>([^<]+)<\/h3>/g)]
     .map((m) => m[1].trim());
-  assert.deepEqual(titles, ["Appearance", "Agents", "Usage", "Autopilot", "Maintenance"]);
-  assert.equal((settings.match(/<section class="settings-section"/g) || []).length, 5);
+  assert.deepEqual(titles, ["Appearance", "Agents", "Review", "Usage", "Autopilot", "Maintenance"]);
+  assert.equal((settings.match(/<section class="settings-section"/g) || []).length, 6);
 });
 
 test("settings keeps every control the scripts and the contract use", () => {
@@ -137,7 +142,10 @@ test("settings keeps every control the scripts and the contract use", () => {
     "s-dictation-lang", "s-dictation-support", "s-dictation-local", "s-dictation-local-text",
     "btn-dictation-download", "s-autopilot", "s-autopilot-enabled", "s-autopilot-sync",
     "s-autopilot-sync-text", "s-autopilot-dispatch", "s-autopilot-dispatch-text",
-    "s-autopilot-error", "btn-autopilot-run", "btn-save-settings",
+    "s-autopilot-error", "btn-autopilot-run", "btn-save-settings", "s-update-behind",
+    "s-update-held", "s-auto-update", "s-review", "s-reviewer", "s-reviewer-model",
+    "s-reviewer-models", "s-fixer", "s-fixer-model", "s-fixer-models", "s-fallback",
+    "s-groq-key", "btn-groq-clear", "s-nvidia-key", "btn-nvidia-clear",
   ];
   for (const id of ids) {
     assert.equal(html.split(`id="${id}"`).length - 1, 1, `#${id} appears once`);

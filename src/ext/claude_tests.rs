@@ -24,7 +24,7 @@ fn review_line_is_the_documented_one() {
             Path::new("/wt"),
             &core::review_prompt("https://github.com/o/r/pull/7", 7),
             dir.path(),
-            1,
+            "review-1",
         )
         .unwrap();
     assert!(!out.failed());
@@ -189,5 +189,37 @@ fn binary_discovery_order() {
     assert_eq!(
         resolve_bin(&fake, "/bin", None, Some(home.path())),
         Some(local.join("claude"))
+    );
+}
+
+#[test]
+fn claude_is_an_agent_with_unchanged_behaviour() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.on(
+        "/fake/claude",
+        CmdOutput::ok(r#"{"structured_output":{"findings":[]}}"#),
+    );
+    let c = claude(&fake);
+    let a: &dyn Agent = &c;
+    assert_eq!(a.provider(), Provider::Claude);
+    assert!(!a.wants_diff() && !a.runner_commits());
+    let prompt = core::review_prompt("https://github.com/o/r/pull/7", 7);
+    let req = ReviewReq {
+        wt: Path::new("/wt"),
+        pr_url: "https://github.com/o/r/pull/7",
+        number: 7,
+        run_dir: dir.path(),
+        n: 1,
+        diff: "ignored",
+        prompt: &prompt,
+        rereview: None,
+        fallback: false,
+    };
+    assert!(!a.review(&req).unwrap().failed());
+    assert!(
+        fake.specs()[0].args[1]
+            .to_string_lossy()
+            .contains("gh pr diff 7")
     );
 }

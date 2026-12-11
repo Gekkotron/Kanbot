@@ -107,3 +107,40 @@ fn parse_reads_state_id_provider_and_label() {
     assert_eq!(agents[1].label, None, "an empty label is no label");
     assert_eq!(agents[1].state, "idle");
 }
+
+#[test]
+fn a_launched_worker_is_a_live_claude_agent_of_the_card() {
+    for state in ["working", "idle", "review", "waiting_approval"] {
+        let agents = [
+            agent("idle", "t:tab", "claude", None),
+            agent(state, "t:w", "claude", Some("T-1 Thing")),
+        ];
+        assert_eq!(
+            id(pick_launched(&agents, "T-1 Thing")).as_deref(),
+            Some("t:w"),
+            "{state}"
+        );
+    }
+}
+
+#[test]
+fn an_exited_agent_an_unlabeled_tab_or_another_card_is_never_launched_worker() {
+    let agents = [
+        agent("exited", "t:old", "claude", Some("T-1 Thing")),
+        agent("idle", "t:tab", "claude", None),
+        agent("working", "t:other", "claude", Some("T-2 Other")),
+        agent("working", "t:codex", "codex", Some("T-1 Thing")),
+        agent("", "t:blank", "claude", Some("T-1 Thing")),
+    ];
+    assert_eq!(pick_launched(&agents, "T-1 Thing"), None);
+    assert_eq!(pick_launched(&[], "T-1 Thing"), None);
+}
+
+#[test]
+fn two_live_agents_of_the_card_are_no_guess() {
+    let agents = [
+        agent("working", "t:a", "claude", Some("T-1 Thing")),
+        agent("idle", "t:b", "claude", Some("T-1 Thing")),
+    ];
+    assert_eq!(pick_launched(&agents, "T-1 Thing"), None);
+}

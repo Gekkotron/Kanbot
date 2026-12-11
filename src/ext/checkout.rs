@@ -196,6 +196,84 @@ impl<'a> ReviewGit<'a> {
         Ok(comparable(&out))
     }
 
+    /// The PR's diff for a reviewer that cannot run `gh`: `git diff origin/<base>...HEAD`
+    /// after fetching the base, hunks kept.
+    pub fn review_diff(&self, wt: &Path, base: &str) -> Result<String, String> {
+        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        let range = format!("origin/{base}...HEAD");
+        self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])
+    }
+
+    /// The diff of a fix for a re-review by a reviewer that cannot run git itself:
+    /// `git diff <old>..<new>`, hunks kept. Both commits are in the checkout already.
+    pub fn fix_diff(&self, wt: &Path, old: &str, new: &str) -> Result<String, String> {
+        let range = format!("{old}..{new}");
+        self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])
+    }
+
+    /// Start merging `origin/<base>` into the checkout for a fixer that cannot run git (its
+    /// sandbox cannot write the worktree's git dir): fetch the base, then `git merge`. A
+    /// conflicting merge stays in progress with its conflicts in the working tree, for the
+    /// agent to resolve and [`Self::commit_all`] to conclude; a clean one is committed here.
+    /// A merge that could not even start is an error.
+    pub fn start_merge(&self, wt: &Path, base: &str) -> Result<(), String> {
+        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        let theirs = format!("origin/{base}");
+        let (ok, text) = self.git(wt, &["merge", "--no-edit", &theirs]);
+        if ok || self.merging(wt) {
+            return Ok(());
+        }
+        Err(format!("git merge failed: {}", head(&text, ERROR_CHARS)))
+    }
+
+    /// True while a merge is in progress (`MERGE_HEAD` exists).
+    fn merging(&self, wt: &Path) -> bool {
+        self.git(wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+            .0
+    }
+
+    /// Commit whatever the agent left in the working tree: `git add -A`, then a commit when
+    /// `git status --porcelain` shows anything or a merge is in progress (conflicts resolved
+    /// to the current tree still conclude it). True when it committed. An unmerged file that
+    /// still holds conflict markers is an error before anything is staged: `add -A` would
+    /// mark it resolved, markers and all.
+    pub fn commit_all(&self, wt: &Path, message: &str) -> Result<bool, String> {
+        self.check_conflicts_resolved(wt)?;
+        self.must(wt, &["add", "-A"])?;
+        if self.must(wt, &["status", "--porcelain"])?.trim().is_empty() && !self.merging(wt) {
+            return Ok(false);
+        }
+        self.must(wt, &["commit", "-m", message])?;
+        Ok(true)
+    }
+
+    /// The unmerged paths (`git diff --diff-filter=U`) are all still unmerged after a fixer
+    /// that cannot run git, resolved or not; `git diff --check` on them tells the resolved
+    /// ones apart by their leftover conflict markers. Its whitespace errors are ignored.
+    fn check_conflicts_resolved(&self, wt: &Path) -> Result<(), String> {
+        let listed = self.must(wt, &["diff", "--name-only", "--diff-filter=U"])?;
+        let unmerged: Vec<&str> = listed.lines().filter(|l| !l.trim().is_empty()).collect();
+        if unmerged.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec!["diff", "--no-color", "--check", "--"];
+        args.extend(&unmerged);
+        let (_, text) = self.git(wt, &args);
+        let mut left: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_suffix(": leftover conflict marker"))
+            .filter_map(|l| l.rsplit_once(':').map(|(path, _line)| path))
+            .collect();
+        left.dedup();
+        if left.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "unresolved merge conflicts left in: {}",
+            head(&left.join(", "), ERROR_CHARS)
+        ))
+    }
+
     /// Remove the worktree and prune; best effort.
     pub fn remove(&self, repo: &Path, wt: &Path) {
         let wt_arg = wt.to_string_lossy().into_owned();
@@ -205,135 +283,5 @@ impl<'a> ReviewGit<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ext::FakeCmd;
-
-    fn git<'a>(fake: &'a FakeCmd) -> ReviewGit<'a> {
-        ReviewGit::new(
-            fake,
-            Path::new("/runs/T-1/review-x"),
-            vec![("GIT_AUTHOR_NAME".into(), "Bot".into())],
-        )
-    }
-
-    #[test]
-    fn checkout_fetches_then_adds_a_detached_worktree() {
-        let fake = FakeCmd::new();
-        fake.on("git -C /repo", CmdOutput::ok(""));
-        let wt = git(&fake).checkout(Path::new("/repo"), "feat/x").unwrap();
-        assert_eq!(wt, Path::new("/runs/T-1/review-x/wt"));
-        assert_eq!(
-            fake.calls(),
-            [
-                "git -C /repo fetch origin +refs/heads/feat/x:refs/remotes/origin/feat/x",
-                "git -C /repo worktree add --detach /runs/T-1/review-x/wt origin/feat/x",
-            ]
-        );
-        assert!(
-            fake.specs()[0]
-                .env
-                .iter()
-                .any(|(k, _)| k == "GIT_AUTHOR_NAME")
-        );
-    }
-
-    #[test]
-    fn github_remotes_give_their_owner_and_repo() {
-        for (remote, want) in [
-            ("https://github.com/o/r.git", Some("o/r")),
-            ("https://github.com/o/r", Some("o/r")),
-            ("https://github.com/o/r/\n", Some("o/r")),
-            ("https://user@github.com/o/r.git", Some("o/r")),
-            ("git@github.com:o/r.git", Some("o/r")),
-            ("git@github.com-alias:O/R.git", Some("O/R")),
-            ("ssh://git@github.com/o/r.git", Some("o/r")),
-            ("ssh://git@github.com:22/o/r", Some("o/r")),
-            ("https://gitlab.com/o/r.git", None),
-            ("git@example.com:o/r.git", None),
-            ("https://github.company.dev/o/r", None),
-            ("https://github.com/o", None),
-            ("https://github.com/o/r/x", None),
-            ("/srv/git/r.git", None),
-            ("", None),
-        ] {
-            assert_eq!(github_repo(remote).as_deref(), want, "{remote}");
-        }
-    }
-
-    #[test]
-    fn origin_repo_reads_the_origin_remote() {
-        let fake = FakeCmd::new();
-        fake.once(
-            "git -C /repo remote get-url origin",
-            CmdOutput::ok("git@github.com:o/r.git\n"),
-        );
-        fake.once("git -C /other", CmdOutput::fail(2, "no such remote"));
-        let g = git(&fake);
-        assert_eq!(g.origin_repo(Path::new("/repo")).as_deref(), Some("o/r"));
-        assert_eq!(g.origin_repo(Path::new("/other")), None);
-    }
-
-    #[test]
-    fn pr_diff_fetches_the_base_and_drops_what_a_base_merge_moves() {
-        let fake = FakeCmd::new();
-        fake.once(
-            "git -C /wt diff",
-            CmdOutput::ok("diff --git a/x b/x\nindex 1..2 100644\n@@ -3,2 +9,3 @@ fn f()\n+new\n"),
-        );
-        fake.on("git -C /wt fetch", CmdOutput::ok(""));
-        let diff = git(&fake).pr_diff(Path::new("/wt"), "main").unwrap();
-        assert_eq!(diff, "diff --git a/x b/x\n@@\n+new");
-        assert_eq!(
-            fake.calls(),
-            [
-                "git -C /wt fetch origin +refs/heads/main:refs/remotes/origin/main",
-                "git -C /wt diff --no-color --no-ext-diff origin/main...HEAD",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_failed_fetch_names_the_subcommand() {
-        let fake = FakeCmd::new();
-        fake.on("git -C /repo", CmdOutput::fail(128, "no such remote"));
-        let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
-        assert_eq!(err, "git fetch failed: no such remote");
-    }
-
-    #[test]
-    fn a_failed_git_call_quotes_plain_text() {
-        let fake = FakeCmd::new();
-        fake.on(
-            "git -C /repo",
-            CmdOutput::fail(
-                128,
-                "\u{1b}[31mfatal:\u{1b}[0m couldn't find remote ref b\n",
-            ),
-        );
-        let err = git(&fake).checkout(Path::new("/repo"), "b").unwrap_err();
-        assert_eq!(err, "git fetch failed: fatal: couldn't find remote ref b");
-    }
-
-    #[test]
-    fn head_subjects_push_refresh_and_remove() {
-        let fake = FakeCmd::new();
-        fake.once("git -C /wt rev-parse HEAD", CmdOutput::ok("abc123\n"));
-        fake.once("git -C /wt log", CmdOutput::ok("one\n\ntwo\n"));
-        fake.once("git -C /wt push", CmdOutput::fail(1, " ! [rejected] x\n"));
-        fake.on("git -C", CmdOutput::ok(""));
-        let g = git(&fake);
-        assert_eq!(g.head_sha(Path::new("/wt")).unwrap(), "abc123");
-        assert_eq!(g.subjects(Path::new("/wt"), "old").unwrap(), ["one", "two"]);
-        let (ok, text) = g.push(Path::new("/wt"), "feat/x");
-        assert!(!ok && text == "! [rejected] x");
-        g.refresh(Path::new("/wt"), "feat/x").unwrap();
-        g.remove(Path::new("/repo"), Path::new("/wt"));
-        let calls = fake.calls();
-        assert!(calls.contains(&"git -C /wt log --first-parent --format=%s old..HEAD".to_string()));
-        assert!(calls.contains(&"git -C /wt push origin HEAD:feat/x".to_string()));
-        assert!(calls.contains(&"git -C /wt checkout --detach origin/feat/x".to_string()));
-        assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
-        assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
-    }
-}
+#[path = "checkout_tests.rs"]
+mod tests;

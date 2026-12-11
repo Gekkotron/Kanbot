@@ -4,8 +4,8 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use super::{
-    agents, attachments, autopilot, board, connect, projects, review, settings, sources, stats,
-    system, system_update, task_extras, tasks, usage, worker_log,
+    agents, attachments, autopilot, board, connect, projects, review, review_usage, settings,
+    settings_review, sources, stats, system, system_update, task_extras, tasks, usage, worker_log,
 };
 
 #[derive(OpenApi)]
@@ -32,6 +32,7 @@ use super::{
         tasks::archive_task,
         review::review_task,
         review::recheck_blocked,
+        review_usage::add_review_usage,
         tasks::add_comment,
         tasks::edit_comment,
         task_extras::add_link,
@@ -43,6 +44,8 @@ use super::{
         attachments::delete_attachment,
         settings::get_settings,
         settings::patch_settings,
+        settings_review::get_review_settings,
+        settings_review::patch_review_settings,
         settings::automation_status,
         settings::automation_pause,
         autopilot::status,

@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::review_usage::ReviewCall;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -30,6 +31,9 @@ pub trait Board {
         comment: &str,
         expected_from: &str,
     ) -> Result<bool, String>;
+    /// `POST /api/tasks/{id}/review-usage` (Kanbot). Errors are swallowed like a comment's:
+    /// the tokens are worth a log line, not a stopped review.
+    fn review_usage(&self, id: &str, call: &ReviewCall);
 }
 
 /// `http://host[:port][/prefix]`.
@@ -233,6 +237,19 @@ impl Board for HttpBoard {
                 Ok(false)
             }
             _ => Err(format!("board: move {id} gave {code}: {}", detail(&b))),
+        }
+    }
+
+    fn review_usage(&self, id: &str, call: &ReviewCall) {
+        let body = serde_json::to_value(call).unwrap_or_default();
+        let path = format!("/api/tasks/{id}/review-usage");
+        match self.request("POST", &path, Some(&body)) {
+            Ok((code, _)) if code < 300 => {}
+            Ok((code, b)) => tracing::warn!(
+                "review: could not record the tokens of {id} ({code}): {}",
+                detail(&b)
+            ),
+            Err(e) => tracing::warn!("review: could not record the tokens of {id}: {e}"),
         }
     }
 }

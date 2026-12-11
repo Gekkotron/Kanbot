@@ -121,3 +121,32 @@ fn comments_never_fail_and_chunked_bodies_decode() {
         (204, Value::Null)
     );
 }
+
+#[test]
+fn review_usage_posts_the_call_and_never_fails() {
+    use crate::domain::review_usage::{ReviewCall, Tokens};
+    let call = ReviewCall::new(
+        "fix",
+        2,
+        Tokens {
+            input: 5,
+            output: 6,
+            ..Tokens::default()
+        },
+        Some("opus"),
+    );
+    let (url, rx) = serve(vec![json_answer("201 Created", r#"{"ok":true}"#)]);
+    HttpBoard::new(&url).review_usage("T-1", &call);
+    let req = rx.recv().unwrap();
+    assert!(
+        req.starts_with("POST /api/tasks/T-1/review-usage HTTP/1.1"),
+        "{req}"
+    );
+    assert!(
+        req.contains(r#""kind":"fix""#) && req.contains(r#""model":"opus""#),
+        "{req}"
+    );
+    let (url, _rx) = serve(vec![json_answer("404 Not Found", r#"{"detail":"x"}"#)]);
+    HttpBoard::new(&url).review_usage("T-1", &call);
+    HttpBoard::new("http://127.0.0.1:1").review_usage("T-1", &call);
+}

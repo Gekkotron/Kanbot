@@ -60,9 +60,19 @@ export function scheduleAgentsReload() {
   liveAgentsTimer = setTimeout(() => { liveAgentsTimer = null; loadAgents(); }, LIVE_DEBOUNCE_MS);
 }
 
-// Reconnect backoff: 1 s, doubling, at most 30 s.
-export function reconnectDelay(retry) {
-  return Math.min(30000, 1000 * 2 ** retry);
+// Reconnect backoff: a step of 1 s, doubling, at most 30 s, with "equal jitter"
+// (a random delay in the upper half of the step) so the tabs that lost the same
+// server restart do not all reconnect in lockstep.
+export const RECONNECT_MAX_MS = 30000;
+
+export function reconnectDelay(retry, rand = Math.random) {
+  const step = Math.min(RECONNECT_MAX_MS, 1000 * 2 ** retry);
+  return Math.round(step / 2 + rand() * (step / 2));
+}
+
+function scheduleReconnect() {
+  setLiveDot(false);
+  setTimeout(connectLive, reconnectDelay(liveRetry++));
 }
 
 export function connectLive() {
@@ -71,7 +81,8 @@ export function connectLive() {
   try {
     ws = new WebSocket(`${proto}//${location.host}/ws`);
   } catch {
-    setLiveDot(false);
+    // The constructor throws on a blocked or malformed URL: retry like a close.
+    scheduleReconnect();
     return;
   }
   liveSocket = ws;
@@ -91,9 +102,7 @@ export function connectLive() {
   };
   ws.onclose = () => {
     if (liveSocket !== ws) return;
-    setLiveDot(false);
-    const delay = reconnectDelay(liveRetry++);
-    setTimeout(connectLive, delay);
+    scheduleReconnect();
   };
   ws.onerror = () => { try { ws.close(); } catch {} };
 }
@@ -142,18 +151,32 @@ export function onLiveMessage(msg) {
   for (const a of actions) LIVE_RUN[a](msg);
 }
 
-// Start the socket, the polling fallback (only while the socket is down), the
-// safety reload while connected, and the wake-up hooks.
+// The polling fallback runs while the socket is down, and not in a hidden tab:
+// the tab catches up when it is shown again (see initLive).
+export function shouldPoll(connected, hidden) {
+  return !connected && !hidden;
+}
+
+function pollOnce() {
+  loadBoard();
+  loadProjects();
+  loadAgents();
+}
+
+// Start the socket, the polling fallback, the safety reload while connected,
+// and the wake-up hooks.
 export function initLive() {
   loadAgents();
-  setInterval(() => { if (!liveConnected) { loadBoard(); loadProjects(); loadAgents(); } }, 10000);
+  setInterval(() => { if (shouldPoll(liveConnected, document.hidden)) pollOnce(); }, 10000);
   connectLive();
 
   // Safety net while connected: time-based state (stale workers, age chips),
   // links added without a history row, same-column reorders, half-open sockets.
   setInterval(() => { if (liveConnected) scheduleBoardReload(); }, LIVE_SAFETY_MS);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") scheduleBoardReload();
+    if (document.visibilityState !== "visible") return;
+    if (liveConnected) scheduleBoardReload();
+    else pollOnce();  // the poll skipped while hidden: catch up now
   });
   window.addEventListener("online", scheduleBoardReload);
 }

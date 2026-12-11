@@ -11,6 +11,7 @@ mod coverage;
 mod diff;
 mod mcp;
 mod rest;
+mod routes;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -79,6 +80,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/stats.json",
         path: "$.body.projects[*].totals.all.workers_started.note",
         reason: STATS_NOTE,
+    },
+    Allow {
+        fixture: "rest/stats.json",
+        path: "$.body.review_tokens",
+        reason: "Kanbot's stats list the cards whose reviews spent the most tokens in the last 24 h",
     },
     Allow {
         fixture: "rest/board-alpha.json",
@@ -189,6 +195,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/settings.json",
         path: "$.body.usage_pace",
         reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.auto_update",
+        reason: "Kanbot can update itself when idle and behind main",
     },
     Allow {
         fixture: "rest/agents.json",

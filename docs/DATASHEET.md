@@ -121,7 +121,7 @@ Measured by `scripts/memcheck.sh` in CI on macOS and Linux, for every pull reque
 |---|---|
 | `kanbot serve`, idle | under 20 MB resident memory, CPU near 0 |
 | `kanbot mcp` | under 8 MB resident memory |
-| `kanbot review` | under 10 MB, not counting the `claude` process it starts |
+| `kanbot review` | under 10 MB at its peak, not counting the `claude` process it starts |
 
 The board checks the database for changes once a second with a single `PRAGMA
 data_version`, which costs nothing when no other process wrote.
@@ -140,7 +140,7 @@ kanbot service install        # launchd on macOS, a systemd user unit on Linux
 | `kanbot mcp` | MCP server over stdio, for one agent |
 | `kanbot connect` | Wire a repository's agents to the board |
 | `kanbot review <card> <mode>` | The review runner (started by the board) |
-| `kanbot doctor` · `kanbot vacuum` | Check and compact the database |
+| `kanbot doctor` · `kanbot vacuum [--prune-archived-days N]` | Check and compact the database; optionally drop old archived cards' comments and worker rows |
 | `kanbot service install\|uninstall\|status` | Run the board at login |
 
 ## Configuration

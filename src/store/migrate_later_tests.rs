@@ -19,6 +19,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
              ALTER TABLE workers DROP COLUMN model;
              ALTER TABLE projects DROP COLUMN auto_refill;
              ALTER TABLE projects DROP COLUMN refill_min;
+             ALTER TABLE command_runs DROP COLUMN last_reviewer;
              INSERT INTO tasks (id, title, created_at, moved_at)
                VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
              INSERT INTO worker_sync (task_id, q_key) VALUES ('T-001', 'k');",
@@ -29,6 +30,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
     assert!(cols(&store, "worker_sync").contains("resumed"));
     assert!(cols(&store, "worker_sync").contains("pr_denied"));
     assert!(cols(&store, "workers").contains("model"));
+    assert!(cols(&store, "command_runs").contains("last_reviewer"));
     let p = store.read(|c| crate::store::projects::get_required(c, "default"));
     assert_eq!(
         p.map(|p| (p.auto_refill, p.refill_min)).unwrap(),
@@ -47,4 +49,35 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
         ("k", 14),
         "rows kept, version unchanged"
     );
+}
+
+#[test]
+fn a_v14_database_from_an_older_kanbot_gains_the_stats_indexes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    drop(Store::open_with(&path, OpenMode::Create, &DefaultProject::default()).unwrap());
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP INDEX idx_history_action; DROP INDEX idx_history_merged;")
+        .unwrap();
+    let store = open(&path);
+    let names: Vec<String> = store
+        .read(|c| {
+            let mut st = c.prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' \
+                 AND tbl_name = 'task_history' ORDER BY name",
+            )?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    assert_eq!(
+        names,
+        [
+            "idx_history_action",
+            "idx_history_merged",
+            "idx_history_task"
+        ]
+    );
+    assert_eq!(store.read(schema_version).unwrap(), 14);
 }

@@ -5,7 +5,7 @@
 
 use super::Mode;
 use super::core::{self, Verdict};
-use super::fix::Budget;
+use super::fix::Round;
 use super::flow::{Flow, Run, Stop};
 
 impl Run<'_> {
@@ -21,7 +21,7 @@ impl Run<'_> {
             Mode::ReviewOnly => self.review_once(),
             Mode::Fix => {
                 let brief = self.brief.clone().unwrap_or_default();
-                self.fix_round(Budget::Code, &brief, &brief)
+                self.fix_round(Round::Brief, &brief, &brief)
             }
             Mode::Button | Mode::Auto => self.loop_(),
         }
@@ -41,13 +41,7 @@ impl Run<'_> {
         let pr = self.fresh_pr()?;
         self.reviews += 1;
         let prompt = self.review_prompt(pr.number, None, "");
-        let out = Self::claude_result(self.t.claude.review(
-            self.wt(),
-            &prompt,
-            &self.run_dir,
-            self.reviews,
-        ))?;
-        self.usage_limit_check(&out)?;
+        let out = self.review_step(pr.number, &pr.base_ref_name, &prompt, None)?;
         match core::parse_verdict(&out.value) {
             Verdict::Findings(f) => {
                 self.say(&core::findings_comment(self.reviews, &f));

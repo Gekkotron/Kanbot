@@ -9,9 +9,14 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::domain::time::now_iso;
 use crate::ext::{Cmd, CmdSpec, Detached};
+
+pub mod auto;
+pub mod behind;
+pub mod hold;
 
 /// The update's output, under `<data dir>/logs/`.
 pub const LOG_FILE: &str = "kanbot-update.log";
@@ -45,6 +50,8 @@ pub struct UpdateEnv {
     pub exe: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub path: String,
+    /// The commit this binary was built from (`KANBOT_BUILD_COMMIT`, set by `build.rs`).
+    pub commit: Option<String>,
 }
 
 impl UpdateEnv {
@@ -55,7 +62,15 @@ impl UpdateEnv {
             exe: std::env::current_exe().ok(),
             home: directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()),
             path: std::env::var("PATH").unwrap_or_default(),
+            commit: option_env!("KANBOT_BUILD_COMMIT")
+                .filter(|c| !c.is_empty())
+                .map(String::from),
         }
+    }
+
+    /// The `PATH` git and the update run with.
+    pub fn tool_path(&self) -> String {
+        widen_path(&self.path, self.home.as_deref())
     }
 
     /// `KANBOT_SOURCE_DIR` when set; else the build checkout while it is still a git
@@ -100,7 +115,7 @@ pub fn plan(env: &UpdateEnv) -> Result<Plan, String> {
         .ok_or("cannot find the running kanbot binary")?;
     let source = env.source();
     let (method, desc) = describe(&source);
-    let path = widen_path(&env.path, env.home.as_deref());
+    let path = env.tool_path();
     let spec = match &source {
         Source::Checkout(dir) => {
             let script = dir.join(SCRIPT);
@@ -209,6 +224,13 @@ impl PartialEq for StartError {
 pub struct Updater {
     pub started_at: String,
     running: Mutex<Option<Detached>>,
+    /// How far this build is behind `origin/main`.
+    pub behind: behind::Behind,
+    /// When this server started, or last started an update.
+    last: Mutex<Instant>,
+    /// The source checkout's state (branch and commit) when the last update was first
+    /// seen failed; cleared when an update starts.
+    failed_in: Mutex<Option<String>>,
 }
 
 impl Updater {
@@ -216,6 +238,62 @@ impl Updater {
         Updater {
             started_at,
             running: Mutex::new(None),
+            behind: behind::Behind::default(),
+            last: Mutex::new(Instant::now()),
+            failed_in: Mutex::new(None),
+        }
+    }
+
+    /// Time since this server started or last started an update, whichever is later.
+    pub fn since_last(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(*self.last.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The last update (automatic or by hand) failed for another reason than the network
+    /// ([`hold::is_transient`] on the end of its `log`); an update a signal stopped counts
+    /// whatever its log says.
+    fn failed_for_good(&self, log: &Path) -> bool {
+        match self.state() {
+            RunState::Failed(Some(_)) => !hold::is_transient(&hold::last_run(log)),
+            RunState::Failed(None) => true,
+            _ => false,
+        }
+    }
+
+    /// Record the source checkout's state (`here`) as the last failure left it, so
+    /// [`held`](Self::held) compares with it however late it is first asked. The update
+    /// tick calls this on every pass, before any refusal: `here` runs once per failure
+    /// (again only while it returns `None`), never when nothing failed or the network did.
+    pub fn note_failure(&self, log: &Path, here: impl FnOnce() -> Option<String>) {
+        let seen = || self.failed_in.lock().unwrap_or_else(|e| e.into_inner());
+        // Two statements: no `failed_in` guard is held while `state` locks `running`.
+        let noted = seen().is_some();
+        if noted || !self.failed_for_good(log) {
+            return;
+        }
+        if let Some(now) = here() {
+            seen().get_or_insert(now);
+        }
+    }
+
+    /// The automatic update is held ([`hold::HELD`]): the last update failed for another
+    /// reason than the network, and the source checkout is still as it was when the failure
+    /// was first seen ([`note_failure`](Self::note_failure), else this first call). `here`
+    /// reads the checkout's state now, only after such a failure; `None` counts as unchanged.
+    pub fn held(&self, log: &Path, here: impl FnOnce() -> Option<String>) -> bool {
+        if !self.failed_for_good(log) {
+            return false;
+        }
+        let Some(now) = here() else {
+            return true;
+        };
+        let mut seen = self.failed_in.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.as_deref() {
+            None => {
+                *seen = Some(now);
+                true
+            }
+            Some(was) => was == now,
         }
     }
 
@@ -229,18 +307,36 @@ impl Updater {
         }
     }
 
-    /// Start `plan`, its output going to a fresh `log`; the pid.
+    /// Start `plan` for a person, its output going to a fresh `log`; the pid.
     pub fn start(&self, cmd: &dyn Cmd, plan: &Plan, log: &Path) -> Result<u32, StartError> {
+        self.start_as(cmd, plan, log, false)
+    }
+
+    /// Start `plan` by itself (the update tick). Its log header says so, and it appends to
+    /// a log a person's update wrote instead of truncating it.
+    pub fn start_auto(&self, cmd: &dyn Cmd, plan: &Plan, log: &Path) -> Result<u32, StartError> {
+        self.start_as(cmd, plan, log, true)
+    }
+
+    fn start_as(
+        &self,
+        cmd: &dyn Cmd,
+        plan: &Plan,
+        log: &Path,
+        auto: bool,
+    ) -> Result<u32, StartError> {
         let mut slot = self.running.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|d| d.poll().is_none()) {
             return Err(StartError::Busy);
         }
-        start_log(log, plan).map_err(StartError::Spawn)?;
+        start_log(log, plan, auto).map_err(StartError::Spawn)?;
         let handle = cmd
             .spawn_detached(&plan.spec, log)
             .map_err(StartError::Spawn)?;
         let pid = handle.pid;
         *slot = Some(handle);
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.failed_in.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(pid)
     }
 
@@ -253,19 +349,46 @@ impl Updater {
     }
 }
 
-/// Truncate the log to one header line.
-fn start_log(log: &Path, plan: &Plan) -> io::Result<()> {
+/// The end of an automatic update's log header.
+const AUTO_MARK: &str = " by itself";
+
+/// Start the log with one header line: truncated, except that an automatic update appends
+/// to a log whose header is a person's update (its output stays readable).
+fn start_log(log: &Path, plan: &Plan, auto: bool) -> io::Result<()> {
     if let Some(dir) = log.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = File::create(log)?;
+    let keep = auto && first_line(log).is_some_and(|l| is_header(&l) && !l.ends_with(AUTO_MARK));
+    let mut f = if keep {
+        fs::OpenOptions::new().append(true).open(log)?
+    } else {
+        File::create(log)?
+    };
+    let mark = if auto { AUTO_MARK } else { "" };
     writeln!(
         f,
-        "update: started {} ({}, {})",
+        "update: started {} ({}, {}){mark}",
         now_iso(),
         plan.method,
         plan.source
     )
+}
+
+fn is_header(line: &str) -> bool {
+    line.starts_with("update: started ")
+}
+
+fn first_line(log: &Path) -> Option<String> {
+    let mut head = Vec::new();
+    File::open(log)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    String::from_utf8_lossy(&head)
+        .lines()
+        .next()
+        .map(String::from)
 }
 
 #[cfg(test)]

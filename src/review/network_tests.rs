@@ -50,3 +50,33 @@ fn a_merge_lost_to_the_network_blocks_as_transient_without_a_second_merge() {
     );
     assert_eq!(h.called("gh pr merge https"), 1);
 }
+
+/// gh's own offline message (T-569), as `gh pr view` prints it when the machine is offline.
+const OFFLINE: &str = "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com";
+
+#[test]
+fn gh_offline_message_is_tried_again_and_the_run_merges() {
+    let h = Harness::new();
+    h.world().pr_view_blips = [OFFLINE.to_string()].into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(h.comments(), ["🔍 review round 1: clean"]);
+    assert_eq!(h.moves()[0].0, "done");
+}
+
+#[test]
+fn a_lasting_gh_offline_message_blocks_the_card_as_transient() {
+    let h = Harness::new();
+    h.world().pr_view_fails = true;
+    h.world().pr_view_stderr = OFFLINE.into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(
+        h.moves(),
+        [(
+            "blocked".to_string(),
+            format!("review: network error: gh pr view failed: {OFFLINE}"),
+            "testing".to_string()
+        )]
+    );
+    assert!(h.comments().is_empty());
+    assert_eq!(h.called("gh pr view"), 3);
+}
