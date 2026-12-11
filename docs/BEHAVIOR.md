@@ -933,16 +933,21 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    running jobs (T-566): `gh api repos/<o/r>/actions/runs?status=in_progress&per_page=100`, then
    `gh api repos/<o/r>/actions/runs/<id>/jobs?per_page=100` for each run. A job `in_progress` on
    the same runner OS as a queued one (by its `labels`: the `macos*`, `ubuntu*`/`linux*` or
-   `windows*` family, or a shared label when neither names an OS) means it waits on the
+   `windows*` family, or a shared label when neither names an OS; a `self-hosted` job shares a
+   pool only with `self-hosted` jobs, never with a hosted image) means it waits on the
    account's concurrency limit: no cancel, the 600 s of those checks restart, the 30-min
-   deadline still runs. A failed read is the same, until the next poll. Otherwise, within
+   deadline still runs. A failed read makes no cancel at this poll and keeps the 600 s running,
+   so the next poll reads again. Otherwise, within
    `MAX_RUNNER_RERUNS`,
    `gh run cancel <run> -R <o/r>` for each of their runs (GitHub cancels no single job), comment
    `review: <names joined ", "> waited over 10 min in the queue with no GitHub runner, cancelling
    and re-running it|them (N of 2)`, restart the 30-min CI deadline and the 600 s of those
    checks. The cancelled jobs then fail with no steps and take the path above, with no second
    count or comment: `gh run rerun <run> --failed`. A refused re-run (the cancelled run is still
-   finishing) keeps the run on that free re-run, tried again at the next poll; still refused 30
+   finishing) keeps the run on that free re-run, tried again at the next poll; the runs that were
+   accepted in the same poll get `RERUN_GRACE_SEC`, as any re-run does (T-586). A refused run
+   leaves the cancelled set once CI is no longer `failure`, so a later failure of it is a fresh
+   runner outage, charged on the budget. Still refused 30
    min after the cancel -> comment `review: GitHub refused to re-run the cancelled CI run for 30
    min, click Review & merge to retry`, exit 75. Budget spent -> the same Block `review: CI
    never got a GitHub runner (runner outage) after 2 re-runs: <names>`. A pending check with no
@@ -1594,7 +1599,9 @@ Read-only, no subprocess, no stored state.
 - Bounded read: each file is read backwards from its end in 64 KiB chunks, the files last
   written first; a line over 2 MiB is skipped. Once 4 MiB have been read for the request, a file
   stops as soon as it has `limit` entries, and the read stops at 32 MiB whatever was found, so a
-  log under 4 MiB is read and counted in full.
+  log under 4 MiB is read and counted in full. A file that shrinks while it is read (truncated
+  or rewritten) ends its read with the lines it still gave: no error. The kept entries are the
+  newest `limit` by `timestamp`, not by line position.
 - Entries: only `user` and `assistant` lines with a `timestamp`, not `isMeta` or `isSidechain`.
   A string content or a `text` block is a `text` entry; a `tool_use` block is a `tool_use` entry
   whose `tool` is the tool name and whose text is the first of the input's `command`,

@@ -219,14 +219,24 @@ fn read_file(
             if f.first.as_ref().is_none_or(|t| e.at <= *t) {
                 f.first = Some(e.at.clone());
             }
-            if f.kept.len() < limit {
-                f.kept.push(e);
-            }
+            f.kept.push(e);
+        }
+        // Kept bounded: an out-of-order line must not push out a newer entry (T-586).
+        if f.kept.len() > 2 * limit {
+            keep_newest(&mut f.kept, limit);
         }
     }
     log.bytes_read = start_bytes + tail.bytes_read();
+    keep_newest(&mut f.kept, limit);
     f.kept.reverse();
     Ok(Some(f))
+}
+
+/// Keeps the `limit` newest entries by time, `kept` being in reverse file order: the sort is
+/// stable, so equal times keep their file order.
+fn keep_newest(kept: &mut Vec<Entry>, limit: usize) {
+    kept.sort_by(|a, b| b.at.cmp(&a.at));
+    kept.truncate(limit);
 }
 
 #[cfg(test)]

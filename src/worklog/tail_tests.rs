@@ -61,3 +61,22 @@ fn only_the_bytes_needed_for_the_lines_taken_are_read() {
     assert!(t.bytes_read() <= 64, "{} of {len}", t.bytes_read());
     assert!(!t.at_start());
 }
+
+#[test]
+fn a_file_that_shrinks_while_it_is_read_gives_what_is_left_not_an_error() {
+    // T-586: truncated between two chunk reads, the read ends with the lines it has.
+    let mut body = Vec::new();
+    for i in 0..100 {
+        body.extend_from_slice(format!("line {i}\n").as_bytes());
+    }
+    let mut t = Tail::new(Cursor::new(body), 64, 1000).unwrap();
+    assert_eq!(t.next_line().unwrap().unwrap(), b"line 99");
+    t.src.get_mut().truncate(40);
+    let mut rest = Vec::new();
+    while let Some(line) = t.next_line().unwrap() {
+        rest.push(line);
+    }
+    assert!(rest.len() < 99, "{} lines after the shrink", rest.len());
+    assert!(rest.iter().all(|l| l.starts_with(b"line ")));
+    assert!(t.at_start());
+}

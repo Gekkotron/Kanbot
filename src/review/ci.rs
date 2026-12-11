@@ -54,6 +54,19 @@ struct Queued {
     /// Runs this wait cancelled: their re-run was already counted. A run leaves once its
     /// re-run went through (T-566).
     cancelled: Vec<i64>,
+    /// Cancelled runs whose re-run GitHub refused: they stay in `cancelled` while CI fails,
+    /// and leave it once CI does not (T-586).
+    refused: Vec<i64>,
+}
+
+/// Whether the other jobs of a repo run on the runner OS of the queued jobs (T-566).
+#[derive(PartialEq, Eq)]
+enum Idle {
+    Yes,
+    /// Other jobs run on that runner OS: the queued ones wait on the concurrency limit.
+    Busy,
+    /// The running jobs could not be read: the next poll asks again (T-586).
+    Unknown,
 }
 
 fn link(check: &Value) -> &str {
@@ -97,6 +110,11 @@ impl Run<'_> {
                     return Ok(("conflict", checks));
                 }
             }
+            if state != "failure" && !queued.refused.is_empty() {
+                // CI left failure: a refused run is no longer its own cancel (T-586).
+                let refused = std::mem::take(&mut queued.refused);
+                queued.cancelled.retain(|r| !refused.contains(r));
+            }
             if state == "failure" {
                 if grace_until.is_some_and(|g| self.t.clock.now() < g) {
                     self.t.clock.sleep(POLL_SEC);
@@ -109,11 +127,18 @@ impl Run<'_> {
                         // Its own cancel: that re-run was counted then. A refused re-run
                         // (the run is still finishing) is tried again at the next poll.
                         let refused = self.rerun_runs(&never.runs);
+                        let now = self.t.clock.now();
+                        if refused.len() < never.runs.len() {
+                            // The accepted re-runs get the grace of a re-run (T-586).
+                            grace_until = Some(now + RERUN_GRACE_SEC);
+                            deadline = now + CI_DEADLINE_SEC;
+                        }
                         queued
                             .cancelled
                             .retain(|r| !never.runs.contains(r) || refused.contains(r));
+                        queued.refused = refused.clone();
                         if !refused.is_empty() {
-                            if self.t.clock.now() >= deadline {
+                            if now >= deadline {
                                 self.say(RERUN_REFUSED);
                                 return Err(Stop::Exit(EXIT_RETRY_LATER));
                             }
@@ -221,11 +246,16 @@ impl Run<'_> {
             }
         }
         let names = stuck.names.join(", ");
-        if !self.runners_idle(&stuck_jobs, &names) {
-            for check in &pending {
-                q.since.insert(link(check).to_string(), now);
+        match self.runners_idle(&stuck_jobs, &names) {
+            Idle::Yes => {}
+            // Keeps the wait's start: one failed read costs one poll, not the 10 min (T-586).
+            Idle::Unknown => return Ok(false),
+            Idle::Busy => {
+                for check in &pending {
+                    q.since.insert(link(check).to_string(), now);
+                }
+                return Ok(false);
             }
-            return Ok(false);
         }
         if self.runner_reruns >= MAX_RUNNER_RERUNS {
             return Err(Stop::Block(format!(
@@ -255,12 +285,12 @@ and re-running {it} ({} of {MAX_RUNNER_RERUNS})",
     /// Whether no other job of the repo runs on the runner OS of these queued jobs. One
     /// that does means they wait on the account's concurrency limit, not on an outage; an
     /// unreadable list means the same until the next poll (T-566).
-    fn runners_idle(&self, stuck: &[Value], names: &str) -> bool {
+    fn runners_idle(&self, stuck: &[Value], names: &str) -> Idle {
         let jobs = match self.t.gh.in_progress_jobs(&self.url) {
             Ok(jobs) => jobs,
             Err(e) => {
                 self.log(&format!("could not read the running CI jobs: {e}"));
-                return false;
+                return Idle::Unknown;
             }
         };
         let busy = stuck.iter().any(|s| {
@@ -272,8 +302,9 @@ and re-running {it} ({} of {MAX_RUNNER_RERUNS})",
                 "review: {names} queued behind other running jobs of its runner OS \
 (concurrency limit), waiting"
             ));
+            return Idle::Busy;
         }
-        !busy
+        Idle::Yes
     }
 
     /// `gh run rerun <run> --failed` for each run; a refusal is logged. The refused runs.
