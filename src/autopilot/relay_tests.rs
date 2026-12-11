@@ -99,9 +99,10 @@ fn sends(s: &Setup) -> Vec<String> {
 }
 
 const SLEEP: &str = "API Error: Your computer went to sleep mid-response";
+const FILTERED: &str = "API Error: Output blocked by content filtering policy";
 
 #[test]
-fn a_worker_stopped_by_a_sleep_error_is_resumed_once_without_a_loop() {
+fn a_worker_stopped_by_a_sleep_error_is_resumed_then_backs_off() {
     let s = setup();
     let worker = live_worker(&s, "idle", SLEEP);
     run_sync(&s.f.ctx);
@@ -111,19 +112,23 @@ fn a_worker_stopped_by_a_sleep_error_is_resumed_once_without_a_loop() {
         "--prompt {}",
         crate::domain::stopped::RESUME_PROMPT
     )));
-    assert_eq!(
-        s.f.comments(&s.card).last().unwrap(),
-        &(
-            "agent:kanban-sync".to_string(),
-            format!("↻ resumed after: {SLEEP}")
-        )
+    let comments = s.f.comments(&s.card);
+    assert!(comments.contains(&(
+        "agent:kanban-sync".to_string(),
+        format!("↻ resumed after: {SLEEP}")
+    )));
+    assert!(
+        comments
+            .iter()
+            .any(|(a, t)| a == "autopilot" && t.starts_with("↻ waiting: ")),
+        "the episode is noted by the autopilot"
     );
     assert_eq!(memo(&s).unwrap().resumed.as_deref(), Some("sleep"));
 
     run_sync(&s.f.ctx);
-    assert_eq!(sends(&s).len(), 1, "once per episode");
+    assert_eq!(sends(&s).len(), 1, "one resume per back-off step");
 
-    // it resumed, then hit the same error again: no resend, the card shows it stopped
+    // it resumed, then hit the same error again: it waits the back-off, the card shows it stopped
     *worker.lock().unwrap() = ("working".into(), "on it".into());
     run_sync(&s.f.ctx);
     *worker.lock().unwrap() = ("idle".into(), SLEEP.into());
@@ -202,9 +207,8 @@ fn a_human_comment_reaches_an_idle_or_stopped_worker() {
     run_sync(&s.f.ctx);
     assert_eq!(sends(&s).len(), 1, "sent once");
 
-    // stopped on a sleep it was already resumed after: the next comment still gets through
-    *worker.lock().unwrap() = ("idle".into(), SLEEP.into());
-    checkpoint(&s.f.ctx, &s.card, |m| m.resumed = Some("sleep".into())).unwrap();
+    // stopped on an error that is never resumed: the next comment still gets through
+    *worker.lock().unwrap() = ("idle".into(), FILTERED.into());
     s.f.ctx
         .store
         .write(|tx| {
@@ -216,11 +220,7 @@ fn a_human_comment_reaches_an_idle_or_stopped_worker() {
         })
         .unwrap();
     run_sync(&s.f.ctx);
-    assert_eq!(
-        sends(&s).len(),
-        1,
-        "already resumed after a sleep: no resume"
-    );
+    assert_eq!(sends(&s).len(), 1, "a permanent error: no resume");
     checkpoint(&s.f.ctx, &s.card, |m| {
         m.q_at = Some("2026-12-01T00:00:00+00:00".into())
     })

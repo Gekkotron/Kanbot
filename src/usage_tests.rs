@@ -172,6 +172,18 @@ fn a_reading_older_than_thirty_minutes_is_unknown() {
 }
 
 #[test]
+fn the_five_hour_reset_comes_from_the_last_fresh_reading() {
+    let (_f, g, _h) = gate(Ok(body(99.0, 7200, 10.0)));
+    let s = limits(90, 98, true);
+    let t0 = Instant::now();
+    assert_eq!(g.five_hour_resets_at_at(t0), None, "unknown before a read");
+    g.refresh_at(&s, 0, t0, NOW);
+    assert_eq!(g.five_hour_resets_at_at(t0), Some(NOW + 7200));
+    assert_eq!(g.five_hour_resets_at_at(t0 + secs(1800)), Some(NOW + 7200));
+    assert_eq!(g.five_hour_resets_at_at(t0 + secs(1801)), None, "stale");
+}
+
+#[test]
 fn an_error_is_kept_and_shown_and_holds_nothing() {
     let (fake, g, _h) = gate(Err("the Claude login has expired".into()));
     let s = limits(90, 98, true);

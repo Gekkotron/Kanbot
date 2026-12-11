@@ -53,7 +53,7 @@ fn queued_retry_whose_spawn_fails(fx: &Fx) -> (String, Github) {
     assert_eq!(again(fx, 10 * 60 + 5), std::slice::from_ref(&id));
     assert_eq!(
         review_comments(fx, &id),
-        [format!("review: trying again (1 of 3) after: {LATER}")]
+        [format!("review: trying again (1) after: {LATER}")]
     );
     assert!(fx.jobs().iter().any(|(j, running, _)| *j == id && !running));
     fx.fake.missing_once("/opt/kanbot");
@@ -88,7 +88,7 @@ fn a_queued_retry_whose_spawn_fails_stays_scheduled() {
     assert_eq!(
         review_comments(&fx, &id),
         [
-            format!("review: trying again (1 of 3) after: {LATER}"),
+            format!("review: trying again (1) after: {LATER}"),
             format!("review: trying again (2 of 3) after: {SPAWN}")
         ]
     );

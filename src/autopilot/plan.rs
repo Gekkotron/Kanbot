@@ -4,16 +4,17 @@
 use serde_json::json;
 
 use super::config::HEARTBEAT_SECS;
+use super::plan_wait::plan_waiting;
 use crate::domain::agent::AGENT_DETAIL_MAX;
-use crate::domain::question::{
-    MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, extract_question, question_key, sha1_hex,
-};
-use crate::domain::stopped::transient_kind;
-pub use crate::domain::stopped::{RESUME_PROMPT, api_error};
+use crate::domain::question::{extract_question, sha1_hex};
+use crate::domain::stopped::stop_error;
+pub use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt};
 use crate::domain::time::parse_iso;
 use crate::ext::se::SeAgent;
 use crate::store::history::HistoryRow;
+use crate::store::recovery::Episode;
 use crate::store::worker_sync::SyncMemo;
+use chrono::{DateTime, Utc};
 
 /// The state of a card's worker as the board shows it: `working`, `question`, `approval`,
 /// `idle`, `gone` or `unknown`.
@@ -38,8 +39,16 @@ pub fn worker_state(agent: Option<&SeAgent>, last_text: Option<&str>) -> &'stati
     }
 }
 
+/// The Claude usage as the plan needs it: when the 5-hour window resets, and whether new work
+/// is held back because the usage is over a limit.
+#[derive(Debug, Clone, Default)]
+pub struct UsageView {
+    pub resets_at: Option<DateTime<Utc>>,
+    pub held: bool,
+}
+
 /// What the sync knows about a card this pass.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     pub card_id: String,
     pub card_status: String,
@@ -59,6 +68,14 @@ pub struct Snapshot {
     /// The worker row is still `running` (not released): only then is it resumed or sent
     /// comments while idle.
     pub running: bool,
+    /// The error line, when the card's worker-block recovery row is pending: Kanbot moved the
+    /// card back from Blocked and the worker has not been told yet.
+    pub block_resume: Option<String>,
+    /// The card's stored `worker_stop` waiting episode, if it has one.
+    pub stop_episode: Option<Episode>,
+    pub usage: UsageView,
+    /// When the card last moved: it identifies the stop episode.
+    pub moved_at: String,
 }
 
 /// The agent status to push to the board.
@@ -80,6 +97,11 @@ pub struct Actions {
     /// Delete the card's agent status (the card is closed).
     pub delete: bool,
     pub comments: Vec<String>,
+    /// Comments made by the autopilot (`↻ waiting`, `↻ still failing`), posted once the text
+    /// went out.
+    pub notes: Vec<String>,
+    /// What to do with the card's `worker_stop` episode once the text went out.
+    pub episode: EpisodeChange,
     /// Text to send to the worker: the human's answer or comments, or a resume.
     pub send: Option<Send>,
     /// The status to push once `send` went out: the worker is working on it again, so the
@@ -87,6 +109,15 @@ pub struct Actions {
     pub sent: Option<StatusPut>,
     pub notify: Option<String>,
     pub memo: SyncMemo,
+}
+
+/// What to do with a card's `worker_stop` row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum EpisodeChange {
+    #[default]
+    Keep,
+    Put(Episode),
+    End,
 }
 
 /// Text for a waiting worker, and what to say on the card once it is sent.
@@ -98,6 +129,8 @@ pub struct Send {
     pub message: bool,
     /// It resumes a worker stopped on this error line: `↻ resumed after: <line>` once sent.
     pub resumed: Option<String>,
+    /// It resumes a worker after a block recovery: the sync clears `pending` once sent.
+    pub block_resume: bool,
     /// The history ids of the comments it carries: they wait again if it is not sent.
     pub ids: Vec<i64>,
 }
@@ -138,6 +171,8 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
             put: None,
             delete: memo.pushed.as_deref().is_some_and(|p| !p.is_empty()),
             comments: Vec::new(),
+            notes: Vec::new(),
+            episode: EpisodeChange::Keep,
             send: None,
             sent: None,
             notify: None,
@@ -154,6 +189,8 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         put: None,
         delete: false,
         comments: Vec::new(),
+        notes: Vec::new(),
+        episode: EpisodeChange::Keep,
         send: None,
         sent: None,
         notify: None,
@@ -166,7 +203,7 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
             "idle" => snap
                 .last_text
                 .as_deref()
-                .and_then(api_error)
+                .and_then(stop_error)
                 .map(cap_detail),
             _ => None,
         },
@@ -190,7 +227,7 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         .as_deref()
         .filter(|q| snap.state == "question" && !q.is_empty());
     if question.is_some() || snap.state == "idle" {
-        acts.send = plan_waiting(snap, question, &mut m, &mut acts.comments, now);
+        plan_waiting(snap, question, &mut m, &mut acts, now);
         acts.sent = acts.send.as_ref().map(|_| StatusPut {
             state: "working".into(),
             detail: None,
@@ -220,82 +257,6 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
 pub fn record_push(m: &mut SyncMemo, put: &StatusPut, now: &str) {
     m.pushed = Some(status_digest(put));
     m.pushed_at = Some(now.to_string());
-}
-
-/// A worker that waits: on a question, or idle (finished, or stopped on an error). One
-/// episode per last message: a question is commented once, the human's queued comments
-/// (whenever they were written, even while it worked) are sent once, and a worker stopped
-/// by a transient error is resumed once per kind of error in a row. Comments and resumes go
-/// only to a running worker; a released worker still gets the answer to its question.
-fn plan_waiting(
-    snap: &Snapshot,
-    question: Option<&str>,
-    m: &mut SyncMemo,
-    comments: &mut Vec<String>,
-    now: &str,
-) -> Option<Send> {
-    let key = question_key(snap.last_text.as_deref(), question.unwrap_or(""));
-    if m.q_key.as_deref() != Some(&key) {
-        if let Some(q) = question {
-            comments.push(asked_comment(q));
-        }
-        m.q_key = Some(key);
-        m.q_at = Some(now.to_string());
-        m.relayed = Vec::new();
-        m.delivered = false;
-    }
-    let error = snap
-        .last_text
-        .as_deref()
-        .and_then(api_error)
-        .filter(|_| question.is_none());
-    if question.is_some() || error.is_none() {
-        // It finished a turn: a later transient error starts a new resume episode.
-        m.resumed = None;
-    }
-    if question.is_none() && !snap.running {
-        return None;
-    }
-    // A queued comment that is no longer on the card (deleted) waits for nothing.
-    m.waiting
-        .retain(|id| snap.pending.iter().any(|r| r.id == *id));
-    let mut message = None;
-    let mut ids: Vec<i64> = Vec::new();
-    if !m.delivered && !m.waiting.is_empty() {
-        let rows: Vec<&HistoryRow> = snap
-            .pending
-            .iter()
-            .filter(|r| m.waiting.contains(&r.id))
-            .collect();
-        ids = rows.iter().map(|r| r.id).collect();
-        let text = rows
-            .iter()
-            .map(|r| r.comment.clone().unwrap_or_default())
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        m.relayed.extend(&ids);
-        m.waiting.retain(|id| !ids.contains(id));
-        m.delivered = true;
-        message = Some(text);
-    }
-    let resume =
-        error.filter(|e| transient_kind(e).is_some_and(|kind| m.resumed.as_deref() != Some(kind)));
-    if let Some(kind) = resume.and_then(transient_kind) {
-        m.resumed = Some(kind.to_string());
-    }
-    let text = match (question, resume, &message) {
-        (Some(_), _, Some(text)) => format!("{RELAY_PREFIX}{text}"),
-        (Some(_), _, None) | (None, None, None) => return None,
-        (None, None, Some(text)) => format!("{MESSAGE_PREFIX}{text}"),
-        (None, Some(_), None) => RESUME_PROMPT.to_string(),
-        (None, Some(_), Some(text)) => format!("{RESUME_PROMPT}\n\n{MESSAGE_PREFIX}{text}"),
-    };
-    Some(Send {
-        text,
-        message: message.is_some(),
-        resumed: resume.map(str::to_string),
-        ids,
-    })
 }
 
 #[cfg(test)]

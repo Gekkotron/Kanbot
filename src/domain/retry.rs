@@ -1,6 +1,10 @@
 //! The schedule of automatic retries after a restart or a transient failure
-//! (docs/BEHAVIOR.md, A.1.8 step 5 and A.2.7): at most [`MAX_RETRIES`] per episode, each one
-//! waiting longer than the one before so a card that keeps failing does not flood the board.
+//! (docs/BEHAVIOR.md, A.1.8 steps 4 and 5, A.1.4 and A.2.8): each try waits longer than the one
+//! before (5, 10, 20, 40, then 60 minutes), so a card that keeps failing does not flood the
+//! board. [`MAX_RETRIES`] caps the resumes of a gone worker and the review retries after a
+//! timeout; a recoverable failure (a network error, an API outage, a usage limit) of a start,
+//! a worker block, a stopped worker or a review keeps waiting on the back-off with no cap, and
+//! says every 6 hours that it is still failing.
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -25,6 +29,10 @@ pub fn retry_delay_secs(attempt: u32) -> i64 {
 /// Seconds a usage-limit retry waits after the reset, so the first try lands after it.
 pub const USAGE_RESET_GRACE_SECS: i64 = 120;
 
+/// The length of the Claude 5-hour usage window: a reset further away than this after a
+/// failure belongs to the next window, not to the one that failed.
+pub const USAGE_WINDOW_SECS: i64 = 5 * 3600;
+
 /// A card still failing this long after its last noted try gets a "still failing" comment.
 pub const STILL_FAILING_SECS: i64 = 6 * 3600;
 
@@ -33,8 +41,8 @@ pub const EPISODE_GAP_SECS: i64 = 2 * 3600;
 
 /// When try `attempt` (1-based) is due after a failure at `failed_at`.
 ///
-/// A usage limit waits for the reset (the board's `usage_reset` when it is after the
-/// failure, else the reset named in the text) plus [`USAGE_RESET_GRACE_SECS`], but never
+/// A usage limit waits for the reset (the board's `usage_reset` when its window holds the
+/// failure, that is it is after it and within 5 hours, else the reset named in the text) plus [`USAGE_RESET_GRACE_SECS`], but never
 /// less than the backoff. Other classes have only the backoff.
 pub fn next_try_at(
     class: Class,
@@ -47,7 +55,7 @@ pub fn next_try_at(
         return base;
     };
     let reset = usage_reset
-        .filter(|r| *r > failed_at)
+        .filter(|r| *r > failed_at && *r <= failed_at + TimeDelta::seconds(USAGE_WINDOW_SECS))
         .or_else(|| resets_at.and_then(|s| DateTime::from_timestamp(s, 0)));
     match reset {
         Some(r) => base.max(r + TimeDelta::seconds(USAGE_RESET_GRACE_SECS)),

@@ -222,15 +222,31 @@ pub fn classify(text: &str) -> Failure {
     UNKNOWN
 }
 
+/// Where an error line may start: the line start behind a markdown prefix (`- `, `> `, a
+/// backtick) and a timestamp (`2026-12-11T10:00:00Z `), or right after a `: ` / `; `.
+const ANCHOR: &str = "^\\s*(?:[-*>`]+\\s*)*(?:\\d{4}-\\d\\d-\\d\\d[T ]\\S*\\s+)?|[:;]\\s";
+
+/// A tool's numeric error code between the anchor and the marker: curl's `(6) `, cargo's `[6] `.
+const CODE: &str = "(?:[(\\[]\\d+[)\\]]\\s*)?";
+
+/// A DNS failure. Besides an anchor, it also counts right after an opening `(`, where a tool
+/// quotes curl (`[6] Couldn't resolve host name (Could not resolve host: index.crates.io)`).
+const DNS: &str = "could not resolve host";
+
 fn markers() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        re(&format!("api error|error connecting to|fatal: unable to access|could not resolve host|http 5\\d\\d\\b|{STATUS}429\\b|\\b429 too many requests|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
+        re(&format!("(?:{ANCHOR})\\s*{CODE}(?:api error\\b|error connecting to|fatal: unable to access|{DNS}|http 5\\d\\d\\b|{STATUS}429\\b|429 too many requests)|\\({DNS}|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
     })
 }
 
 /// Like [`classify`] for a worker's prose: only the lines in a machine format count, so a
-/// worker writing "tests failed after a timeout" is not taken for a failure.
+/// worker writing "tests failed after a timeout" is not taken for a failure. A marker that
+/// opens an error line (`API Error`, an HTTP status, `error connecting to`, `fatal: unable
+/// to access`) counts only at the start of the line or right after a `: ` / `; ` separator
+/// (`error: RPC failed; HTTP 503`, `Error: API Error: 529`), so the same words inside a
+/// sentence do not. A tool's error code may sit in between (`curl: (6) Could not resolve
+/// host: x`), and a DNS failure also counts right after a `(`.
 pub fn classify_strict(text: &str) -> Failure {
     let kept: Vec<&str> = text.lines().filter(|l| markers().is_match(l)).collect();
     if kept.is_empty() {
@@ -269,3 +285,7 @@ pub fn parse_reset(text: &str) -> Option<i64> {
 #[cfg(test)]
 #[path = "transient_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "transient_strict_tests.rs"]
+mod strict_tests;

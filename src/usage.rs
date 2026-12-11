@@ -271,6 +271,17 @@ impl UsageGate {
         usage::hold(st.fresh(now)?, &s.usage_limits(), unix)
     }
 
+    /// When the 5-hour window resets (unix seconds), from the last fresh reading; no read
+    /// happens here. `None` when there is no fresh reading or it lacks the window.
+    pub fn five_hour_resets_at(&self) -> Option<i64> {
+        self.five_hour_resets_at_at(Instant::now())
+    }
+
+    fn five_hour_resets_at_at(&self, now: Instant) -> Option<i64> {
+        let st = self.lock();
+        Some(st.fresh(now)?.five_hour.as_ref()?.resets_at)
+    }
+
     /// The lowered worker total for `total`, from the last reading; no read happens here.
     pub fn cap(&self, s: &Settings, total: i64) -> Option<PaceCap> {
         self.cap_at(s, total, Instant::now(), unix_now())

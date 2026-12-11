@@ -293,24 +293,52 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   desktop. `se chat list` shows a terminal worker's conversation as `sleeping` even while it
   runs. So a worker se has not restored is reached through the resume (A.1.8 step 5).
 - States used by the board: working|question|approval|idle|gone|unknown. The sync sets
-  `detail` for `question` (the question) and for `idle` when the worker's last message starts
-  with `API Error` (that line): the worker stopped on an error instead of finishing.
-- Resume after a transient error (only a `running` worker, idle, whose last message's first
-  non-empty line starts with `API Error`): the error is transient when (case-insensitive) it
-  contains `went to sleep` (kind `sleep`), `overloaded` or `API Error: 529` (`overloaded`),
-  `timed out` or `timeout` (`timeout`), `connection error|connection reset|connection
-  refused|connection lost|connection closed|econnreset|socket hang up|fetch failed|network
-  error` (`connection`; `API Error: Connection lost mid-response...` is one), or a 5xx status
-  right after the prefix (`API Error: 5xx`, `API Error (5xx`) or `internal server error|bad
-  gateway|service unavailable|gateway timeout` (`server`). If memo.`resumed` != that kind: send
-  `"Your last turn ended on a transient API error. Continue from where you stopped: check git
-  status first, then carry on with the task."`, set `resumed=<kind>`, and comment `"↻ resumed
-  after: <error line>"` once sent. The same kind again in a row is not resent: the card shows
-  the worker stopped. The kind, not the whole line, keys it, because a request id in the
-  message would make every error look new. Another kind is resumed once more. A turn that ends
-  normally (idle without an error, or a question) clears `resumed`; working, approval, gone,
-  unknown and a non-transient error keep it. Other errors (content filter, bad request, usage
-  limit...) are never resent: the worker shows stopped until a person acts.
+  `detail` for `question` (the question) and for `idle` when the worker's last message has a
+  stop line (`stop_error`): its first non-empty line, when it starts with `API Error`, or when
+  it is a usage-limit line (it classifies as a usage limit and starts with `Claude AI usage
+  limit reached`, `Claude usage limit reached`, `You've hit your` or `You have hit your`). The
+  worker stopped on an error instead of finishing.
+- Resume after a stop on an error or a usage limit (only a `running` worker, idle, whose last
+  message has a stop line; T-595). The line is classified (`domain::transient::classify`): a
+  `Permanent` one (content filter, bad request, bad authentication, ...) is never resumed, the
+  worker shows stopped until a person acts, and a stored wait is ended. A recoverable one
+  (`Network`, `ApiOutage` or `UsageLimit`) is resumed on the shared back-off, every time the
+  worker stops again, not once per kind of error:
+  - The wait is the card's `recovery` row on path `worker_stop` (B.1.2), so a restart keeps it.
+    Its `episode` is the card's `moved_at`; `tries` counts the resumes.
+  - A failure is fresh when the card has no waiting row, the row is of another episode, the row's
+    `next_at` is empty (its try was just sent), or the worker really ran since the last pass
+    (the memo's `last_state` is `working`, `approval` or `question`; a `gone` or unknown state
+    in between, an agent-state glitch, is not a run, so an idle, gone, idle flicker does not
+    move `next_at`). A new episode
+    (no row of this `moved_at`) is tried at once, except after a usage limit, and the
+    autopilot comments `↻ waiting: <class> — <line>; next try <time>`. A continuing episode's
+    `next_at` is `next_try_at(class, tries, now, usage reset)`: the next try waits 5, 10, 20,
+    40, then 60 minutes; the autopilot comments `↻ still failing: ...` when the last note is
+    6 hours old.
+  - A usage-limit stop waits for the reset plus 2 minutes: the board's 5-hour reset when it
+    falls within 5 hours after the stop, else the epoch in the line (`usage limit
+    reached|<epoch>`), never less than the back-off. It is also held back while the usage hold
+    is on (`UsageGate::hold`), and sent once it lifts.
+  - When `next_at` has passed (and a usage limit is not held), the sync sends `"Your last turn
+    ended on a transient API error. Continue from where you stopped: check git status first,
+    then carry on with the task."`, sets `resumed=<kind>`, sets `tries+1` and `next_at` to
+    none, and comments `"↻ resumed after: <line>"` once sent. A send that is not delivered
+    leaves the row as it was, so the next pass plans it again.
+  - A turn that ends normally (a question, or idle with a last message that is not a stop line)
+    clears `resumed` and ends the row, and so does a permanent stop line. Nothing else ends it:
+    working, approval, gone, unknown and idle with no last message, or an empty or blank one (a glitch), keep the row, so
+    the next pass is the same episode (no second `↻ waiting`, the back-off is kept).
+  - A usage-limit stop counts toward neither the gone-worker cap (A.1.8, which counts its own
+    comments) nor the start back-off.
+- Resume after a worker block (Kanbot, A.1.8): when the card's `worker_block` row is `pending`
+  (the autopilot moved the card back from Blocked after a transient error), the sync reads
+  it into the plan. A `running` worker that is idle with no question gets `"Your card was
+  blocked on a transient error (<error line>) and is back in <In progress|Analyst>. Check git
+  status first, then carry on with the task."`, with the human's messages after it as in the
+  rule below (blank line, then `Message from the human (via the board): ...`). Once sent, the
+  row's `pending` is cleared, so it goes once; if the send is not delivered it is planned
+  again next pass. This resume leaves `resumed` and the `↻ resumed after` comment alone.
 - When a resume and comments are due in the same pass, one text goes: the resume text, a blank
   line, then the message text.
 - Nothing but the card's owner answers a question; there is no automatic answering.
@@ -334,6 +362,14 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   comment was posted; added the same way).
 - `meta` key `comment_cursor` (Kanbot, T-589): the highest history id the comment intake has
   routed (A.1.4). An older server ignores it.
+- `recovery` (schema v14; created if missing on every open, so a v14 file from an older kanbot
+  gains it), one row per card and recovery path while a card waits after a transient failure
+  (the state survives a restart): `task_id` (FK, cascade), `path` (`start`, `worker_block` or
+  `worker_stop`; with `task_id` the primary key), `episode` (identifies the failure run),
+  `class` (`network`, `api_outage` or `usage_limit`), `tries` (tries made so far), `error`
+  (last error line), `started_at` (iso, when the episode began), `next_at` (iso of the next
+  try, NULL while a try is running), `noted_at` (iso of the last comment left, for the 6 h
+  "still failing" note), `pending` (0/1, a try is awaiting its outcome).
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
@@ -482,6 +518,12 @@ missing, OR in {closed, failed} and `cleanup_checked` missing/older than RECHECK
 Per entry:
 - Load the card; 404 => card None (deleted: result `failed` "card no longer on the board", no
   comment); other error => skip, no stamp.
+- A blocked card that will come back is skipped before anything else (no stamp, no se call,
+  the worktree stays): a worker block that A.1.8 ("Recovery of worker blocks") brings back,
+  and a half-started start block (`autopilot: worktree <path> was created but the worker did
+  not start: <error>`) whose latest block A.1.8 ("Recovery of start blocks") calls
+  recoverable; any other start block is cleaned up as below. Both need the card not archived; a permanent or archived one is
+  closed as below.
 - Card not final (final = done, blocked, cancelled) or (seen==closed and status != done): if
   seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
 - Project path map from the project list (id->path). `se workspace list --json` once per pass
@@ -569,7 +611,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    (below) come first, in pick order, and their claim skips the caps, the hold rule and the
    back-off window.
 4. **Start one card.**
-   - Claim: insert a `workers` row in `running` (same transaction as the cap check), then
+   - Claim: insert a `workers` row in `running` (same transaction as the cap check; the
+     cap check counts as running the `running` rows and the rows the next sync re-opens,
+     A.1.6 "Re-open": a released row of a card back in Analyst or In progress), then
      `POST /api/tasks/{id}/move {"to_status":"analyst","comment":"autopilot: claimed, starting a worktree","expected_from":"approved"}`
      with actor `autopilot`. If the move is refused, delete the row and skip the card.
    - Brief: fetch the card (`description`, `acceptance`, attachments' `path`) and the project
@@ -590,7 +634,28 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
      and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
      model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
-   - On failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
+   - On a recoverable failure of step one (the classifier of A.4: a network blip, an API
+     outage, a usage limit, so `could not configure socket` and the other transient `se` texts):
+     the card moves `analyst -> approved` and the row is deleted, with no `could not start a
+     worker` comment and no strike. The card waits on a persistent back-off kept in the
+     `recovery` table (path `start`, episode `start`, B.1.1): `next_at` is 5, 10, 20, 40, then 60
+     min after each failure (a usage limit waits for its reset when known); the first failure
+     leaves `↻ waiting: <class> — <error>; next try <time>`, and a still-failing note follows at
+     most every 6 h. A pass skips the card while `next_at` is in the future, however many passes
+     run, unless a person moved the card since the episode began (then the wait ends and the card
+     starts at once). A forced start (below) ignores the wait; one made during it counts as a try. The wait is
+     written in the same transaction as the move back to Approved, and only when that move
+     happened (a card a person moved meanwhile gets no row and no waiting comment). A pass that finds `next_at` past
+     tries the start again: that counts a try, and a new failure moves `next_at` on. The wait
+     survives a restart, and such errors never block the card, however long `se` is down. It
+     ends (the row is deleted) when the worker starts, or on a failure that is not recoverable;
+     and at the start of each dispatcher run, for a card that left `approved | analyst |
+     blocked` (the Backlog, say) or that a person moved since the row's `started_at`: a later
+     failure then starts a new episode with the first wait. A half-started worktree (step two) that fails on a recoverable error is still blocked as
+     below, and also records the wait. A comment start (step 3, claimed from a column other
+     than Approved) has no persistent wait: all its failures, recoverable or not, take the
+     in-memory back-off below, and it goes back to the column it was claimed from.
+   - On any other failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
@@ -624,7 +689,69 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      worktree and is released `blocked`. A card a person moved meanwhile stays where it was
      put (the move expects `analyst`), gets the same text as a plain comment, and its row is
      released `blocked` all the same. It is
-     never retried automatically after that.
+     never retried by this step.
+   - Recovery of start blocks (Kanbot): each dispatcher run, just before step 5, looks at the
+     cards in Blocked (not archived) whose latest move into `blocked` was made by `autopilot`
+     with a start-block comment: `autopilot: could not start a worker: <error>`, `autopilot:
+     could not start a worker 3 times in a row: <error>` or the `was created but the worker did
+     not start: <error>` form above. When the classifier (A.4) calls `<error>` recoverable, the
+     card waits on the `start` row of the `recovery` table (B.1.1); a block that has no row yet
+     (made before this existed, or by a 3rd strike) gets one at the block's time, with the first
+     `next_at` 5 min after it. When `next_at` has passed (or is empty), and for a usage limit
+     only while the usage hold of A.1.6 is lifted, the card moves `blocked -> approved` (it must
+     still be `blocked`) as `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
+     try (`tries` + 1, `next_at` empty), in one transaction. The same run's queue then starts
+     it like any Approved card; a worktree the half-started try left is reused (step 4, launch),
+     so there is no second one. A new failure of that start goes on in the same episode: it
+     is not counted twice and moves `next_at` on the back-off. A card whose move finds it
+     already moved by someone else ends the episode (the row is deleted). A start block on a
+     permanent error, a block made by a person, and any block while `automation_paused` is set
+     are left alone (a permanent one also deletes a leftover row). The run's result lists
+     the cards as `tried again <ids> (transient start failure)`. The episode ends when the
+     worker starts (the row is deleted).
+   - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
+     looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
+     the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
+     `in_progress`.
+     The classifier's strict form (A.4, `classify_strict`: only the lines in a machine
+     format, so worker prose like `tests failed after a timeout` or `the build could not
+     resolve host x; needs a human` is never taken for an error) must call the block's comment
+     recoverable. An error marker counts at the start of a line, behind a markdown prefix
+     (`- `, `> `, a backtick) and a timestamp (`2026-12-11T10:00:00Z `), or right after a
+     `: ` / `; `, with an optional tool error code in between (`curl: (6) Could not resolve
+     host: x`, `[6] ...`); `could not resolve host` also counts right after a `(` (cargo's
+     `[6] Couldn't resolve host name (Could not resolve host: x)`). A leading `Blocked:` (any case) is dropped from each line, so the error line
+     is `API Error: Connection error.`. The card waits on the
+     `worker_block` row of `recovery` (B.1.1); the episode id is the block's history row id.
+     The row is created when the run first sees the block (the first `next_at` is 5 min after
+     the block's time, comment `↻ waiting: ...`). A new block of the same card, with an
+     earlier row whose last try (the newest `↻ trying again` move of `autopilot` out of
+     `blocked` into `analyst` or `in_progress`, made since the row's `started_at`; a start
+     block's try moves to `approved` and does not count; `started_at` when it made none) is less than 2 h before the block, continues that
+     episode: the id changes, `tries` is kept and `next_at` follows the longer back-off (10
+     min after a first try), with no second waiting comment. With a longer gap it starts a
+     new episode. When `next_at` has passed, and for a usage limit only while the usage hold
+     is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
+     `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
+     try and sets `pending`, in one transaction. A card moves only when a start would be
+     allowed (the caps, the held slots and the load or usage hold of A.1.6). Until the sync
+     re-opens a moved card's worker, that row counts as running in every cap check (this
+     sweep, this run's queue and any later run, step 4 "Claim"), so N due blocks with one free
+     slot give one move and no Approved card takes a returning worker's slot. The sync then re-opens the worker (A.1.6,
+     "Re-open") and resumes it with the block resume prompt (A.1.4). The worktree of a card
+     that the test below brings back is not cleaned up (A.1.7).
+     A card comes back only when its own worker can be re-opened: the newest `workers` row is
+     still `running`, or is `done|blocked` released by the sync (`kanban-sync`) with no
+     worktree cleanup recorded and a worktree set (A.1.6). Any other block (an old one whose
+     worktree was already closed, one with no worker row, one by another card's worker) is
+     left alone: no row, no comment, the card stays Blocked. The same test, applied to a
+     card that is not archived, decides whether the cleanup keeps the worktree.
+     The episode ends (the row is deleted) when the card is in a status other than
+     `blocked | analyst | in_progress` (or archived or gone), when a person moved it after
+     `started_at`, or when its latest block is no longer a recoverable worker block. Prose
+     blocks, blocks made by a person, blocks from other columns (a block from Testing is
+     left alone) and every block while `automation_paused` is set are left alone. The
+     run's result lists the moved cards as `tried again <ids> (worker block)`.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`
@@ -1344,6 +1471,20 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - After 5 retries the card stays blocked, and the comment `review: still failing after
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
+- (Kanbot, T-592) The cap of 5 applies by block kind. A block whose class (`domain::transient`)
+  is recoverable has no cap: `review: network error` (its text classified, an unmatched one being network; an HTTP 503 is an outage, `HTTP 401: Bad credentials` is permanent and capped), `review: CI never got a GitHub
+  runner` (API outage), and a checkout failure whose text classifies as network, outage or usage
+  limit. A timeout block, and a checkout failure that classifies as permanent (for example `HTTP
+  401: Bad credentials`) or that nothing matches, keep the cap and the text above. The delay of
+  retry N stays 5, 10, 20, 40, then 60 minutes. An uncapped retry moves the card with `review:
+  retrying after a transient failure (<reason>), attempt N` (no `of 5`).
+- (Kanbot, T-592) An uncapped episode with at least one retry whose first block (the first move
+  into `blocked` by `agent:review` after the episode start) is 6 hours old gets, in the sweep
+  that finds no comment by `agent:review` starting with `↻ still failing` in the last 6 hours
+  (the hourly `review: retrying` comments do not count), the comment `↻ still failing: <class> — <error line>; <N> tries since
+  <first block, UTC>; next try <due time, UTC>` (actor `agent:review`), and the same sweep then
+  goes on to the retry if it is due. So it recurs about every 6 hours while the failure lasts. Only
+  notes of the current episode count for that 6-hour dedupe (earlier episodes' notes are ignored).
 - (Kanbot, T-573) An auto run that ends in Testing. Exit 75 (try again later) is not counted
   as a run and leaves the card in Testing, and so does a crash that Blocks nothing. The
   retries above only look at Blocked cards, so such a card would wait for a click.
@@ -1357,8 +1498,19 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     when the card is gone, archived, out of `testing`, or moved since (`moved_at` differs: a new
     stay), when its project's Auto-merge is off, when it has no PR, or when there is no
     `KANBAN_GH_USER`. While a review job of the card is queued or running, it waits.
-  - Retry k of the stay is the first k in 1..3 with no row `builtin:review-again`, anchor
-    `<moved_at>#<k>`. It is due once the run ended 10, 20, then 40 minutes ago (k = 1, 2, 3).
+  - (T-592) The class of the ended run comes from the tail of the row's anchor. Exit 75 is
+    recoverable: `usage limit` when the newest comment by `agent:review` of the stay (history
+    rows of the card at or after `moved_at`) classifies as a usage limit
+    (`domain::transient`), else `api outage`. Any other exit code and the spawn-failure tail
+    (`spawn`) are `permanent`: the cap of 3 and the delays below, the give-up comment
+    unchanged.
+  - Retry k of the stay is the first k in 1.. with no row `builtin:review-again`, anchor
+    `<moved_at>#<k>`; for a permanent run only k in 1..3 count. A permanent run is due once it
+    ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
+    at `next_try_at`: the run's end plus the shared back-off (5, 10, 20, 40, then 60
+    minutes for k = 1, 2, 3, ...); for a usage limit not before the 5-hour reset of the last
+    fresh usage reading (`UsageGate::five_hour_resets_at`, when it is after the run's end,
+    else the reset named in the comment) plus 2 minutes.
     The sweep reads the PR head (`gh pr view --json headRefOid,mergeable,baseRefName`; a `gh`
     error waits) the first time it sees the row, records it (`builtin:review-again-head`,
     anchor = head sha), and reads it again when the retry is due. A different head drops the
@@ -1369,7 +1521,8 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     review is submitted with that reviewer (no run-budget reset, no `builtin:review-auto`
     change). Only when that submit queues or starts the review (T-575) does the sweep record
     `builtin:review-again` `<moved_at>#<k>` and comment (actor `agent:review`) `review: trying
-    again (k of 3) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
+    again (k of 3) after: <reason>` (a permanent run), or, with no cap, `review: trying again
+    (k) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
     or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
     keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
     retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
@@ -1386,7 +1539,13 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     fired_at = the failure, the head row kept): a retry already announced keeps its slot, and
     the next retry or the give-up follows, so the card never shows `trying again` with
     nothing scheduled.
-  - With the 3 retries of the stay spent: comment once per stay (`builtin:review-again-gave-up`,
+  - (T-592) Before queueing a recoverable retry, when the stay (`moved_at`) is at least 6
+    hours old and `rule_firings` key `builtin:review-again-noted` (anchor = `moved_at`) is
+    missing or its fired_at is at least 6 hours old, the sweep comments (actor `agent:review`)
+    `↻ still failing: <class> — <error line>; <k> tries since <moved_at, UTC>; next try <due
+    time, UTC>` (the error line from the newest review comment of the stay, else the reason)
+    and records the key with fired_at = now. So it recurs about every 6 hours.
+  - With the 3 retries of a permanent run spent: comment once per stay (`builtin:review-again-gave-up`,
     anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
     click Review & merge to try again`, and drop the row.
 
@@ -1797,6 +1956,17 @@ classifier in `domain/transient.rs`, which answers a class (network, API outage,
 permanent) and a kind. Permanent, never retried: authentication (401/403 without a rate limit,
 bad credentials), a missing remote ref, a repository that is not found or denied, a bad request
 (400, prompt too long), a content filter, a merge conflict, a failed build or test.
+The strict form (`classify_strict`, for a worker's own words in a block comment) keeps only
+the lines in a machine format: a line that starts (blanks aside), or has right after a `: `
+or `; ` separator, `API Error`, `error connecting to`, `fatal: unable to access`, an HTTP 5xx
+or 429 status, `429 Too Many Requests` or `could not resolve host` (so `error: RPC failed;
+HTTP 503 ...` and `Error: API Error: 529 overloaded` count). A markdown prefix, a timestamp
+and a tool's error code (`(6) `, `[6] `) may come before the marker (`curl: (6) Could not
+resolve host: x`), and `could not resolve host` also counts right after a `(`. A line that
+is just `429` counts, and so does one holding `could not configure socket` or `usage limit
+reached`. The same words inside
+a sentence (`Blocked: repeated API errors from the staging DB; needs a human`, `staging
+answered HTTP 503; needs a human`) are prose and never count.
 
 ## A.5 Logs
 
@@ -1887,7 +2057,7 @@ runs (A.2.8).
 (A.2.2).
 `task_agent_status`(task_id PK FK CASCADE, state, detail, worktree, pr_url, pr_number INT, ci,
 source, updated_at). Ephemeral worker status; never written to history.
-`workers`, `worker_sync` (v14; see A.1.5).
+`workers`, `worker_sync`, `recovery` (v14; see A.1.5).
 `review_usage` (Kanbot, v14, additive): one row per review-runner claude call (A.2.4): id
 INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, input_tokens,
 output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
@@ -1921,7 +2091,8 @@ num_turns NULL; indexes (task_id), (ts).
   `workers.model`, `projects.auto_refill` (INT NN 0),
   `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
   defaulted columns only: an older server ignores them. Also created on every open, version
-  unchanged (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
+  unchanged: the `recovery` table (A.1.5; created if missing, so a v14 file from an older
+  kanbot gains it) and (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
   `task_history(action, id)` and the partial `idx_history_merged` on `task_history(id) WHERE
   comment LIKE '✅ merged #%'`. An older server or agent-kanban simply maintains them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.

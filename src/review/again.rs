@@ -5,7 +5,9 @@
 //!
 //! The end of the run is a `rule_firings` row ([`AGAIN_DUE_KEY`], anchor = the card's
 //! `moved_at` and the exit code) written when the job finishes; the 60 s sweep turns it into
-//! a new `auto` review once retry k's delay has passed, at most [`AGAIN_MAX`] times per stay
+//! a new `auto` review once retry k's delay has passed. A run that ended 75 is recoverable
+//! and retried with no cap on the shared back-off, after the usage reset on a usage limit
+//! (T-592); a crash or a spawn failure is retried at most [`AGAIN_MAX`] times per stay
 //! in Testing. It drops the row when the card left Testing, its project left Auto-merge, its
 //! PR is gone or its PR head moved since the run ended. A retry whose process cannot be
 //! spawned uses its slot without a comment and is due again after the next delay, so a
@@ -15,15 +17,18 @@
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
+use self::plan::Step;
 use super::auto::pr_url_for;
 use super::flow::EXIT_RETRY_LATER;
 use super::queue::{ReviewService, Submitted};
 use super::{Mode, REVIEW_KEY};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::provider::Provider;
+use crate::domain::retry::next_try_at;
 use crate::domain::time::{format_iso, parse_iso};
+use crate::domain::transient::Class;
 use crate::store::command_ops::{self, JobRow};
-use crate::store::{Result, projects, settings, task_ops, tasks};
+use crate::store::{Result, settings, task_ops, tasks};
 
 /// `rule_firings` key: a run that ended to be tried again (anchor `<moved_at>|<exit code>`,
 /// fired_at = when it ended). At most one per card.
@@ -34,6 +39,9 @@ pub const AGAIN_HEAD_KEY: &str = "builtin:review-again-head";
 pub const AGAIN_KEY: &str = "builtin:review-again";
 /// `rule_firings` key: the stays (anchor = `moved_at`) told the retries are spent.
 pub const AGAIN_GAVE_UP_KEY: &str = "builtin:review-again-gave-up";
+/// `rule_firings` key: the last still-failing note of a stay (anchor = `moved_at`, fired_at =
+/// when it was posted) of an uncapped retry.
+pub const AGAIN_NOTED_KEY: &str = "builtin:review-again-noted";
 /// Automatic retries per stay in Testing.
 pub const AGAIN_MAX: u32 = 3;
 const FIRST_DELAY_SECS: i64 = 10 * 60;
@@ -63,9 +71,13 @@ fn tail_reason(tail: &str) -> Option<String> {
     tail.parse::<i32>().ok().map(again_reason)
 }
 
-/// The comment of retry `k`.
-pub fn again_comment(k: u32, reason: &str) -> String {
-    format!("review: trying again ({k} of {AGAIN_MAX}) after: {reason}")
+/// The comment of retry `k`; `capped` retries are counted `of 3`, the others are not.
+pub fn again_comment(k: u32, capped: bool, reason: &str) -> String {
+    if capped {
+        format!("review: trying again ({k} of {AGAIN_MAX}) after: {reason}")
+    } else {
+        format!("review: trying again ({k}) after: {reason}")
+    }
 }
 
 /// The comment once the retries of a stay are spent.
@@ -136,30 +148,6 @@ fn spawn_failed(
     due_again(tx, id, stay, heads, now)
 }
 
-/// The first retry of the stay `stay` not done yet, `None` when they are spent.
-fn next_retry(c: &Connection, id: &str, stay: &str) -> Result<Option<u32>> {
-    for k in 1..=AGAIN_MAX {
-        if command_ops::last_fired(c, AGAIN_KEY, id, &format!("{stay}#{k}"))?.is_none() {
-            return Ok(Some(k));
-        }
-    }
-    Ok(None)
-}
-
-/// What the sweep does with one ended run.
-enum Step {
-    Drop(&'static str),
-    Wait,
-    GiveUp(String),
-    /// Read the PR head (`url`); `known` is the head recorded after the run, if any.
-    Head {
-        url: String,
-        known: Option<String>,
-        k: u32,
-        due: bool,
-    },
-}
-
 impl ReviewService {
     /// In the transaction that finishes a job: an `auto` run that ended with exit 75 or
     /// another nonzero code while its card is still in Testing is to be tried again; any
@@ -221,14 +209,27 @@ impl ReviewService {
     }
 
     fn again_one(&self, id: &str, anchor: &str, ended: &str, now: DateTime<Utc>) -> Result<bool> {
-        let Some((stay, reason)) = anchor
+        let Some((stay, tail, reason)) = anchor
             .rsplit_once('|')
-            .and_then(|(s, tail)| Some((s.to_string(), tail_reason(tail)?)))
+            .and_then(|(s, tail)| Some((s.to_string(), tail, tail_reason(tail)?)))
         else {
             return self.drop_due(id, "unreadable");
         };
-        let waited = parse_iso(ended).map_or(0, |t| (now - t).num_seconds());
-        let step = self.store.read(|c| self.plan_again(c, id, &stay, waited))?;
+        let class = self.store.read(|c| again_class(c, id, &stay, tail))?;
+        let capped = class == Class::Permanent;
+        let ended_at = parse_iso(ended);
+        let usage_reset = self
+            .usage
+            .five_hour_resets_at()
+            .and_then(|s| DateTime::from_timestamp(s, 0));
+        let is_due = |k: u32| match (capped, ended_at) {
+            (true, _) => ended_at.is_some_and(|t| (now - t).num_seconds() >= again_delay_secs(k)),
+            (false, Some(t)) => now >= next_try_at(class, k, t, usage_reset),
+            (false, None) => false,
+        };
+        let step = self
+            .store
+            .read(|c| self.plan_again(c, id, &stay, capped, is_due))?;
         let (url, known, k, due) = match step {
             Step::Drop(why) => return self.drop_due(id, why),
             Step::Wait => return Ok(false),
@@ -262,42 +263,10 @@ impl ReviewService {
             Some(h) if h != head => return self.drop_due(id, "its PR head moved"),
             Some(_) => {}
         }
-        self.queue_again(id, &stay, k, &reason, now)
-    }
-
-    /// Read what to do with the run of card `id` that ended `waited` s ago in stay `stay`.
-    fn plan_again(&self, c: &Connection, id: &str, stay: &str, waited: i64) -> Result<Step> {
-        let Some(task) = tasks::get(c, &self.att_dir, id, Some(0))? else {
-            return Ok(Step::Drop("the card is gone"));
-        };
-        if task.status != "testing" || task.archived_at.is_some() || task.moved_at != stay {
-            return Ok(Step::Drop("the card left Testing"));
+        if !capped {
+            self.note_still_failing(id, &stay, class, k, &reason, usage_reset, now);
         }
-        if !projects::get(c, &task.project_id)?.is_some_and(|p| p.auto_merge) {
-            return Ok(Step::Drop("Auto-merge is off"));
-        }
-        let Some(url) = pr_url_for(&task) else {
-            return Ok(Step::Drop("the card has no PR"));
-        };
-        if self.cfg.gh_user.is_none() {
-            return Ok(Step::Drop("no GitHub user"));
-        }
-        if command_ops::get_job(c, REVIEW_KEY, id)?.is_some() {
-            return Ok(Step::Wait);
-        }
-        let Some(k) = next_retry(c, id, stay)? else {
-            return Ok(Step::GiveUp(stay.to_string()));
-        };
-        let known = command_ops::firings(c, AGAIN_HEAD_KEY, Some(id))?
-            .into_iter()
-            .next()
-            .map(|(_, head, _)| head);
-        Ok(Step::Head {
-            url,
-            known,
-            k,
-            due: waited >= again_delay_secs(k),
-        })
+        self.queue_again(id, &stay, k, capped, &reason, now)
     }
 
     fn drop_due(&self, id: &str, why: &str) -> Result<bool> {
@@ -332,6 +301,7 @@ impl ReviewService {
         id: &str,
         stay: &str,
         k: u32,
+        capped: bool,
         reason: &str,
         now: DateTime<Utc>,
     ) -> Result<bool> {
@@ -380,7 +350,7 @@ impl ReviewService {
             Submitted::Queued => self.store.write(|tx| put_heads(tx, id, &heads))?,
             _ => {}
         }
-        self.announce_retry(id, stay, k, reason, outcome)
+        self.announce_retry(id, stay, k, capped, reason, outcome)
     }
 
     /// After the submit of retry `k`: a review queued or started records the retry and
@@ -392,6 +362,7 @@ impl ReviewService {
         id: &str,
         stay: &str,
         k: u32,
+        capped: bool,
         reason: &str,
         outcome: Submitted,
     ) -> Result<bool> {
@@ -401,16 +372,24 @@ impl ReviewService {
         }
         self.store.write(|tx| {
             command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#{k}"))?;
-            task_ops::comment(tx, id, &again_comment(k, reason), REVIEW_ACTOR)
+            task_ops::comment(tx, id, &again_comment(k, capped, reason), REVIEW_ACTOR)
         })?;
-        tracing::info!("review again: {id}: retry {k} of {AGAIN_MAX} after: {reason}");
+        tracing::info!("review again: {id}: retry {k} after: {reason}");
         Ok(true)
     }
 }
 
+#[path = "again_note.rs"]
+mod note;
+#[path = "again_plan.rs"]
+mod plan;
+pub use self::plan::again_class;
 #[path = "again_queued.rs"]
 mod queued;
 
 #[cfg(test)]
 #[path = "again_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "again_uncapped_tests.rs"]
+mod uncapped_tests;

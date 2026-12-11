@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::question::{MESSAGE_PREFIX, question_key};
 
 const NOW: &str = "2026-12-08T10:00:00+00:00";
 
@@ -25,6 +26,10 @@ fn snap(state: &'static str) -> Snapshot {
         pending: Vec::new(),
         last_text: None,
         running: true,
+        block_resume: None,
+        stop_episode: None,
+        usage: UsageView::default(),
+        moved_at: "2026-12-08T08:00:00+00:00".into(),
     }
 }
 
@@ -246,7 +251,7 @@ fn an_idle_worker_stopped_on_an_api_error_says_so_in_the_detail() {
     done.last_text = Some("PR opened, card moved to testing.".into());
     assert_eq!(plan_card(&done, &memo(), NOW).put.unwrap().detail, None);
     assert_eq!(
-        api_error("see the API Error below"),
+        stop_error("see the API Error below"),
         None,
         "only a leading error line"
     );
@@ -261,7 +266,7 @@ fn stopped(text: &str) -> Snapshot {
 }
 
 #[test]
-fn a_worker_stopped_by_a_transient_error_is_resumed_once() {
+fn a_worker_stopped_by_a_transient_error_is_resumed_at_once() {
     let a = plan_card(&stopped(SLEEP), &memo(), NOW);
     let send = a.send.clone().unwrap();
     assert_eq!(send.text, RESUME_PROMPT);
@@ -273,27 +278,18 @@ fn a_worker_stopped_by_a_transient_error_is_resumed_once() {
         Some(SLEEP),
         "shown stopped"
     );
-    let again = plan_card(&stopped(SLEEP), &a.memo, "2026-12-08T10:01:00+00:00");
-    assert!(again.send.is_none(), "once per episode");
-}
-
-#[test]
-fn the_same_error_again_in_a_row_is_not_resent() {
-    let first = plan_card(&stopped(SLEEP), &memo(), NOW).memo;
-    let working = plan_card(&snap("working"), &first, "2026-12-08T10:01:00+00:00").memo;
+    let EpisodeChange::Put(ep) = a.episode else {
+        panic!("the episode is stored");
+    };
     assert_eq!(
-        working.resumed.as_deref(),
-        Some("sleep"),
-        "kept while it works"
+        (ep.tries, ep.next_at.as_deref(), ep.class.as_str()),
+        (1, None, "network")
     );
-    let again = plan_card(&stopped(SLEEP), &working, "2026-12-08T10:02:00+00:00");
-    assert!(again.send.is_none(), "no resend loop");
-    assert_eq!(again.put.unwrap().detail.as_deref(), Some(SLEEP));
-    // another kind of transient error is a new episode
-    let other = "API Error: Connection error.";
-    let next = plan_card(&stopped(other), &again.memo, "2026-12-08T10:03:00+00:00");
-    assert_eq!(next.send.unwrap().resumed.as_deref(), Some(other));
-    assert_eq!(next.memo.resumed.as_deref(), Some("connection"));
+    // still idle on the same message next pass: it waits the back-off instead of looping
+    let mut again = stopped(SLEEP);
+    again.stop_episode = Some(ep);
+    let next = plan_card(&again, &a.memo, "2026-12-08T10:01:00+00:00");
+    assert!(next.send.is_none(), "no resend loop");
 }
 
 #[test]
@@ -378,6 +374,11 @@ fn a_comment_and_a_resume_go_out_together() {
     assert_eq!(send.resumed.as_deref(), Some(SLEEP));
 }
 
+#[path = "plan_block_tests.rs"]
+mod block;
+
+#[path = "plan_stop_tests.rs"]
+mod stop;
 #[test]
 fn a_comment_written_while_the_worker_works_waits_for_its_next_idle() {
     let mut m = memo();

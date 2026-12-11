@@ -355,39 +355,6 @@ fn a_usage_limit_carries_its_reset_time() {
 }
 
 #[test]
-fn strict_ignores_prose() {
-    assert_eq!(
-        classify_strict("Blocked: tests failed after a timeout").class,
-        Class::Permanent
-    );
-    assert_eq!(
-        classify_strict("the API was slow, so I stopped").class,
-        Class::Permanent
-    );
-    assert_eq!(
-        classify_strict("fixed line 429 in src/x.rs").class,
-        Class::Permanent
-    );
-    for line in [
-        "HTTP 503",
-        "429 Too Many Requests",
-        "Claude usage limit reached",
-        "error connecting to api.github.com",
-    ] {
-        assert!(classify_strict(line).class.is_recoverable(), "{line}");
-    }
-    // a prose line next to a machine line: only the machine line is classified
-    assert_eq!(
-        classify_strict("tests failed, stopping\nAPI Error: Connection error.").class,
-        Class::Network
-    );
-    assert_eq!(
-        classify_strict("Blocked.\nAPI Error: Connection error.\nWill retry").class,
-        Class::Network
-    );
-}
-
-#[test]
 fn reset_times_are_read() {
     assert_eq!(
         parse_reset("Claude AI usage limit reached|1765450800"),
