@@ -278,7 +278,7 @@ impl Forecaster {
         let of = total.max(1);
         let cap = l.pace.then(|| self.cap.unwrap_or(of).clamp(1, of));
         let allowed = self.allowed(l, now);
-        let estimated = allowed.is_some();
+        let estimated = self.per_agent.iter().any(Option::is_some);
         let bound = allowed.filter(|(a, _)| *a < of as f64).map(|(_, k)| k);
         let readings = match last.reading.five_hour.as_ref() {
             Some(w) => self
