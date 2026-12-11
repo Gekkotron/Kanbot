@@ -1184,6 +1184,8 @@ or `approved`), actor `agent:review`. Created -> comment `📝 <N> open finding(
 as <id>`; one filed before for that PR -> `runner.log` line only; an error -> comment `review:
 could not file the open findings of PR #<n> as a follow-up card: <e>`, the merge stands. No
 merge (gate, refusal, Block, an `already merged` PR found by a later run) files nothing.
+(Kanbot, T-606) `<N>` in that comment counts only the findings that have a summary, as the
+card's title does; when none has one, the runner files nothing and says nothing.
 
 Block(reason): `POST move {"to_status":"blocked","comment":reason,"expected_from":"testing"}`; if
 refused, plain comment. Other terminal handlers: ClaudeUnavailable -> Block `review: <e>`;
