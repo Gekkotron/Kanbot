@@ -80,6 +80,30 @@
   background: var(--st);
 }
 .td__status[data-status="cancelled"] { text-decoration: line-through; }
+/* The status is a select: the keyboard way to move a card (T-535). */
+.td__status { position: relative; cursor: pointer; }
+.td__status:focus-within { outline: 2px solid var(--st); outline-offset: 2px; }
+.td__status select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: inherit;
+  padding: 0 14px 0 0;
+  cursor: pointer;
+}
+.td__status select:focus { outline: none; }
+/* A keyboard-chosen status not sent yet: Enter or leaving the control moves the card. */
+.td__status[data-pending] { outline: 2px dashed var(--st); outline-offset: 2px; }
+.td__status::after {
+  content: "▾";
+  position: absolute;
+  right: 9px;
+  font-size: 9px;
+  pointer-events: none;
+}
+.td__status option { color: var(--text); background: var(--card-bg); text-decoration: none; }
 
 .td__flag {
   display: inline-flex;

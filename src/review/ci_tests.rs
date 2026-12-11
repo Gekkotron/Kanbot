@@ -190,3 +190,78 @@ fn no_checks_after_its_own_push_count_as_none_once_the_grace_is_over() {
         h.called("gh pr checks")
     );
 }
+
+fn first_fix_brief(h: &Harness) -> Option<String> {
+    h.fake
+        .specs()
+        .iter()
+        .filter(|s| s.program == "/fake/claude")
+        .find(|s| !s.args.iter().any(|a| a == "--json-schema"))
+        .and_then(|s| s.args.get(1))
+        .map(|a| a.to_string_lossy().into_owned())
+}
+
+#[test]
+fn a_pr_that_starts_conflicting_while_ci_is_awaited_takes_the_merge_round_at_once() {
+    // T-565: CI ran once, then main moved and the PR conflicts: GitHub runs no checks on a
+    // conflicting PR, so the wait must not sit 30 min on them.
+    let h = Harness::new();
+    // start, loop top, first poll: mergeable; the second poll sees the conflict, then the
+    // loop top takes the merge round, and the merge result is mergeable.
+    h.world().mergeable = [
+        "MERGEABLE",
+        "MERGEABLE",
+        "MERGEABLE",
+        "CONFLICTING",
+        "CONFLICTING",
+        "MERGEABLE",
+    ]
+    .map(String::from)
+    .into();
+    h.world().checks = [PENDING, "[]", PASS].map(String::from).into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    let brief = first_fix_brief(&h).expect("a merge round");
+    assert!(brief.starts_with("This PR conflicts with main."), "{brief}");
+    assert_eq!(reviews(&h), 1, "reviewed once, after the merge's CI");
+    // Two polls before the conflict, one after the merge, one before the merge of the PR.
+    assert_eq!(h.called("gh pr checks"), 4);
+    assert!(
+        h.clock.sleeps.get() < 5,
+        "no 30-min wait: {}",
+        h.clock.sleeps.get()
+    );
+    assert!(!h.comments().iter().any(|c| c.contains("still pending")));
+    assert_eq!(h.moves()[0].0, "done");
+}
+
+#[test]
+fn pending_checks_on_a_pr_that_starts_conflicting_take_the_merge_round_too() {
+    let h = Harness::new();
+    h.world().mergeable = [
+        "MERGEABLE",
+        "MERGEABLE",
+        "CONFLICTING",
+        "CONFLICTING",
+        "MERGEABLE",
+    ]
+    .map(String::from)
+    .into();
+    h.world().checks = [PENDING, PASS].map(String::from).into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    let brief = first_fix_brief(&h).expect("a merge round");
+    assert!(brief.starts_with("This PR conflicts with main."), "{brief}");
+    assert_eq!(h.moves()[0].0, "done");
+}
+
+#[test]
+fn an_unknown_mergeable_state_keeps_waiting_for_ci() {
+    let h = Harness::new();
+    h.world().mergeable = ["MERGEABLE", "MERGEABLE", "UNKNOWN"]
+        .map(String::from)
+        .into();
+    h.world().checks = [PENDING, "[]", "[]", PASS].map(String::from).into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(first_fix_brief(&h), None, "no merge round");
+    assert!(!h.comments().iter().any(|c| c.contains("still pending")));
+    assert_eq!(h.moves()[0].0, "done");
+}

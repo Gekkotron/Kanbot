@@ -9,55 +9,20 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::Cmd;
+use super::agent::{Agent, ReviewReq};
 use super::cmd::CmdSpec;
+use crate::domain::provider::Provider;
 use crate::review::core;
 
 pub const CLAUDE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const STDERR_KEPT: usize = 2000;
 const RAW_KEPT: usize = 300;
 
-/// Why claude could not give an answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClaudeError {
-    /// No binary found: the card is blocked with `review: claude CLI not found`.
-    Unavailable,
-    /// It ran past the timeout and was killed.
-    Timeout,
-    /// The binary was found but could not be started.
-    Spawn(String),
-}
+pub use super::agent::{AgentError, AgentOut};
 
-/// What one invocation produced.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ClaudeOut {
-    /// The JSON object claude printed, or `{is_error: true, result: <tail>}`.
-    pub value: Value,
-    /// Exit code; `None` when a signal ended it.
-    pub rc: Option<i32>,
-    /// The end of stderr.
-    pub stderr: String,
-}
-
-impl ClaudeOut {
-    pub fn is_error(&self) -> bool {
-        self.value
-            .get("is_error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-    }
-
-    pub fn result(&self) -> &str {
-        self.value
-            .get("result")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-    }
-
-    /// The process failed or claude reported an error.
-    pub fn failed(&self) -> bool {
-        self.rc != Some(0) || self.is_error()
-    }
-}
+/// Kept so the runner and its tests compile unchanged.
+pub type ClaudeOut = AgentOut;
+pub type ClaudeError = AgentError;
 
 fn executable(p: &Path) -> bool {
     fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -147,7 +112,7 @@ impl<'a> Claude<'a> {
         wt: &Path,
         prompt: &str,
         run_dir: &Path,
-        n: u32,
+        stem: &str,
     ) -> Result<ClaudeOut, ClaudeError> {
         let mut args = vec![
             "-p".to_string(),
@@ -163,7 +128,7 @@ impl<'a> Claude<'a> {
         args.extend(["Bash", "Read", "Grep", "Glob"].map(String::from));
         args.push("--disallowedTools".into());
         args.extend(core::DENIED_TOOLS.map(String::from));
-        self.call(&args, wt, run_dir, &format!("review-{n}"))
+        self.call(&args, wt, run_dir, stem)
     }
 
     /// A fix round: edits and commits, never pushes.
@@ -232,6 +197,31 @@ impl<'a> Claude<'a> {
             rc: out.code,
             stderr: tail(&out.stderr, STDERR_KEPT),
         })
+    }
+}
+
+impl Agent for Claude<'_> {
+    fn provider(&self) -> Provider {
+        Provider::Claude
+    }
+
+    fn model(&self) -> Option<&str> {
+        Claude::model(self)
+    }
+
+    fn review(&self, req: &ReviewReq) -> Result<AgentOut, AgentError> {
+        Claude::review(self, req.wt, req.prompt, req.run_dir, &req.stem())
+    }
+
+    fn fix(
+        &self,
+        wt: &Path,
+        brief: &str,
+        coauthor: &str,
+        run_dir: &Path,
+        n: u32,
+    ) -> Result<AgentOut, AgentError> {
+        Claude::fix(self, wt, brief, coauthor, run_dir, n)
     }
 }
 

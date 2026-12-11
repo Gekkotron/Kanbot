@@ -21,6 +21,7 @@ mod projects;
 mod review;
 mod review_usage;
 mod settings;
+mod settings_review;
 mod sources;
 mod stats;
 mod system;
@@ -44,6 +45,7 @@ pub use actor::{ACTOR_HEADER, valid_actor};
 pub use errors::{ApiError, ApiResult};
 pub use guard::host_name;
 pub use lan::lan_router;
+pub use system_update::auto_tick;
 
 use crate::autopilot::runner::Runner;
 use crate::config::{Config, env_var};
@@ -303,6 +305,7 @@ fn base_routes(state: &AppState) -> Router<AppState> {
         .merge(task_extras::routes())
         .merge(attachments::routes())
         .merge(settings::routes())
+        .merge(settings_review::routes())
         .merge(autopilot::routes())
         .merge(connect::routes())
         .merge(review::routes())
@@ -372,6 +375,8 @@ mod tests_review_budget;
 mod tests_review_ondemand;
 #[cfg(test)]
 mod tests_review_usage;
+#[cfg(test)]
+mod tests_settings_review;
 #[cfg(test)]
 mod tests_sources;
 #[cfg(test)]

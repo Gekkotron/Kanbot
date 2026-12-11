@@ -22,7 +22,12 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Doctor { db } => with_db(db, |path| maintenance::doctor(path, home().as_deref())),
-        Command::Vacuum { db } => with_db(db, maintenance::vacuum),
+        Command::Vacuum {
+            db,
+            prune_archived_days,
+        } => with_db(db, |path| {
+            maintenance::vacuum_with(path, prune_archived_days, chrono::Utc::now())
+        }),
         Command::Serve { host, port } => serve(host, port),
         Command::Mcp => mcp(),
         Command::Review { card, mode } => {

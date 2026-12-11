@@ -49,6 +49,42 @@ pub fn head_commit(cmd: &dyn Cmd, path: &str, worktree: &Path) -> Result<String,
     git(cmd, path, worktree, &["rev-parse", "HEAD"])
 }
 
+/// `git fetch --quiet <remote> <branch>`: updates `<remote>/<branch>`.
+pub fn fetch(
+    cmd: &dyn Cmd,
+    path: &str,
+    repo: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<(), String> {
+    git(cmd, path, repo, &["fetch", "--quiet", remote, branch]).map(|_| ())
+}
+
+/// The full sha `rev` names (`rev-parse --verify --quiet <rev>^{commit}`).
+pub fn resolve(cmd: &dyn Cmd, path: &str, repo: &Path, rev: &str) -> Result<String, String> {
+    let spec = format!("{rev}^{{commit}}");
+    git(
+        cmd,
+        path,
+        repo,
+        &["rev-parse", "--verify", "--quiet", &spec],
+    )
+}
+
+/// How many commits `to` has that `from` has not (`rev-list --count from..to`).
+pub fn count_between(
+    cmd: &dyn Cmd,
+    path: &str,
+    repo: &Path,
+    from: &str,
+    to: &str,
+) -> Result<i64, String> {
+    let range = format!("{from}..{to}");
+    let out = git(cmd, path, repo, &["rev-list", "--count", &range])?;
+    out.parse()
+        .map_err(|_| format!("git rev-list gave no count: {out}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +131,56 @@ mod tests {
             current_branch(&fake, "/bin", Path::new("/wt"))
                 .unwrap_err()
                 .starts_with("git not runnable")
+        );
+    }
+
+    #[test]
+    fn fetch_names_the_remote_and_branch() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /r fetch", CmdOutput::ok(""));
+        fake.once(
+            "git -C /r fetch",
+            CmdOutput::fail(128, "could not resolve host"),
+        );
+        assert_eq!(
+            fetch(&fake, "/bin", Path::new("/r"), "origin", "main"),
+            Ok(())
+        );
+        let err = fetch(&fake, "/bin", Path::new("/r"), "origin", "main").unwrap_err();
+        assert_eq!(err, "git fetch failed: could not resolve host");
+        assert_eq!(fake.calls()[0], "git -C /r fetch --quiet origin main");
+    }
+
+    #[test]
+    fn resolve_asks_for_a_commit() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /r rev-parse", CmdOutput::ok("abc\n"));
+        assert_eq!(
+            resolve(&fake, "/bin", Path::new("/r"), "origin/main").unwrap(),
+            "abc"
+        );
+        assert_eq!(
+            fake.calls()[0],
+            "git -C /r rev-parse --verify --quiet origin/main^{commit}"
+        );
+    }
+
+    #[test]
+    fn count_between_parses_the_count() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /r rev-list", CmdOutput::ok("30\n"));
+        fake.once("git -C /r rev-list", CmdOutput::ok("many"));
+        assert_eq!(
+            count_between(&fake, "/bin", Path::new("/r"), "abc", "origin/main"),
+            Ok(30)
+        );
+        assert_eq!(
+            fake.calls()[0],
+            "git -C /r rev-list --count abc..origin/main"
+        );
+        assert_eq!(
+            count_between(&fake, "/bin", Path::new("/r"), "abc", "origin/main"),
+            Err("git rev-list gave no count: many".into())
         );
     }
 }

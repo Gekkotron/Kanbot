@@ -5,7 +5,8 @@ import { catchUpBoard } from "./board.js";
 import { usageLine } from "./usage.js";
 import { initUpdate, refreshUpdate } from "./update.js";
 import { initPhone, refreshPhone } from "./phone.js";
-import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage } from "./core.js";
+import { reviewPatch, modelOptions, fixerChoices, modelAfterSwitch } from "./review-settings.js";
+import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage, trapFocus, releaseFocus } from "./core.js";
 
 export const SETTINGS_FIELDS = {
   max_workers_total: "#s-max-total",
@@ -28,6 +29,71 @@ export function limitError(k, v) {
   return "Limits must be whole numbers from 1 to 20";
 }
 let loadedSettings = null;
+let loadedReview = null;
+let clearKeys = { groq: false, nvidia: false };
+
+const opt = (v, t) => `<option value="${v}">${t}</option>`;
+
+function paintModels(kind) {
+  const id = $(kind === "fixer" ? "#s-fixer" : "#s-reviewer").value;
+  const p = ((loadedReview && loadedReview.providers) || []).find(x => x.id === id);
+  $(kind === "fixer" ? "#s-fixer-models" : "#s-reviewer-models").innerHTML =
+    modelOptions(loadedReview && loadedReview.providers, id).map(m => opt(m, m)).join("");
+  $(kind === "fixer" ? "#s-fixer-model" : "#s-reviewer-model").placeholder =
+    (p && p.default_model) || "CLI default";
+}
+
+// A person picked another reviewer or fixer: drop a model the new provider does not suggest.
+function switchProvider(kind) {
+  const id = $(kind === "fixer" ? "#s-fixer" : "#s-reviewer").value;
+  const input = $(kind === "fixer" ? "#s-fixer-model" : "#s-reviewer-model");
+  input.value = modelAfterSwitch(loadedReview && loadedReview.providers, id, input.value);
+  paintModels(kind);
+}
+
+function paintKey(name) {
+  const input = $(`#s-${name}-key`);
+  input.value = "";
+  const saved = !!(loadedReview && loadedReview.keys[name]) && !clearKeys[name];
+  input.placeholder = saved ? "saved" : "";
+  $(`#btn-${name}-clear`).disabled = !saved;
+}
+
+function paintReview() {
+  const r = loadedReview;
+  const provs = r.providers;
+  $("#s-reviewer").innerHTML = provs.map(p => opt(p.id, p.name)).join("");
+  $("#s-fixer").innerHTML = fixerChoices(provs).map(p => opt(p.id, p.name)).join("");
+  $("#s-reviewer").value = r.reviewer;
+  $("#s-fixer").value = r.fixer;
+  $("#s-reviewer-model").value = r.reviewer_model || "";
+  $("#s-fixer-model").value = r.fixer_model || "";
+  $("#s-fallback").value = r.fallback;
+  clearKeys = { groq: false, nvidia: false };
+  paintModels("reviewer");
+  paintModels("fixer");
+  paintKey("groq");
+  paintKey("nvidia");
+}
+
+function reviewForm() {
+  return {
+    reviewer: $("#s-reviewer").value,
+    reviewer_model: $("#s-reviewer-model").value,
+    fixer: $("#s-fixer").value,
+    fixer_model: $("#s-fixer-model").value,
+    fallback: $("#s-fallback").value,
+    groq_api_key: $("#s-groq-key").value,
+    nvidia_api_key: $("#s-nvidia-key").value,
+    clear_groq: clearKeys.groq,
+    clear_nvidia: clearKeys.nvidia,
+  };
+}
+
+function clearKey(name) {
+  clearKeys[name] = true;
+  paintKey(name);
+}
 
 export async function fetchSettings() {
   loadedSettings = await api("GET", "/api/settings");
@@ -37,10 +103,12 @@ export async function fetchSettings() {
 export async function openSettings() {
   try {
     await fetchSettings();
+    loadedReview = await api("GET", "/api/settings/review");
   } catch (e) {
     toast(`Failed to load settings: ${httpErrorMessage(e)}`, "err");
     return;
   }
+  paintReview();
   for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
   $("#s-autopilot-enabled").checked = !!loadedSettings.autopilot_enabled;
   $("#s-usage-pace").checked = !!loadedSettings.usage_pace;
@@ -48,6 +116,7 @@ export async function openSettings() {
   sel.innerHTML = PROFILES.map(p => `<option value="${p}">${PROFILE_LABELS[p]}</option>`).join("");
   sel.value = currentProfile();
   $("#settings-modal").hidden = false;
+  trapFocus($("#settings-modal"));
   $("#s-max-total").focus();
   refreshAutopilot();
   refreshUsageLine();
@@ -69,6 +138,7 @@ async function refreshUsageLine() {
 export function closeSettings() {
   stopAutopilotPoll();
   $("#settings-modal").hidden = true;
+  releaseFocus($("#settings-modal"));
   catchUpBoard();
 }
 
@@ -145,7 +215,8 @@ export async function runAutopilotNow() {
   btn.disabled = true;
   let msg;
   try {
-    msg = runNowMessage(await api("POST", "/api/autopilot/run"));
+    // A full sync and dispatch pass (gh, git, sessions) runs before the answer: no time limit.
+    msg = runNowMessage(await api("POST", "/api/autopilot/run", undefined, { timeoutMs: 0 }));
   } catch (e) {
     msg = runNowMessage(null, e);
   }
@@ -164,9 +235,11 @@ export async function saveSettings() {
   }
   const pace = $("#s-usage-pace").checked ? 1 : 0;
   if (!loadedSettings || pace !== (loadedSettings.usage_pace ? 1 : 0)) body.usage_pace = pace;
-  if (Object.keys(body).length === 0) { closeSettings(); return; }
+  const review = loadedReview ? reviewPatch(reviewForm(), loadedReview) : {};
+  if (Object.keys(body).length === 0 && Object.keys(review).length === 0) { closeSettings(); return; }
   try {
-    loadedSettings = await api("PATCH", "/api/settings", body);
+    if (Object.keys(body).length) loadedSettings = await api("PATCH", "/api/settings", body);
+    if (Object.keys(review).length) loadedReview = await api("PATCH", "/api/settings/review", review);
   } catch (e) {
     toast(httpErrorMessage(e), "err");
     return;
@@ -216,6 +289,10 @@ export function initSettings() {
   $("#btn-settings").addEventListener("click", openSettings);
   $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
   $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#s-reviewer").addEventListener("change", () => switchProvider("reviewer"));
+  $("#s-fixer").addEventListener("change", () => switchProvider("fixer"));
+  $("#btn-groq-clear").addEventListener("click", () => clearKey("groq"));
+  $("#btn-nvidia-clear").addEventListener("click", () => clearKey("nvidia"));
   $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
   $("#btn-autopilot-run").addEventListener("click", runAutopilotNow);
   $("#btn-settings-snapshot").addEventListener("click", snapshot);

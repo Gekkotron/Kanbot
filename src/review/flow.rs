@@ -15,10 +15,10 @@ pub use super::clock::{Clock, RealClock};
 use super::config::ReviewConfig;
 use super::core::{self, Verdict};
 use super::deps::Installer;
-use super::fix::Budget;
+use super::fix::Round;
 use super::rereview::Rereview;
+use crate::ext::agent::{Agent, Rescope};
 use crate::ext::checkout::ReviewGit;
-use crate::ext::claude::{Claude, ClaudeError, ClaudeOut};
 use crate::ext::gh::Gh;
 use crate::ext::gh_net::is_network_error;
 use crate::ext::gh_pr::Pr;
@@ -58,7 +58,8 @@ pub struct Tools<'a> {
     pub board: &'a dyn Board,
     pub gh: &'a Gh<'a>,
     pub git: &'a ReviewGit<'a>,
-    pub claude: &'a Claude<'a>,
+    pub reviewer: &'a dyn Agent,
+    pub fixer: &'a dyn Agent,
     pub clock: &'a dyn Clock,
     pub installer: &'a Installer,
 }
@@ -228,23 +229,6 @@ impl<'a> Run<'a> {
         Ok(card)
     }
 
-    /// An exit 75 when claude's failure says a usage or rate limit was hit.
-    pub(super) fn usage_limit_check(&self, out: &ClaudeOut) -> Flow<()> {
-        if out.failed() && core::is_usage_limit(&format!("{} {}", out.result(), out.stderr)) {
-            self.say("review: Claude usage limit reached, click Review & merge to retry");
-            return Err(Stop::Exit(EXIT_RETRY_LATER));
-        }
-        Ok(())
-    }
-
-    pub(super) fn claude_result(r: Result<ClaudeOut, ClaudeError>) -> Flow<ClaudeOut> {
-        r.map_err(|e| match e {
-            ClaudeError::Unavailable => Stop::Block("review: claude CLI not found".into()),
-            ClaudeError::Timeout => Stop::Block("review: claude timed out".into()),
-            ClaudeError::Spawn(e) => Stop::Crash(format!("claude could not start: {e}")),
-        })
-    }
-
     /// Testing -> Done with `done` as the comment; a plain comment when the card left
     /// Testing, and a note when the move itself failed.
     pub(super) fn move_done(&self, done: &str) {
@@ -289,23 +273,19 @@ impl<'a> Run<'a> {
             }
             let at_merge = std::mem::take(&mut self.merge_conflict);
             if at_merge || pr.mergeable == "CONFLICTING" {
-                let base = &pr.base_ref_name;
-                self.fix_round(
-                    Budget::Merge,
-                    &format!(
-                        "This PR conflicts with {base}. Resolve the merge conflicts: merge \
-origin/{base} into this checkout (git fetch origin {base}; a merge commit, never a rebase) \
-and resolve them."
-                    ),
-                    &format!("merge conflicts with {base}"),
-                )?;
+                self.merge_round(&pr.base_ref_name)?;
                 continue;
             }
             let (state, checks) = self.wait_ci()?;
+            if state == "conflict" {
+                // The merge round at the top of the loop, even if `mergeable` reads stale.
+                self.merge_conflict = true;
+                continue;
+            }
             if state == "failure" {
                 let failures = self.ci_failure_text(&checks);
                 self.fix_round(
-                    Budget::Code,
+                    Round::Ci,
                     &format!("CI is failing on this PR. Fix the failures below.\n\n{failures}"),
                     &failures,
                 )?;
@@ -321,14 +301,12 @@ and resolve them."
             self.reviews += 1;
             let rereview = self.rereview.take();
             let prompt = self.review_prompt(pr.number, rereview.as_ref(), &reviewed);
-            let out = Self::claude_result(self.t.claude.review(
-                self.wt(),
-                &prompt,
-                &self.run_dir,
-                self.reviews,
-            ))?;
-            self.record_usage("review", self.reviews, &out);
-            self.usage_limit_check(&out)?;
+            let scope = rereview.as_ref().map(|r| Rescope {
+                old: &r.sha,
+                new: &reviewed,
+                findings: &r.findings,
+            });
+            let out = self.review_step(pr.number, &pr.base_ref_name, &prompt, scope)?;
             let findings = match core::parse_verdict(&out.value) {
                 Verdict::Findings(f) => f,
                 Verdict::Unreadable(why) => {
@@ -347,7 +325,7 @@ and resolve them."
                     count: must_fix.len(),
                 });
                 self.fix_round(
-                    Budget::Code,
+                    Round::Findings,
                     &format!("Fix these blocking review findings on this PR:\n{listed}"),
                     &listed,
                 )?;

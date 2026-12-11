@@ -191,7 +191,7 @@ fn a_job_is_read_from_the_actions_api_of_the_pr_repo() {
 }
 
 #[test]
-fn one_run_is_rerun_by_id() {
+fn one_run_is_rerun_or_cancelled_by_id() {
     let fake = FakeCmd::new();
     fake.on("gh run rerun", CmdOutput::ok(""));
     gh(&fake).rerun_run(URL, 48340145591).unwrap();
@@ -205,6 +205,13 @@ fn one_run_is_rerun_by_id() {
         CmdOutput::fail(1, "run is still in progress"),
     );
     assert!(gh(&fake).rerun_run(URL, 1).is_err());
+    let fake = FakeCmd::new();
+    fake.on("gh run cancel", CmdOutput::ok(""));
+    gh(&fake).cancel_run(URL, 48629362742).unwrap();
+    assert_eq!(
+        fake.calls(),
+        ["gh run cancel 48629362742 -R o/r".to_string()]
+    );
 }
 
 #[test]

@@ -162,6 +162,16 @@ fn v13_database_migrates_to_v14_and_keeps_every_row() {
                     assert_eq!((&ra[..rb.len()], &ra[rb.len()..]), (&rb[..], &tail[..]));
                 }
             }
+            // Kanbot's `last_reviewer` comes last, NULL: the runs followed the settings.
+            "command_runs" => {
+                assert_eq!(a.len(), b.len());
+                for (ra, rb) in a.iter().zip(b) {
+                    assert_eq!(
+                        (&ra[..rb.len()], &ra[rb.len()..]),
+                        (&rb[..], &[Value::Null][..])
+                    );
+                }
+            }
             _ => assert_eq!(a, b, "table {table} changed"),
         }
     }

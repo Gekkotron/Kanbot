@@ -191,6 +191,31 @@ fn a_worker_stopped_by_a_sleep_error_is_resumed_once_without_a_loop() {
     );
 }
 
+const LOST: &str = "API Error: Connection lost mid-response. The response above may be incomplete.";
+
+#[test]
+fn a_worker_stopped_on_a_lost_connection_is_resumed_once() {
+    let s = setup();
+    let worker = live_worker(&s, "idle", LOST);
+    run_sync(&s.f.ctx);
+    let sent = sends(&s);
+    assert_eq!(sent.len(), 1, "resumed within one pass");
+    assert!(sent[0].contains(&format!(
+        "--prompt {}",
+        crate::domain::stopped::RESUME_PROMPT
+    )));
+    assert_eq!(memo(&s).unwrap().resumed.as_deref(), Some("connection"));
+    run_sync(&s.f.ctx);
+    assert_eq!(sends(&s).len(), 1, "once per episode");
+
+    // the same kind again after it worked: no resend, the card shows it stopped
+    *worker.lock().unwrap() = ("working".into(), "on it".into());
+    run_sync(&s.f.ctx);
+    *worker.lock().unwrap() = ("idle".into(), "API Error: Connection error.".into());
+    run_sync(&s.f.ctx);
+    assert_eq!(sends(&s).len(), 1, "same kind, no resend loop");
+}
+
 #[test]
 fn a_non_transient_error_is_not_resent() {
     let s = setup();

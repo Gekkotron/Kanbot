@@ -144,6 +144,12 @@ pub fn never_ran(job: &Value) -> bool {
     runner.is_empty() && !steps
 }
 
+/// A job still `queued` that has no runner and no steps yet: once it has waited long
+/// enough, a runner outage (A.2.3, T-557).
+pub fn queued_no_runner(job: &Value) -> bool {
+    job.get("status").and_then(Value::as_str) == Some("queued") && never_ran(job)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +340,26 @@ mod tests {
         assert!(!never_ran(&ran));
         assert!(!never_ran(
             &json!({"runner_name": "GitHub Actions 12", "steps": []})
+        ));
+    }
+
+    #[test]
+    fn a_job_is_queued_with_no_runner_only_while_queued_without_runner_or_steps() {
+        assert!(queued_no_runner(
+            &json!({"status": "queued", "runner_name": null, "steps": []})
+        ));
+        assert!(!queued_no_runner(
+            &json!({"status": "in_progress", "runner_name": "GitHub Actions 3", "steps": [{"name": "Set up job"}]})
+        ));
+        assert!(!queued_no_runner(
+            &json!({"status": "queued", "runner_name": "GitHub Actions 3", "steps": []})
+        ));
+        // Waiting on an environment approval, or done: not a runner outage.
+        assert!(!queued_no_runner(
+            &json!({"status": "waiting", "runner_name": null, "steps": []})
+        ));
+        assert!(!queued_no_runner(
+            &json!({"status": "completed", "conclusion": "cancelled", "runner_name": null, "steps": []})
         ));
     }
 

@@ -12,6 +12,7 @@ use super::AppState;
 use super::actor::resolve_actor;
 use super::errors::{ApiError, ApiJson, ApiResult};
 use crate::domain::actor::is_machine_actor;
+use crate::domain::provider::{Provider, REVIEWER_VALUES};
 use crate::review::manual::{MAX_BRIEF_CHARS, Replaced, Request};
 use crate::review::queue::{ReviewService, Submitted};
 use crate::review::{Mode, REVIEW_RULE};
@@ -31,6 +32,7 @@ fn review_service(st: &AppState) -> ApiResult<std::sync::Arc<ReviewService>> {
 
 const ALREADY: &str = "a review is already queued or running for this card";
 const PEOPLE_ONLY: &str = "only a person can force a review or run a fix";
+const REVIEWER_PEOPLE_ONLY: &str = "only a person can choose the reviewer";
 
 /// The optional body of `POST /api/tasks/{id}/review` (docs/BEHAVIOR.md, A.2.10). Absent,
 /// empty or `{}`: Review & merge as before.
@@ -42,6 +44,8 @@ pub struct ReviewBody {
     pub force: bool,
     /// The fix brief; required for `fix`.
     pub brief: Option<String>,
+    /// The reviewer of this run: claude, codex, gemini, groq or nvidia.
+    pub reviewer: Option<String>,
 }
 
 impl ReviewBody {
@@ -51,6 +55,12 @@ impl ReviewBody {
             "review" => Mode::ReviewOnly,
             "fix" => Mode::Fix,
             _ => return Err(ApiError::bad_request("mode must be merge, review or fix")),
+        };
+        let reviewer = match self.reviewer.as_deref() {
+            None => None,
+            Some(r) => {
+                Some(Provider::parse(r).ok_or_else(|| ApiError::bad_request(REVIEWER_VALUES))?)
+            }
         };
         let brief = if mode == Mode::Fix {
             let brief = self.brief.unwrap_or_default().trim().to_string();
@@ -70,6 +80,7 @@ impl ReviewBody {
             mode,
             force: self.force,
             brief,
+            reviewer,
         })
     }
 }
@@ -123,6 +134,12 @@ fn on_demand(
     actor: &str,
     by_hand: bool,
 ) -> ApiResult<Json<Value>> {
+    if !by_hand && req.reviewer.is_some() {
+        return Err(ApiError::status(
+            StatusCode::FORBIDDEN,
+            REVIEWER_PEOPLE_ONLY,
+        ));
+    }
     if !by_hand && (req.force || req.mode == Mode::Fix) {
         return Err(ApiError::status(StatusCode::FORBIDDEN, PEOPLE_ONLY));
     }
@@ -155,7 +172,8 @@ fn answer(st: &AppState, id: &str, submitted: Submitted, started: &str) -> ApiRe
     let mut result = started.to_string();
     let mut queued = Value::Null;
     match submitted {
-        Submitted::Started => {}
+        // The route answered "started" for a spawn failure before it was told apart: kept.
+        Submitted::Started | Submitted::SpawnFailed => {}
         Submitted::AlreadyRunning | Submitted::AlreadyQueued => {
             return Err(ApiError::status(StatusCode::CONFLICT, ALREADY));
         }

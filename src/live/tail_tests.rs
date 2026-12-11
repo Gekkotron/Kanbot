@@ -195,3 +195,73 @@ fn poll_calls_the_hooks_for_testing_and_approved_cards() {
         vec![format!("review {a}"), "wake".to_string()]
     );
 }
+
+#[test]
+fn a_read_error_on_a_later_page_keeps_the_rows_read_and_the_next_poll() {
+    let (_d, store) = temp_store();
+    let hub = Hub::new();
+    let mut rx = hub.subscribe();
+    let rec = Arc::new(Recorder::default());
+    let mut tail = Tail::new(&store, hub, rec.clone(), vec![]).unwrap();
+    tail.poll(false).unwrap();
+    let ids: Vec<String> = (0..3)
+        .map(|_| new_card(&store, "testing", "alice"))
+        .collect();
+
+    // Pages of two rows; the second page fails like a busy database.
+    let mut calls = 0;
+    let err = tail
+        .poll_with(false, MAX_ROWS_PER_POLL, |conn, after, _| {
+            calls += 1;
+            if calls == 2 {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    None,
+                )
+                .into());
+            }
+            history::since(conn, after, 2)
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("locked"), "{err}");
+    assert_eq!(
+        *rec.0.lock().unwrap(),
+        vec![format!("review {}", ids[0]), format!("review {}", ids[1])],
+        "the rows read before the error are dispatched"
+    );
+    for id in &ids[..2] {
+        assert_eq!(rx.try_recv().unwrap()["id"], json!(id));
+    }
+    assert!(rx.try_recv().is_err());
+    assert!(
+        tail.last_version.is_none(),
+        "a failed read records no version"
+    );
+
+    assert_eq!(
+        tail.poll(false).unwrap(),
+        1,
+        "the next unforced poll reads on from the last dispatched row"
+    );
+    assert_eq!(
+        rec.0.lock().unwrap().last().unwrap(),
+        &format!("review {}", ids[2])
+    );
+    assert_eq!(rx.try_recv().unwrap()["id"], json!(ids[2]));
+}
+
+#[test]
+fn a_poll_cut_at_the_row_cap_reads_the_rest_on_the_next_poll() {
+    let (_d, store) = temp_store();
+    let mut tail = Tail::new(&store, Hub::new(), Arc::new(NoHooks), vec![]).unwrap();
+    tail.poll(false).unwrap();
+    for _ in 0..3 {
+        new_card(&store, "backlog", "u");
+    }
+    let read = |conn: &Connection, after, _| history::since(conn, after, 2);
+    assert_eq!(tail.poll_with(false, 2, read).unwrap(), 2);
+    assert!(tail.last_version.is_none(), "rows are left: no version");
+    assert_eq!(tail.poll_with(false, 2, read).unwrap(), 1);
+    assert!(tail.last_version.is_some());
+    assert_eq!(tail.poll(false).unwrap(), 0);
+}
