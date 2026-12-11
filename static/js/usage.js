@@ -2,6 +2,8 @@
    Pure text and HTML helpers for the Agents panel (meters, pacing, hold notice) and the
    Settings modal (one line). */
 
+import { usageChart } from "./usage-chart.js";
+
 const DAY_MS = 24 * 3600 * 1000;
 const pad = (n) => String(n).padStart(2, "0");
 
@@ -63,7 +65,8 @@ export function meterModel(label, win, o, hold, now = new Date()) {
   };
 }
 
-function meterHTML(m) {
+// `chart`: SVG text drawn under the meter's foot, "" for none.
+function meterHTML(m, chart = "") {
   const mod = m.state ? ` usage-meter--${m.state}` : "";
   const aria = `${m.label}: ${m.used}% now` + (m.at != null ? `, ${m.at}% at reset` : "") +
     (m.hold != null ? `, hold ${m.hold}%` : "");
@@ -79,7 +82,7 @@ function meterHTML(m) {
     (m.reset ? `<span class="usage-meter__reset">resets ${esc(m.reset)}</span>` : "") + `</div>` +
     `<div class="usage-meter__bar" role="img" aria-label="${esc(aria)}">${proj}` +
     `<span class="usage-meter__used" style="width:${m.usedPct}%"></span>${hold}</div>` +
-    `<div class="usage-meter__foot"><span><strong>${m.used}%</strong> now${at}</span>${status}</div></div>`;
+    `<div class="usage-meter__foot"><span><strong>${m.used}%</strong> now${at}</span>${status}</div>${chart}</div>`;
 }
 
 // The 5-hour and weekly meters of the Agents drawer; "" without either window.
@@ -87,11 +90,10 @@ export function usageMeters(u, now = new Date()) {
   if (!u) return "";
   const f = u.forecast || {};
   const l = u.limits || {};
-  const ms = [
-    meterModel("5-hour window", u.five_hour, f.five_hour, l.hold_5h || 0, now),
-    meterModel("Week", u.week, f.week, l.hold_week || 0, now),
-  ].filter(Boolean);
-  return ms.length ? `<div class="usage-meters">${ms.map(meterHTML).join("")}</div>` : "";
+  const five = meterModel("5-hour window", u.five_hour, f.five_hour, l.hold_5h || 0, now);
+  const week = meterModel("Week", u.week, f.week, l.hold_week || 0, now);
+  const html = (five ? meterHTML(five, usageChart(u)) : "") + (week ? meterHTML(week) : "");
+  return html ? `<div class="usage-meters">${html}</div>` : "";
 }
 
 // "Pacing: 3 of 4 agents may run · 5-hour burn 14%/h"; "no estimate yet" while no agent ran.
