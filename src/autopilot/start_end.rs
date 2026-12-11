@@ -19,7 +19,18 @@ use crate::store::recovery::{self, PATH_START};
 use crate::store::{Result, StoreError, task_ops, worker_ops};
 
 /// The episode of every [`PATH_START`] row: a start's failures are one run.
-const START_EPISODE: &str = "start";
+pub(super) const START_EPISODE: &str = "start";
+
+/// How the comment of a start block begins: a start that failed and was tried again.
+pub(super) const START_FAILED: &str = "autopilot: could not start a worker: ";
+
+/// The same, once the third failure in a row blocked the card.
+pub(super) fn start_blocked_prefix() -> String {
+    format!("autopilot: could not start a worker {MAX_FAILURES} times in a row: ")
+}
+
+/// Between the worktree and the error in the comment of a half-started worker.
+pub(super) const HALF_STARTED: &str = " was created but the worker did not start: ";
 
 /// Undo a claim: the row goes, and the card goes `analyst -> approved` (unless someone moved
 /// it meanwhile), with the reason as a comment when there is one. `also` writes in the same
@@ -152,13 +163,12 @@ pub(super) fn start_failed(
         tracing::error!("dispatch: {card_id}: cannot end the wait: {e}");
     }
     if ctx.backoff.record_failure(card_id) < MAX_FAILURES {
-        let comment = format!("autopilot: could not start a worker: {error}");
+        let comment = format!("{START_FAILED}{error}");
         abandon(ctx, card_id, row_id, Some(&comment), None);
         return Start::Failed(error);
     }
     ctx.backoff.clear(card_id);
-    let comment =
-        format!("autopilot: could not start a worker {MAX_FAILURES} times in a row: {error}");
+    let comment = format!("{}{error}", start_blocked_prefix());
     block(ctx, card_id, row_id, &comment, None, None);
     Start::Blocked(error)
 }
@@ -175,8 +185,7 @@ pub(super) fn block_half_started(
     error: &str,
     now: DateTime<Utc>,
 ) -> Start {
-    let comment =
-        format!("autopilot: worktree {worktree} was created but the worker did not start: {error}");
+    let comment = format!("autopilot: worktree {worktree}{HALF_STARTED}{error}");
     // A recoverable error also starts (or continues) the persistent wait, written with the
     // block, so a person who unblocks the card finds the episode.
     let failure = classify(error);

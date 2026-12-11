@@ -577,7 +577,26 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      worktree and is released `blocked`. A card a person moved meanwhile stays where it was
      put (the move expects `analyst`), gets the same text as a plain comment, and its row is
      released `blocked` all the same. It is
-     never retried automatically after that.
+     never retried by this step.
+   - Recovery of start blocks (Kanbot): each dispatcher run, just before step 5, looks at the
+     cards in Blocked (not archived) whose latest move into `blocked` was made by `autopilot`
+     with a start-block comment: `autopilot: could not start a worker: <error>`, `autopilot:
+     could not start a worker 3 times in a row: <error>` or the `was created but the worker did
+     not start: <error>` form above. When the classifier (A.1.7) calls `<error>` recoverable, the
+     card waits on the `start` row of the `recovery` table (B.1.1); a block that has no row yet
+     (made before this existed, or by a 3rd strike) gets one at the block's time, with the first
+     `next_at` 5 min after it. When `next_at` has passed (or is empty), and for a usage limit
+     only while the usage hold of A.1.6 is lifted, the card moves `blocked -> approved` (it must
+     still be `blocked`) as `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
+     try (`tries` + 1, `next_at` empty), in one transaction. The same run's queue then starts
+     it like any Approved card; a worktree the half-started try left is reused (step 4, launch),
+     so there is no second one. A new failure of that start goes on in the same episode: it
+     is not counted twice and moves `next_at` on the back-off. A card whose move finds it
+     already moved by someone else ends the episode (the row is deleted). A start block on a
+     permanent error, a block made by a person, and any block while `automation_paused` is set
+     are left alone (a permanent one also deletes a leftover row). The run's result lists
+     the cards as `tried again <ids> (transient start failure)`. The episode ends when the
+     worker starts (the row is deleted).
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`

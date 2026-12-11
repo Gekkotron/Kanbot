@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card_at, start_forced_at};
-use super::{Ctx, PassResult, reconcile, refill, resume};
+use super::{Ctx, PassResult, reconcile, recover, refill, resume};
 use crate::domain::settings::Settings;
 use crate::domain::time::parse_iso;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
@@ -120,6 +120,22 @@ fn summary(
     }
 }
 
+/// The status line with the cards taken back from a start block first (A.1.8, step 4).
+fn with_recovered(recovered: &[String], rest: String) -> String {
+    if recovered.is_empty() {
+        return rest;
+    }
+    let part = format!(
+        "tried again {} (transient start failure)",
+        recovered.join(", ")
+    );
+    if rest == "nothing to start" {
+        part
+    } else {
+        format!("{part}; {rest}")
+    }
+}
+
 /// The run's status line with the auto-refill part first: `refilled 3 (demo 3); started …`.
 fn with_refills(refilled: Option<String>, rest: String) -> String {
     match refilled {
@@ -180,6 +196,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         tracing::warn!("dispatch: reconcile failed: {e}");
         Vec::new()
     });
+    let recovered = recover::recover_start_blocks(ctx, now);
     let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
@@ -188,7 +205,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     // Auto-refill before the queue: a machine move into Approved wakes no dispatcher, so
     // this run must read the Approved lists again to start the promoted cards.
     let refilled = refill::refill(ctx, &projects);
-    let projects = if refilled.is_empty() {
+    let projects = if refilled.is_empty() && recovered.is_empty() {
         projects
     } else {
         match discover(ctx, &se_map, &meta) {
@@ -304,7 +321,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         pace.as_ref().map(|p| p.text.as_str()),
     );
     PassResult {
-        result: with_refills(refill::summary(&refilled), rest),
+        result: with_refills(refill::summary(&refilled), with_recovered(&recovered, rest)),
         error,
     }
 }
