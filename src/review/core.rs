@@ -1,9 +1,7 @@
 //! The pure part of the review runner: prompts, the verdict, comment texts and the
 //! usage-limit detector (docs/BEHAVIOR.md, A.2.3 and A.2.4). No process, no network.
 
-use std::sync::OnceLock;
-
-use regex::Regex;
+use crate::domain::transient::{Class, classify};
 use serde_json::{Value, json};
 
 /// The tools the headless claude may never use, whatever the permission mode.
@@ -218,19 +216,10 @@ pub fn findings_text(findings: &[Finding]) -> String {
         .join("\n")
 }
 
-fn usage_limit_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|\brate[ _]limit(ed)?[ _](error|exceeded)\b|\btoo many requests\b|\boverloaded_error\b",
-        )
-        .expect("static regex")
-    })
-}
-
 /// Whether claude's output says the account's usage or rate limit was hit.
 pub fn is_usage_limit(text: &str) -> bool {
-    usage_limit_re().is_match(text)
+    let f = classify(text);
+    matches!(f.class, Class::UsageLimit { .. }) || f.kind == "overloaded"
 }
 
 #[cfg(test)]

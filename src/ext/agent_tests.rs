@@ -146,6 +146,8 @@ tokens used: 1234\n";
     );
     assert!(limited(None, "[API Error: got status: 429]\ndone").is_some());
     assert!(limited(None, "FATAL: RESOURCE_EXHAUSTED\ndone").is_some());
+    assert!(is_limit("HTTP/2 429"));
+    assert!(is_limit("request failed (429)"));
     assert_eq!(error_lines("  \n"), "");
 }
 

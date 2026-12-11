@@ -1648,6 +1648,13 @@ Read-only, no subprocess, no stored state.
   `{to_status, comment, expected_from}` (optimistic, 4xx if the card is not in the expected
   status).
 
+Transient failures: every check of whether a failure is worth waiting out (the stopped-worker
+resume, `gh` network retries, `se` hiccups, review and agent usage limits) asks the one
+classifier in `domain/transient.rs`, which answers a class (network, API outage, usage limit,
+permanent) and a kind. Permanent, never retried: authentication (401/403 without a rate limit,
+bad credentials), a missing remote ref, a repository that is not found or denied, a bad request
+(400, prompt too long), a content filter, a merge conflict, a failed build or test.
+
 ## A.5 Logs
 
 The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
