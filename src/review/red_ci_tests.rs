@@ -257,6 +257,47 @@ fn a_base_seen_before_a_new_ci_run_does_not_count_as_a_move() {
     assert_eq!(updates(&fx), 0);
 }
 
+fn red_bases(fx: &Fx, id: &str) -> Vec<String> {
+    fx.store
+        .read(|c| command_ops::firings(c, RED_BASE_KEY, Some(id)))
+        .unwrap()
+        .into_iter()
+        .map(|(_, anchor, _)| anchor)
+        .collect()
+}
+
+#[test]
+fn a_green_read_drops_the_bases_seen_on_red_even_when_it_starts_the_review() {
+    let (fx, id, gh) = red_card(RED, "aaa");
+    gh.head(head_on_main("aaa"));
+    main_at(&fx, "b1");
+    fx.svc.sweep_github_ci_at(None, Utc::now());
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
+    assert_eq!(red_bases(&fx, &id), ["b1"]);
+    // Green: the review starts, and the next red wait compares with the base it sees then.
+    gh.checks(CmdOutput::ok(PASS));
+    assert_eq!(
+        fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 65)),
+        std::slice::from_ref(&id)
+    );
+    assert!(red_bases(&fx, &id).is_empty());
+}
+
+#[test]
+fn an_unread_ci_keeps_the_bases_seen_on_red() {
+    let (fx, id, gh) = red_card(RED, "aaa");
+    gh.head(head_on_main("aaa"));
+    main_at(&fx, "b1");
+    fx.svc.sweep_github_ci_at(None, Utc::now());
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
+    gh.checks(CmdOutput::fail(1, "HTTP 502"));
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 65));
+    assert_eq!(red_bases(&fx, &id), ["b1"]);
+    gh.checks(CmdOutput::ok(PENDING));
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 125));
+    assert!(red_bases(&fx, &id).is_empty());
+}
+
 #[test]
 fn a_pr_whose_base_is_unknown_reads_no_branch() {
     let (fx, _id, _gh) = red_card(RED, "aaa");

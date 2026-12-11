@@ -337,6 +337,7 @@ impl ReviewService {
                 .iter()
                 .find(|(u, _, _)| *u == url)
                 .map_or((UNREAD, &[][..]), |(_, s, c)| (*s, &c[..]));
+            self.forget_red_base(&id, state);
             if self.maybe_auto_review(&id, Some((&url, state)))
                 || self.watch_pr(&gh, &id, &url, state, checks, now)
             {

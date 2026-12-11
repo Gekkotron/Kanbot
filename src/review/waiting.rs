@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde_json::Value;
 
-use super::auto::AutoStart;
+use super::auto::{AutoStart, UNREAD};
 use super::queue::ReviewService;
 use super::red_ci::{
     RED_BASE_KEY, RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment,
@@ -118,6 +118,21 @@ fn say_once(
 }
 
 impl ReviewService {
+    /// The sweep read `state` for the card's PR, before anything else uses it: CI that reads
+    /// anything but red (an unread one aside) ends the red wait, so the base it waited on is
+    /// no longer the one to compare with. Never fails.
+    pub(super) fn forget_red_base(&self, task_id: &str, state: &str) {
+        if state == "failure" || state == UNREAD {
+            return;
+        }
+        let cleared = self
+            .store
+            .write(|tx| command_ops::clear_firings(tx, RED_BASE_KEY, task_id, None));
+        if let Err(e) = cleared {
+            tracing::warn!("CI watch of {task_id}: could not drop the red base: {e}");
+        }
+    }
+
     /// The sweep read `state` (with `checks`) for the card's PR and started no review. `true`
     /// when this started one. Never fails.
     pub(super) fn watch_pr(
@@ -162,11 +177,6 @@ impl ReviewService {
             // GitHub could not be read: wait for a real answer.
             _ => return Ok(false),
         };
-        if state != "failure" {
-            // The base it waited on red with is no longer the one to compare with.
-            self.store
-                .write(|tx| command_ops::clear_firings(tx, RED_BASE_KEY, task_id, None))?;
-        }
         let head = match gh.pr_head(url) {
             Ok(Some(h)) => h,
             Ok(None) => return Ok(false),
