@@ -13,7 +13,9 @@ use crate::store::phone as stored;
 
 /// A board whose phone access listens on 127.0.0.1 (standing in for the LAN address), the
 /// board itself "listening" on `host` at the same port. The port is bound here, before phone
-/// access exists, and held until phone access listens on it: no other test can take it.
+/// access exists, and held until phone access first listens on it, so no other test can
+/// take it before the first start. A start after an off binds it again: a parallel test
+/// that binds port 0 can only get it if the kernel hands that just-freed port out then.
 pub(crate) fn board_on(host: &str) -> (Harness, u16) {
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket
@@ -100,6 +102,34 @@ async fn the_port_is_held_from_the_start_until_phone_access_listens() {
     let body = turn_on(&h).await;
     assert_eq!(body["listening_on"], format!("127.0.0.1:{port}"));
     assert_eq!(body["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_reserved_socket_bound_elsewhere_than_the_lan_address_is_refused() {
+    // The LAN address read at start is 127.0.0.2, the socket is bound to 127.0.0.1: serving
+    // on it would show a listening_on, a pairing url and a host guard for 127.0.0.2.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let mut h = Harness::new();
+    let phone = PhoneAccess::with_reserved(
+        &format!("127.0.0.1:{port}"),
+        addr::fixed(Ipv4Addr::new(127, 0, 0, 2)),
+        socket,
+    );
+    h.state = h.state.clone().with_phone(Arc::new(phone));
+    let body = turn_on(&h).await;
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["listening_on"], Value::Null);
+    assert_eq!(body["url"], Value::Null);
+    assert_eq!(
+        body["error"],
+        format!(
+            "cannot listen on 127.0.0.2:{port}: the reserved socket is bound to 127.0.0.1:{port}"
+        )
+    );
 }
 
 #[tokio::test]

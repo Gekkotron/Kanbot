@@ -48,8 +48,9 @@ pub struct PhoneAccess {
     change: Mutex<()>,
     /// Bumped when the token stops being valid; LAN WebSocket clients end on it.
     epoch: watch::Sender<u64>,
-    /// A socket already bound to the LAN address and port, not listening yet: the first
-    /// start listens on it, so its port is held from the moment the owner set it up.
+    /// Tests only ([`PhoneAccess::with_reserved`]): a socket already bound to the LAN
+    /// address and port, not listening yet. The first start listens on it, so its port is
+    /// held from the moment the test set it up; later starts bind the port again.
     reserved: Mutex<Option<tokio::net::TcpSocket>>,
 }
 
@@ -72,9 +73,15 @@ impl PhoneAccess {
 
     /// Off, as [`PhoneAccess::new`], with the LAN port already held by `socket` (bound, not
     /// listening). The first start listens on it instead of binding the port then, so no
-    /// other socket can take the port in between. The socket must be bound to the address
-    /// the LAN listener would bind (the LAN IP and the board's port).
-    pub fn with_reserved(listen: &str, lan_ip: LanIp, socket: tokio::net::TcpSocket) -> Self {
+    /// other socket can take the port in between. A socket bound elsewhere than the address
+    /// the LAN listener would bind (the LAN IP read at start and the board's port) is
+    /// refused at that start, with the error shown.
+    #[cfg(test)]
+    pub(crate) fn with_reserved(
+        listen: &str,
+        lan_ip: LanIp,
+        socket: tokio::net::TcpSocket,
+    ) -> Self {
         let phone = Self::new(listen, lan_ip);
         *lock(&phone.reserved) = Some(socket);
         phone
@@ -201,7 +208,7 @@ impl PhoneAccess {
             let ip = (self.lan_ip)()?;
             let addr = SocketAddr::from((ip, port));
             let listener = match lock(&self.reserved).take() {
-                Some(socket) => listen(socket, addr)?,
+                Some(socket) => listen(reserved_at(socket, addr)?, addr)?,
                 None => bind(addr)?,
             };
             let app = lan_router(state.clone(), addr);
@@ -252,12 +259,71 @@ fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener, String> {
     listen(socket, addr)
 }
 
-/// Start accepting on a socket that is bound to `addr`.
+/// The reserved `socket`, when it is bound to `addr`: the address the status, the pairing
+/// URL and the LAN router's host check all use.
+fn reserved_at(
+    socket: tokio::net::TcpSocket,
+    addr: SocketAddr,
+) -> Result<tokio::net::TcpSocket, String> {
+    let fail = |e: String| format!("cannot listen on {addr}: {e}");
+    match socket.local_addr() {
+        Ok(bound) if bound == addr => Ok(socket),
+        Ok(bound) => Err(fail(format!("the reserved socket is bound to {bound}"))),
+        Err(e) => Err(fail(e.to_string())),
+    }
+}
+
+/// Start accepting on a socket that is bound to `addr`. `SO_REUSEADDR` is set here too, so a
+/// socket that was bound without it (a reserved one, kept exclusive while it waits) listens
+/// as [`bind`]'s do, and the connections it accepts inherit it.
 fn listen(
     socket: tokio::net::TcpSocket,
     addr: SocketAddr,
 ) -> Result<tokio::net::TcpListener, String> {
-    socket
-        .listen(1024)
-        .map_err(|e| format!("cannot listen on {addr}: {e}"))
+    let fail = |e: std::io::Error| format!("cannot listen on {addr}: {e}");
+    socket.set_reuseaddr(true).map_err(fail)?;
+    socket.listen(1024).map_err(fail)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+    use std::os::fd::AsRawFd;
+
+    use super::*;
+
+    fn reuseaddr(socket: &impl AsRawFd) -> bool {
+        let mut on: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: a live socket fd, and `on`/`len` are a c_int and its size.
+        let rc = unsafe {
+            libc::getsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_REUSEADDR,
+                (&mut on as *mut libc::c_int).cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(rc, 0, "getsockopt: {}", std::io::Error::last_os_error());
+        on != 0
+    }
+
+    #[tokio::test]
+    async fn a_reserved_socket_listens_with_reuseaddr_as_a_bound_one_does() {
+        // Reserved without SO_REUSEADDR, so that no other socket can share the port while
+        // it waits (Linux lets two SO_REUSEADDR sockets bind one address until one listens).
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket
+            .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .unwrap();
+        assert!(!socket.reuseaddr().unwrap());
+        let addr = socket.local_addr().unwrap();
+        let reserved = listen(socket, addr).unwrap();
+        // Listening, it carries the flag as bind() sets it, and so do the connections it
+        // accepts: their TIME_WAIT does not block the next start after an off (Linux).
+        assert!(reuseaddr(&reserved));
+        let bound = bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        assert!(reuseaddr(&bound));
+    }
 }
