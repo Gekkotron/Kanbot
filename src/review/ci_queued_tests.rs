@@ -170,3 +170,76 @@ fn a_pending_check_of_another_ci_is_never_cancelled() {
     assert_eq!(h.run(Mode::Button), 75);
     assert_eq!(h.called(CANCEL), 0);
 }
+
+/// A queued macOS job, and another job running on `labels` in run 901.
+fn beside_running(h: &Harness, labels: &str) {
+    let mut job = queued();
+    job["labels"] = json!(["macos-latest"]);
+    h.world().jobs.insert(501, job);
+    let other = json!({"id": 601, "run_id": 901, "status": "in_progress", "labels": [labels]});
+    h.world().run_jobs.insert(901, vec![other]);
+}
+
+#[test]
+fn a_job_waiting_behind_other_jobs_of_its_runner_os_is_not_cancelled() {
+    // T-566: a job only waiting on the account's macOS concurrency limit is no outage.
+    let h = Harness::new();
+    h.world().checks = [memory("pending")].into();
+    beside_running(&h, "macos-14");
+    assert_eq!(h.run(Mode::Button), 75, "the 30-min wait still applies");
+    assert_eq!(h.called(CANCEL), 0);
+    assert!(h.called("gh api repos/bot/r/actions/runs?status=in_progress") >= 1);
+    assert_eq!(
+        h.comments(),
+        ["review: CI still pending after 30 min, click Review & merge to retry"]
+    );
+}
+
+#[test]
+fn a_job_running_on_another_runner_os_does_not_hold_the_cancel() {
+    let h = Harness::new();
+    h.world().checks = [memory("pending")].into();
+    beside_running(&h, "ubuntu-latest");
+    assert_eq!(h.run(Mode::Button), 0, "the outage block");
+    assert_eq!(h.called(CANCEL), 2);
+    assert_eq!(h.moves()[0].0, "blocked");
+}
+
+#[test]
+fn unreadable_running_jobs_hold_the_cancel_until_the_next_poll() {
+    let h = Harness::new();
+    h.world().checks = [memory("pending")].into();
+    h.world().jobs.insert(501, queued());
+    h.world().runs_blips = 1;
+    assert_eq!(h.run(Mode::Button), 0, "the outage block");
+    assert_eq!(h.called(CANCEL), 2);
+    assert_eq!(
+        h.called("gh api repos/bot/r/actions/runs?status=in_progress"),
+        4,
+        "the failed read, then one before each cancel and one before the block"
+    );
+}
+
+#[test]
+fn a_refused_rerun_of_its_own_cancel_is_retried_without_a_budget_charge() {
+    // T-566: `gh run rerun` refused while the cancelled run is still finishing.
+    let h = Harness::new();
+    let mut checks = vec![memory("pending"); polls_to_threshold() + 2];
+    checks.extend([memory("cancel"), memory("cancel"), PASS.to_string()]);
+    h.world().checks = checks.into();
+    h.world().jobs.insert(501, queued());
+    h.world().rerun_refusals = 1;
+    assert_eq!(h.run(Mode::Button), 0);
+    assert_eq!(h.called(CANCEL), 1);
+    assert_eq!(h.called(RERUN), 2, "refused once, then re-run");
+    let comments = h.comments();
+    assert!(comments.contains(&cancel_comment(1)), "{comments:?}");
+    assert!(
+        !comments
+            .iter()
+            .any(|c| c.contains("(2 of 2)") || c.contains("(no steps ran)")),
+        "no second count: {comments:?}"
+    );
+    assert_eq!(fix_rounds(&h), 0);
+    assert_eq!(h.moves()[0].0, "done");
+}

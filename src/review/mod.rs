@@ -44,6 +44,8 @@ pub(crate) mod fixture;
 #[cfg(test)]
 pub(crate) mod testutil;
 #[cfg(test)]
+mod testutil_actions;
+#[cfg(test)]
 mod testutil_board;
 
 /// Key of the job queue and the run counters in `command_jobs` and `command_runs`.

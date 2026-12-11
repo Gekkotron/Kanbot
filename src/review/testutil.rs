@@ -81,6 +81,12 @@ pub struct World {
     pub origin: String,
     /// `gh api repos/bot/r/actions/jobs/<id>` answers; an unknown id is a 404.
     pub jobs: HashMap<i64, Value>,
+    /// The repo's in-progress runs and their jobs (`gh api .../actions/runs...`).
+    pub run_jobs: HashMap<i64, Vec<Value>>,
+    /// The in-progress runs list fails this many times first.
+    pub runs_blips: u32,
+    /// `gh run rerun` fails this many times first.
+    pub rerun_refusals: u32,
     /// What `git status --porcelain` prints: a runner-commit fixer's edits.
     pub status: String,
     /// A merge is in progress (`MERGE_HEAD`): a runner-started merge stopped on conflicts.
@@ -116,6 +122,9 @@ impl World {
             pr_view_blips: VecDeque::new(),
             origin: String::new(),
             jobs: HashMap::new(),
+            run_jobs: HashMap::new(),
+            rerun_refusals: 0,
+            runs_blips: 0,
             status: " M a.rs\n".into(),
             merging: false,
         }
@@ -236,9 +245,14 @@ impl Harness {
                 None => CmdOutput::fail(1, "HTTP 404"),
             }
         });
+        self.on(
+            "gh api repos/bot/r/actions/runs",
+            super::testutil_actions::runs,
+        );
         self.on("gh api repos/", |w, _| CmdOutput::ok(w.methods.clone()));
         self.on("gh pr merge", |w, _| next(&mut w.merge));
         self.on("gh run list", |w, _| CmdOutput::ok(w.runs.clone()));
+        self.on("gh run rerun", super::testutil_actions::rerun);
         self.fake.on("gh run", CmdOutput::ok(""));
         self.on("/fake/claude", |w, spec| {
             let is_review = spec.args.iter().any(|a| a == "--json-schema");
