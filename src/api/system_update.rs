@@ -14,15 +14,17 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::actor::resolve_actor;
 use super::errors::{ApiError, ApiResult};
+use crate::ext::git;
 use crate::selfupdate::auto::{Moment, refusal};
 use crate::selfupdate::behind::{COUNT_FRESH, Drift, FETCH_EVERY};
-use crate::selfupdate::{LOG_FILE, Plan, RunState, Source, StartError, describe, log_tail, plan};
+use crate::selfupdate::{LOG_FILE, RunState, Source, StartError, describe, log_tail, plan};
 use crate::store::settings as store_settings;
 use crate::store::workers;
 
 /// Lines of the update log the status carries.
 const TAIL_LINES: usize = 20;
-const AGENT_REFUSED: &str = "only a person can update kanbot from the board";
+/// Also refuses an agent's `auto_update` change (`PATCH /api/settings`).
+pub const AGENT_REFUSED: &str = "only a person can update kanbot from the board";
 const BUSY: &str = "an update is already running";
 
 pub fn routes() -> Router<AppState> {
@@ -59,13 +61,18 @@ fn start_error(e: StartError) -> (StatusCode, String) {
     }
 }
 
-fn start_plan(st: &AppState, plan: &Plan, target: Option<String>) -> Result<u32, StartError> {
-    st.updater.start_for(&*st.cmd, plan, &log_path(st), target)
+/// The source checkout's branch and commit (`<branch>@<sha>`); `None` when git cannot
+/// tell. A failed update is not tried again by itself until this changes.
+fn checkout_state(st: &AppState, dir: &std::path::Path) -> Option<String> {
+    let path = st.cfg.update.tool_path();
+    let branch = git::current_branch(&*st.cmd, &path, dir).ok()?;
+    let head = git::head_commit(&*st.cmd, &path, dir).ok()?;
+    Some(format!("{branch}@{head}"))
 }
 
 /// One pass of the update tick (`kanbot serve`, every minute): fetch `origin/main` when
-/// due, count, and start the update when `auto_update` is on and the board is idle
-/// ([`refusal`]). The pid of the update it started, else why it did not.
+/// due, count, and start the update when `auto_update` is on, automation is not paused
+/// and the board is idle ([`refusal`]). The pid of the update it started, else why it did not.
 pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
     let env = &st.cfg.update;
     let Source::Checkout(dir) = env.source() else {
@@ -85,19 +92,23 @@ pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
         .map_err(|e| e.to_string())?;
     let moment = Moment {
         enabled: s.auto_update,
+        paused: s.automation_paused,
         behind: drift.behind,
         update_running: st.updater.state() == RunState::Running,
         installed: st.updater.state() == RunState::Done,
         workers,
         jobs,
         since_last: st.updater.since_last(now),
-        failed_here: st.updater.failed_on(drift.main.as_deref()),
+        failed_here: st.updater.failed_unchanged(|| checkout_state(st, &dir)),
     };
     if let Some(why) = refusal(&moment) {
         return Err(why.into());
     }
     let plan = plan(env)?;
-    let pid = start_plan(st, &plan, drift.main).map_err(|e| start_error(e).1)?;
+    let pid = st
+        .updater
+        .start_auto(&*st.cmd, &plan, &log_path(st))
+        .map_err(|e| start_error(e).1)?;
     tracing::info!(
         pid,
         behind = drift.behind,
@@ -147,7 +158,7 @@ pub async fn start_update(
             let plan =
                 plan(&st.cfg.update).map_err(|msg| ApiError::status(StatusCode::CONFLICT, msg))?;
             let log = log_path(st);
-            let pid = start_plan(st, &plan, None).map_err(|e| {
+            let pid = st.updater.start(&*st.cmd, &plan, &log).map_err(|e| {
                 let (code, msg) = start_error(e);
                 ApiError::status(code, msg)
             })?;

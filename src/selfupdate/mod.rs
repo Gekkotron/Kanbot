@@ -227,8 +227,9 @@ pub struct Updater {
     pub behind: behind::Behind,
     /// When this server started, or last started an update.
     last: Mutex<Instant>,
-    /// The `origin/main` the last update aimed at, when known (automatic updates).
-    target: Mutex<Option<String>>,
+    /// The source checkout's state (branch and commit) when the last update was first
+    /// seen failed; cleared when an update starts.
+    failed_in: Mutex<Option<String>>,
 }
 
 impl Updater {
@@ -238,7 +239,7 @@ impl Updater {
             running: Mutex::new(None),
             behind: behind::Behind::default(),
             last: Mutex::new(Instant::now()),
-            target: Mutex::new(None),
+            failed_in: Mutex::new(None),
         }
     }
 
@@ -247,10 +248,25 @@ impl Updater {
         now.saturating_duration_since(*self.last.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The last update failed and aimed at `main`.
-    pub fn failed_on(&self, main: Option<&str>) -> bool {
-        let target = self.target.lock().unwrap_or_else(|e| e.into_inner());
-        matches!(self.state(), RunState::Failed(_)) && main.is_some() && target.as_deref() == main
+    /// The last update (automatic or by hand) failed and the source checkout is still as
+    /// it was when the failure was first seen. `here` reads the checkout's state now; it
+    /// runs only after a failure, and the first call after one records it. An unreadable
+    /// state (`None`) counts as unchanged.
+    pub fn failed_unchanged(&self, here: impl FnOnce() -> Option<String>) -> bool {
+        if !matches!(self.state(), RunState::Failed(_)) {
+            return false;
+        }
+        let Some(now) = here() else {
+            return true;
+        };
+        let mut seen = self.failed_in.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.as_deref() {
+            None => {
+                *seen = Some(now);
+                true
+            }
+            Some(was) => was == now,
+        }
     }
 
     pub fn state(&self) -> RunState {
@@ -263,31 +279,36 @@ impl Updater {
         }
     }
 
-    /// Start `plan`, its output going to a fresh `log`; the pid.
+    /// Start `plan` for a person, its output going to a fresh `log`; the pid.
     pub fn start(&self, cmd: &dyn Cmd, plan: &Plan, log: &Path) -> Result<u32, StartError> {
-        self.start_for(cmd, plan, log, None)
+        self.start_as(cmd, plan, log, false)
     }
 
-    /// [`Updater::start`], remembering the `origin/main` it aims at (`target`).
-    pub fn start_for(
+    /// Start `plan` by itself (the update tick). Its log header says so, and it appends to
+    /// a log a person's update wrote instead of truncating it.
+    pub fn start_auto(&self, cmd: &dyn Cmd, plan: &Plan, log: &Path) -> Result<u32, StartError> {
+        self.start_as(cmd, plan, log, true)
+    }
+
+    fn start_as(
         &self,
         cmd: &dyn Cmd,
         plan: &Plan,
         log: &Path,
-        target: Option<String>,
+        auto: bool,
     ) -> Result<u32, StartError> {
         let mut slot = self.running.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|d| d.poll().is_none()) {
             return Err(StartError::Busy);
         }
-        start_log(log, plan).map_err(StartError::Spawn)?;
+        start_log(log, plan, auto).map_err(StartError::Spawn)?;
         let handle = cmd
             .spawn_detached(&plan.spec, log)
             .map_err(StartError::Spawn)?;
         let pid = handle.pid;
         *slot = Some(handle);
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = target;
+        *self.failed_in.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(pid)
     }
 
@@ -300,19 +321,46 @@ impl Updater {
     }
 }
 
-/// Truncate the log to one header line.
-fn start_log(log: &Path, plan: &Plan) -> io::Result<()> {
+/// The end of an automatic update's log header.
+const AUTO_MARK: &str = " by itself";
+
+/// Start the log with one header line: truncated, except that an automatic update appends
+/// to a log whose header is a person's update (its output stays readable).
+fn start_log(log: &Path, plan: &Plan, auto: bool) -> io::Result<()> {
     if let Some(dir) = log.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = File::create(log)?;
+    let keep = auto && first_line(log).is_some_and(|l| is_header(&l) && !l.ends_with(AUTO_MARK));
+    let mut f = if keep {
+        fs::OpenOptions::new().append(true).open(log)?
+    } else {
+        File::create(log)?
+    };
+    let mark = if auto { AUTO_MARK } else { "" };
     writeln!(
         f,
-        "update: started {} ({}, {})",
+        "update: started {} ({}, {}){mark}",
         now_iso(),
         plan.method,
         plan.source
     )
+}
+
+fn is_header(line: &str) -> bool {
+    line.starts_with("update: started ")
+}
+
+fn first_line(log: &Path) -> Option<String> {
+    let mut head = Vec::new();
+    File::open(log)
+        .ok()?
+        .take(4096)
+        .read_to_end(&mut head)
+        .ok()?;
+    String::from_utf8_lossy(&head)
+        .lines()
+        .next()
+        .map(String::from)
 }
 
 #[cfg(test)]

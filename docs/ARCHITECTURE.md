@@ -88,8 +88,9 @@ are out of scope and will not be added:
   through `Cmd`, and adds no dependency. The only background check is for a checkout
   install: `git fetch origin main` at most every 10 min, to say how many merged changes
   the running build lacks and, when the `auto_update` setting is on, to run the same
-  update once nothing runs (`selfupdate/behind.rs`, `selfupdate/auto.rs`). A release
-  install checks nothing.
+  update once nothing runs and automation is not paused (`selfupdate/behind.rs`,
+  `selfupdate/auto.rs`); a failed update waits for the checkout to change or a click.
+  A release install checks nothing.
 
 ## Layout
 

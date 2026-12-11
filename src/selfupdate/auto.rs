@@ -1,19 +1,24 @@
 //! Updating by itself when idle (Settings › "Update automatically when idle"): the
-//! existing update flow starts only when the running build is behind `origin/main`, no
-//! worker and no review job runs (a merge runs inside its review job), no update runs,
-//! and the last one is [`MIN_GAP`] old.
+//! existing update flow starts only when automation is not paused, the running build is
+//! behind `origin/main`, no worker and no review job runs (a merge runs inside its review
+//! job), no update runs, the last one is [`MIN_GAP`] old, and the last one did not fail
+//! with the source checkout as it still is.
 
 use std::time::Duration;
 
 /// The shortest time between two updates: since this server started, or since the last
 /// update it started.
 pub const MIN_GAP: Duration = Duration::from_secs(30 * 60);
+const PAUSED: &str = "automation is paused";
+const FAILED: &str = "the last update failed and the checkout has not changed since";
 
 /// What the automatic update looks at, read once per tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Moment {
     /// The `auto_update` setting.
     pub enabled: bool,
+    /// Automation is paused from the header (`automation_paused`).
+    pub paused: bool,
     /// Commits on `origin/main` the running build lacks; `None` when unknown.
     pub behind: Option<i64>,
     /// An update started by this server still runs.
@@ -27,7 +32,8 @@ pub struct Moment {
     pub jobs: i64,
     /// Since this server started or last started an update, whichever is later.
     pub since_last: Duration,
-    /// The last update failed, and it was aimed at the `origin/main` counted now.
+    /// The last update (automatic or by hand) failed, and the source checkout's branch and
+    /// commit are still what they were when the failure was seen.
     pub failed_here: bool,
 }
 
@@ -35,6 +41,9 @@ pub struct Moment {
 pub fn refusal(m: &Moment) -> Option<&'static str> {
     if !m.enabled {
         return Some("automatic updates are off");
+    }
+    if m.paused {
+        return Some(PAUSED);
     }
     match m.behind {
         None => return Some("how far main is ahead is unknown"),
@@ -57,7 +66,7 @@ pub fn refusal(m: &Moment) -> Option<&'static str> {
         return Some("the last update was less than 30 min ago");
     }
     if m.failed_here {
-        return Some("the last update of this main failed");
+        return Some(FAILED);
     }
     None
 }
@@ -69,6 +78,7 @@ mod tests {
     fn idle() -> Moment {
         Moment {
             enabled: true,
+            paused: false,
             behind: Some(3),
             update_running: false,
             installed: false,
@@ -148,11 +158,29 @@ mod tests {
     }
 
     #[test]
-    fn does_not_retry_a_failed_update_of_the_same_main() {
+    fn does_not_retry_a_failed_update_while_the_checkout_is_unchanged() {
         let m = Moment {
             failed_here: true,
             ..idle()
         };
-        assert_eq!(refusal(&m), Some("the last update of this main failed"));
+        assert_eq!(
+            refusal(&m),
+            Some("the last update failed and the checkout has not changed since")
+        );
+    }
+
+    #[test]
+    fn never_updates_while_automation_is_paused() {
+        let m = Moment {
+            paused: true,
+            ..idle()
+        };
+        assert_eq!(refusal(&m), Some("automation is paused"));
+        // Off still wins: the setting is the first thing the person looks at.
+        let off = Moment {
+            enabled: false,
+            ..m
+        };
+        assert_eq!(refusal(&off), Some("automatic updates are off"));
     }
 }

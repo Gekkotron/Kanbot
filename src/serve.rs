@@ -184,7 +184,8 @@ async fn usage_tick(gate: Arc<UsageGate>, store: Store) {
 }
 
 /// How often the update tick runs: it fetches `origin/main` at most every 10 min and
-/// starts an update only when `auto_update` is on and the board is idle.
+/// starts an update only when `auto_update` is on, automation is not paused and the
+/// board is idle.
 const UPDATE_TICK: Duration = Duration::from_secs(60);
 
 /// Keep the behind count fresh and update by itself when idle
@@ -200,12 +201,26 @@ async fn update_tick(state: AppState) {
             crate::api::auto_tick(&st, std::time::Instant::now())
         })
         .await;
-        // A refusal is logged once per reason, not every minute.
-        if let Ok(Err(why)) = ran
-            && why != last_why
+        if let Ok(ran) = ran
+            && let Some(why) = refusal_to_log(&mut last_why, ran)
         {
             tracing::debug!("update: not updating by itself: {why}");
-            last_why = why;
+        }
+    }
+}
+
+/// A refusal is logged once per reason, not every minute; an update started clears the
+/// last reason, so the same refusal after it is logged again.
+fn refusal_to_log(last_why: &mut String, ran: Result<u32, String>) -> Option<String> {
+    match ran {
+        Ok(_) => {
+            last_why.clear();
+            None
+        }
+        Err(why) if why == *last_why => None,
+        Err(why) => {
+            last_why.clone_from(&why);
+            Some(why)
         }
     }
 }
@@ -213,6 +228,22 @@ async fn update_tick(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_logged_once_until_an_update_starts() {
+        let mut last = String::new();
+        let busy = || Err::<u32, _>("a worker is running".to_string());
+        assert_eq!(
+            refusal_to_log(&mut last, busy()).as_deref(),
+            Some("a worker is running")
+        );
+        assert_eq!(refusal_to_log(&mut last, busy()), None);
+        assert_eq!(refusal_to_log(&mut last, Ok(4000)), None);
+        assert_eq!(
+            refusal_to_log(&mut last, busy()).as_deref(),
+            Some("a worker is running")
+        );
+    }
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| {

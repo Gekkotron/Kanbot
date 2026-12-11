@@ -183,3 +183,47 @@ fn the_count_is_reused_while_fresh_and_redone_after_a_fetch() {
     );
     assert_eq!(counts(&fake), 3);
 }
+
+#[test]
+fn a_count_overtaken_by_a_fetch_is_not_kept() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let behind = Arc::new(Behind::default());
+    let fake = git_at("m1", "30");
+    // While the status route counts, the update tick fetches a newer main.
+    let tick = behind.clone();
+    let once = AtomicBool::new(false);
+    let fake = {
+        let outer = FakeCmd::new();
+        outer.on(
+            "git -C /src/kanbot rev-parse",
+            CmdOutput::ok("m1\n".to_string()),
+        );
+        outer.on_fn("git -C /src/kanbot rev-list", move |_| {
+            if !once.swap(true, Ordering::Relaxed) {
+                tick.fetch_if_due(&fake, "/bin", repo(), Instant::now());
+            }
+            CmdOutput::ok("30\n")
+        });
+        outer
+    };
+    let t0 = Instant::now();
+    let d = behind.drift(&fake, "/bin", repo(), Some("b0"), t0, COUNT_FRESH);
+    assert_eq!(d.behind, Some(30));
+    // Not reused: the next caller counts again, against the fetched main.
+    behind.drift(&fake, "/bin", repo(), Some("b0"), t0, COUNT_FRESH);
+    let counts = fake
+        .calls()
+        .iter()
+        .filter(|c| c.contains("rev-list"))
+        .count();
+    assert_eq!(counts, 2, "{:?}", fake.calls());
+    // A count no fetch overtook is reused.
+    behind.drift(&fake, "/bin", repo(), Some("b0"), t0, COUNT_FRESH);
+    let counts = fake
+        .calls()
+        .iter()
+        .filter(|c| c.contains("rev-list"))
+        .count();
+    assert_eq!(counts, 2, "{:?}", fake.calls());
+}
