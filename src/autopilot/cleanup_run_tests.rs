@@ -325,3 +325,43 @@ fn an_archived_worker_blocked_card_gets_its_worktree_closed() {
     let out = run(&c, NOW);
     assert_eq!(out.first().map(|o| o.2.as_str()), Some("closed"), "{out:?}");
 }
+
+/// A card the autopilot blocked after a half-started start on a transient error.
+fn start_blocked(archived: bool) -> Case {
+    let c = case("approved", "OPEN", (0, 0));
+    c.f.fake
+        .on("/fake/bin/se worktree close w1", CmdOutput::ok("{}"));
+    let card = c.card.clone();
+    let comment = "autopilot: worktree /srv/wt was created but the worker did not start: \
+                   could not configure socket: Invalid argument (os error 22)";
+    c.f.ctx
+        .store
+        .write(|tx| {
+            let actor = crate::domain::actor::AUTOPILOT_ACTOR;
+            crate::store::task_ops::move_to(
+                tx,
+                &card,
+                "blocked",
+                actor,
+                Some(comment),
+                None,
+                None,
+            )?;
+            if archived {
+                crate::store::task_ops::archive(tx, &card, true, "user", None)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    c
+}
+
+#[test]
+fn a_start_blocked_card_keeps_its_worktree_unless_archived() {
+    let c = start_blocked(false);
+    assert!(run(&c, NOW).is_empty());
+    assert!(c.f.worker_row(c.worker).worktree_cleanup.is_none());
+    let c = start_blocked(true);
+    let out = run(&c, NOW);
+    assert_eq!(out.first().map(|o| o.2.as_str()), Some("closed"), "{out:?}");
+}

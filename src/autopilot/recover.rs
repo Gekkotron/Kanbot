@@ -79,11 +79,20 @@ fn end_stale(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Whether the card's latest block is an autopilot start block on a recoverable error: the
-/// card goes back to Approved and its start reuses a half-started worktree, so the worktree
-/// cleanup leaves it alone (A.1.7).
+/// Whether the card is not archived and its latest block is an autopilot start block on a
+/// recoverable error: the card goes back to Approved and its start reuses a half-started
+/// worktree, so the worktree cleanup leaves it alone (A.1.7). An archived card never comes
+/// back ([`blocked_ids`]), so its worktree is cleaned up.
 pub fn is_recoverable_start_block(ctx: &Ctx, id: &str) -> bool {
-    matches!(ctx.store.read(|c| latest_block(c, id)), Ok(Some(b)) if recoverable_start(&b))
+    let block = ctx.store.read(|c| {
+        let live: bool = c.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE id=?1 AND archived_at IS NULL",
+            [id],
+            |r| Ok(r.get::<_, i64>(0)? > 0),
+        )?;
+        if live { latest_block(c, id) } else { Ok(None) }
+    });
+    matches!(block, Ok(Some(b)) if recoverable_start(&b))
 }
 
 fn recoverable_start(block: &HistoryRow) -> bool {
