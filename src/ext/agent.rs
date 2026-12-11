@@ -288,7 +288,13 @@ pub(super) fn error_lines(stderr: &str) -> String {
 
 /// Whether a failed CLI run's error text says a usage limit or quota was hit.
 pub(super) fn is_limit(text: &str) -> bool {
+    // Local on purpose: the input is already filtered to the CLI's own error lines, so a bare
+    // 429 is safe here; the shared classifier binds 429 to context because it also reads prose.
+    static BARE_429: OnceLock<Regex> = OnceLock::new();
     core::is_usage_limit(text)
+        || BARE_429
+            .get_or_init(|| Regex::new(r"\b429\b").expect("static regex"))
+            .is_match(text)
 }
 
 /// The `Limited` error for a failed run whose own error says so: `error`, the error the CLI

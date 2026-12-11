@@ -14,9 +14,10 @@ pub fn is_refusal(error: &str) -> bool {
         .any(|w| low.contains(w))
 }
 
-/// Whether a failed `se` call is a passing hiccup worth trying again: the app's socket or
-/// instance check failed, the connection broke, or the call timed out. Not a refusal of the
-/// work itself (dirty, unpushed, not found).
+/// Whether a failed `se` call is a passing hiccup worth trying again: it delegates to
+/// [`crate::domain::transient::classify`] and is true for a `Network` or `ApiOutage` class
+/// (the app's socket or instance check failed, the connection broke, a timeout). Not a refusal
+/// of the work itself (dirty, unpushed, not found).
 pub fn is_transient(error: &str) -> bool {
     matches!(classify(error).class, Class::Network | Class::ApiOutage)
 }

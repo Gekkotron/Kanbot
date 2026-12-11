@@ -15,8 +15,10 @@ pub fn api_error(text: &str) -> Option<&str> {
     line.starts_with("API Error").then_some(line)
 }
 
-/// The kind of a transient API error, the ones worth a resume: `sleep` (the computer went
-/// to sleep mid-response), `overloaded`, `connection`, `timeout` or `server` (a 5xx).
+/// The kind of a transient API error, the ones worth a resume, from
+/// [`super::transient::classify`] (a `Network` or `ApiOutage` class): `sleep` (the computer
+/// went to sleep mid-response), `timeout`, `connection`, `dns`, `socket`, `overloaded`,
+/// `server` (a 5xx) or `se` (super.engineering's app check).
 /// `None` for anything else (a content filter, a bad request, a usage limit...): those
 /// stay stopped until a person looks. The kind, not the whole line, keys the resume, since
 /// a request id in the message would make every error look new.
