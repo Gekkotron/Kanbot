@@ -888,15 +888,32 @@ start():
    fetch origin ...` and `git push --no-verify origin HEAD:<head>`, so gh's credential helper (`gh auth
    git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
    account. Every other git call and the dependency installs get none: the installs run the
-   PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The fetches and the
-   push run with every repo hook turned off: command-line config `core.hooksPath=/dev/null`
-   (passed as `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.hooksPath`,
-   `GIT_CONFIG_VALUE_0=/dev/null`, which wins over the repo's config and reaches git's own
-   child processes), and the push adds `--no-verify`. The PR's lifecycle scripts can point
-   `core.hooksPath` anywhere (husky's `prepare` points it into the PR's own `.husky/`), and
-   a fetch or push runs more than `pre-push`: `reference-transaction` on every ref it
-   updates, `pre-auto-gc` from a fetch's automatic maintenance; any of them would run with
-   the token. CI checks the pushed commit instead, as it does for every push.
+   PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The PR's lifecycle
+   scripts and the fixer run unsandboxed and can write the repo's `.git/config`, and
+   anything it makes a fetch or push run would run with the token. So the fetches and the
+   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT=8`,
+   `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`; git reads it after the repo's config, so
+   it wins, and passes it to its own child processes):
+   - `core.hooksPath=/dev/null`: no repo hook. husky's `prepare` points `core.hooksPath`
+     into the PR's own `.husky/`, and a fetch or push runs more than `pre-push`:
+     `reference-transaction` on every ref it updates, `pre-auto-gc` from a fetch's
+     automatic maintenance. The push also adds `--no-verify`. CI checks the pushed commit
+     instead, as it does for every push.
+   - `credential.helper=` (empty), then `credential.helper=!gh auth git-credential`: the
+     empty value drops every helper read before it (the repo's, URL-scoped
+     `credential.<url>.helper`, the user's own), so gh's helper is the only one asked for
+     the password and the only one told it on `store`.
+   - `core.askPass=` (empty) and `core.sshCommand=ssh`: no repo-chosen password prompt or
+     SSH command (`GIT_ASKPASS` / `GIT_SSH_COMMAND` in the runner's own environment still
+     win).
+   - `protocol.ext.allow=never`, `protocol.file.allow=never`, `protocol.git.allow=never`:
+     no transport that runs a local program the repo's config picks (`ext::<command>`, a
+     local path's `remote.<name>.uploadpack` / `receivepack`, which are multi-valued with
+     the repo's value first and cannot be pinned, `git://`'s `core.gitProxy`). The review's
+     `origin` is GitHub over HTTPS or SSH.
+   Not covered: network config in the repo (`http.proxy`, `http.sslVerify`,
+   `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
+   scripts and the fixer away from `.git/config` closes that.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still

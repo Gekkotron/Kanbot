@@ -257,8 +257,20 @@ fn env_of(spec: &CmdSpec, key: &str) -> Option<String> {
         .map(|(_, v)| v.to_string_lossy().into_owned())
 }
 
+/// The command-line config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`)
+/// a spec carries, in order.
+fn command_line_config(spec: &CmdSpec) -> Vec<(String, String)> {
+    let count: usize = env_of(spec, "GIT_CONFIG_COUNT").map_or(0, |c| c.parse().unwrap());
+    (0..count)
+        .map(|i| {
+            let key = env_of(spec, &format!("GIT_CONFIG_KEY_{i}")).unwrap();
+            (key, env_of(spec, &format!("GIT_CONFIG_VALUE_{i}")).unwrap())
+        })
+        .collect()
+}
+
 #[test]
-fn fetch_and_push_turn_the_repo_hooks_off_so_no_hook_runs_with_the_token() {
+fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
     let fake = FakeCmd::new();
     fake.on("", CmdOutput::ok(""));
     let g = git(&fake).with_token("tok");
@@ -280,23 +292,30 @@ fn fetch_and_push_turn_the_repo_hooks_off_so_no_hook_runs_with_the_token() {
     for spec in &remote {
         let line = spec.line();
         assert_eq!(env_of(spec, "GH_TOKEN").as_deref(), Some("tok"), "{line}");
-        // Command-line config: it wins over `core.hooksPath` in the repo's config and
-        // reaches git's own children (`gc --auto`, so no `pre-auto-gc` either).
-        assert_eq!(
-            env_of(spec, "GIT_CONFIG_COUNT").as_deref(),
-            Some("1"),
-            "{line}"
-        );
-        assert_eq!(
-            env_of(spec, "GIT_CONFIG_KEY_0").as_deref(),
-            Some("core.hooksPath"),
-            "{line}"
-        );
-        assert_eq!(
-            env_of(spec, "GIT_CONFIG_VALUE_0").as_deref(),
-            Some("/dev/null"),
-            "{line}"
-        );
+        // Command-line config is read after the repo's config, so it wins, and it reaches
+        // git's own children (`gc --auto`, so no `pre-auto-gc` either).
+        let pinned: Vec<(&str, &str)> = vec![
+            // No repo hook: `reference-transaction`, `pre-auto-gc`, `pre-push`.
+            ("core.hooksPath", "/dev/null"),
+            // The empty value drops every helper read before it, the repo's own and the
+            // URL-scoped ones included; then gh's helper is the only one asked or told.
+            ("credential.helper", ""),
+            ("credential.helper", "!gh auth git-credential"),
+            // No repo-chosen program for a password prompt or an SSH origin.
+            ("core.askPass", ""),
+            ("core.sshCommand", "ssh"),
+            // Transports that run a local program the repo's config picks: `ext::<cmd>`,
+            // a local path's `remote.<name>.uploadpack` / `receivepack` (multi-valued, the
+            // repo's comes first, so it cannot be pinned), `git://`'s `core.gitProxy`.
+            ("protocol.ext.allow", "never"),
+            ("protocol.file.allow", "never"),
+            ("protocol.git.allow", "never"),
+        ];
+        let pinned: Vec<(String, String)> = pinned
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(command_line_config(spec), pinned, "{line}");
     }
 }
 

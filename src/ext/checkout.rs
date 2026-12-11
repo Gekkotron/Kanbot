@@ -1,8 +1,8 @@
 //! `git` as the review runner uses it (docs/BEHAVIOR.md, A.2.3 and A.4): a detached
 //! worktree of the PR branch in the run dir, its head, push and refresh. Every call carries
 //! the review's git identity and a `PATH` that finds node and the package managers; only the
-//! calls that reach `origin` (fetch, push) also carry the GitHub token, with the repo's
-//! hooks turned off.
+//! calls that reach `origin` (fetch, push) also carry the GitHub token, with the config
+//! that could run a repo-chosen program pinned (hooks, credential helpers, transports).
 
 use std::ffi::OsString;
 use std::io;
@@ -15,6 +15,30 @@ use super::plain::{NO_COLOR_ENV, head};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const ERROR_CHARS: usize = 300;
+
+/// Config pinned on every call that carries the token (fetch, push). The PR's lifecycle
+/// scripts and the fixer run unsandboxed and can write the repo's `.git/config`; anything
+/// it makes git run would run with `GH_TOKEN` in its environment. Command-line config is
+/// read last, so each entry wins over the repo's value:
+/// - no repo hook (`reference-transaction`, `pre-auto-gc`, `pre-push`);
+/// - the empty `credential.helper` drops every helper read before it (the repo's, the
+///   URL-scoped ones, the user's), so gh's helper is the only one asked for the password
+///   and the only one told it on `store`;
+/// - no repo-chosen password prompt or SSH command (`GIT_SSH_COMMAND` still wins);
+/// - no transport that runs a local program the repo's config picks: `ext::<cmd>`, a local
+///   path's `remote.<name>.uploadpack`/`receivepack` (multi-valued with the repo's value
+///   first, so not pinnable), `git://`'s `core.gitProxy`. The review's origin is GitHub over
+///   HTTPS or SSH.
+const REMOTE_CONFIG: [(&str, &str); 8] = [
+    ("core.hooksPath", "/dev/null"),
+    ("credential.helper", ""),
+    ("credential.helper", "!gh auth git-credential"),
+    ("core.askPass", ""),
+    ("core.sshCommand", "ssh"),
+    ("protocol.ext.allow", "never"),
+    ("protocol.file.allow", "never"),
+    ("protocol.git.allow", "never"),
+];
 
 /// The refspec that mirrors a remote branch into `refs/remotes/origin`.
 fn refspec(head: &str) -> String {
@@ -95,19 +119,16 @@ impl<'a> ReviewGit<'a> {
         self
     }
 
-    /// The env of a call that reaches `origin`: the token, and every repo hook turned off.
-    /// The hooks come from the PR's own tree (its `prepare` script can point
-    /// `core.hooksPath` anywhere, `.husky/` typically), and fetch and push run several
-    /// besides `pre-push`: `reference-transaction` on every ref they update, `pre-auto-gc`
-    /// from fetch's automatic maintenance. `GIT_CONFIG_*` is command-line config: it wins
-    /// over the repo's config and reaches git's own child processes.
-    fn remote_env(&self) -> Vec<(&str, &str)> {
-        let mut env = vec![
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "core.hooksPath"),
-            ("GIT_CONFIG_VALUE_0", "/dev/null"),
-        ];
-        env.extend(self.token.as_deref().map(|t| ("GH_TOKEN", t)));
+    /// The env of a call that reaches `origin`: the token, and [`REMOTE_CONFIG`] as
+    /// command-line config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`),
+    /// which git reads after the repo's config and passes on to its own child processes.
+    fn remote_env(&self) -> Vec<(String, String)> {
+        let mut env = vec![("GIT_CONFIG_COUNT".into(), REMOTE_CONFIG.len().to_string())];
+        for (i, (k, v)) in REMOTE_CONFIG.iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{i}"), k.to_string()));
+            env.push((format!("GIT_CONFIG_VALUE_{i}"), v.to_string()));
+        }
+        env.extend(self.token.clone().map(|t| ("GH_TOKEN".into(), t)));
         env
     }
 
@@ -139,7 +160,7 @@ impl<'a> ReviewGit<'a> {
     }
 
     /// [`Self::git`] with `extra` set on top of the review's environment.
-    fn git_with(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> (bool, String) {
+    fn git_with(&self, dir: &Path, args: &[&str], extra: &[(String, String)]) -> (bool, String) {
         let mut spec = CmdSpec::new("git")
             .arg("-C")
             .arg(dir)
@@ -213,11 +234,14 @@ impl<'a> ReviewGit<'a> {
     }
 
     /// `git push --no-verify origin HEAD:<head>` with colour off: success and the trimmed
-    /// output. No repo hook runs (see [`Self::remote_env`]; `--no-verify` says so for
-    /// `pre-push` too). CI runs the same checks on the pushed commit.
+    /// output. No repo hook or credential helper runs (see [`REMOTE_CONFIG`]; `--no-verify`
+    /// says so for `pre-push` too). CI runs the same checks on the pushed commit.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
         let refspec = format!("HEAD:{head}");
-        let mut extra = NO_COLOR_ENV.to_vec();
+        let mut extra: Vec<(String, String)> = NO_COLOR_ENV
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         extra.extend(self.remote_env());
         let (ok, text) = self.git_with(wt, &["push", "--no-verify", "origin", &refspec], &extra);
         (ok, text.trim().to_string())
