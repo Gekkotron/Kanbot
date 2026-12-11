@@ -8,7 +8,7 @@ use std::path::Path;
 use super::caps::Candidate;
 use super::{Ctx, es, real_path};
 use crate::ext::git;
-use crate::ext::se_workspace::SeProjectMeta;
+use crate::ext::launcher::ProjectMeta;
 use crate::store::projects;
 use crate::store::tasks::{self, ListQuery};
 
@@ -40,7 +40,7 @@ pub fn blank_problem(value: &str) -> Option<String> {
 
 /// The `blank_worktree_creation` values that are not `available`, by super.engineering
 /// project id.
-pub fn blocked_blank(meta: &HashMap<String, SeProjectMeta>) -> HashMap<String, String> {
+pub fn blocked_blank(meta: &HashMap<String, ProjectMeta>) -> HashMap<String, String> {
     meta.iter()
         .filter_map(|(id, m)| {
             let v = m.blank_worktree_creation.as_deref()?;
@@ -76,7 +76,7 @@ pub struct ProjectInfo {
 pub fn discover(
     ctx: &Ctx,
     se: &HashMap<String, String>,
-    meta: &HashMap<String, SeProjectMeta>,
+    meta: &HashMap<String, ProjectMeta>,
 ) -> Result<Vec<ProjectInfo>, String> {
     let list = ctx.store.read(|c| projects::list(c, false)).map_err(es)?;
     let mut out = Vec::new();
@@ -217,9 +217,9 @@ mod tests {
             CmdOutput::ok("origin/develop\n"),
         );
         let se: HashMap<String, String> = [(real_path(&repo), "se-1".to_string())].into();
-        let meta: HashMap<String, SeProjectMeta> = [(
+        let meta: HashMap<String, ProjectMeta> = [(
             "se-1".to_string(),
-            SeProjectMeta {
+            ProjectMeta {
                 workspace_id: Some("ws-1".into()),
                 blank_worktree_creation: Some("available".into()),
             },
@@ -250,10 +250,10 @@ mod tests {
         let repo = f.project("demo", "normal");
         f.card_in("demo", "x", "approved", "normal");
         let se: HashMap<String, String> = [(real_path(&repo), "se-1".to_string())].into();
-        let meta_with = |v: Option<&str>| -> HashMap<String, SeProjectMeta> {
+        let meta_with = |v: Option<&str>| -> HashMap<String, ProjectMeta> {
             [(
                 "se-1".to_string(),
-                SeProjectMeta {
+                ProjectMeta {
                     workspace_id: Some("ws-1".into()),
                     blank_worktree_creation: v.map(String::from),
                 },

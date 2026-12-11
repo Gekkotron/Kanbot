@@ -15,8 +15,7 @@ use super::start::{Start, start_card_at, start_forced_at};
 use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
 use crate::domain::settings::Settings;
 use crate::domain::time::parse_iso;
-use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
-use crate::ext::se_workspace::project_meta;
+use crate::ext::se::AGENT_TIMEOUT;
 use crate::store::recovery::{self, Episode, PATH_START};
 use crate::store::settings as store_settings;
 use crate::store::tasks;
@@ -180,11 +179,8 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     if settings.automation_paused {
         return PassResult::ok("skip: automation is paused");
     }
-    let (se_map, meta) = match ctx.se().workspace_list(AGENT_TIMEOUT) {
-        Ok(data) => (
-            primary_projects(&data, super::real_path),
-            project_meta(&data),
-        ),
+    let (se_map, meta) = match ctx.launcher().inventory(AGENT_TIMEOUT) {
+        Ok(inv) => (inv.primary_projects(super::real_path), inv.meta),
         Err(e) => {
             return PassResult::classify(format!("skip: super.engineering not reachable ({e})"));
         }

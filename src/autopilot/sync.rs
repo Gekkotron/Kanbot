@@ -13,7 +13,8 @@ use crate::domain::question::extract_question;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
 use crate::ext::gh::Gh;
-use crate::ext::se::{Se, is_unreachable};
+use crate::ext::launcher::Launcher;
+use crate::ext::se::is_unreachable;
 use crate::store::agent_status::{self, NewAgentStatus};
 use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
@@ -76,7 +77,7 @@ enum Outcome {
 /// this pass.
 fn process_card(
     ctx: &Ctx,
-    se: &Se,
+    se: &dyn Launcher,
     gh: &Gh,
     w: &Worker,
     now: &str,
@@ -222,7 +223,7 @@ fn finish_closed(ctx: &Ctx, acts: &Actions, base: &SyncMemo, task_id: &str) -> R
 #[allow(clippy::too_many_arguments)]
 fn execute(
     ctx: &Ctx,
-    se: &Se,
+    se: &dyn Launcher,
     w: &Worker,
     base: &SyncMemo,
     stored_target: Option<&str>,
@@ -290,7 +291,7 @@ fn execute(
 /// Whether `se` and the board answer at all.
 fn preflight(ctx: &Ctx) -> Result<(), String> {
     ctx.store.read(|c| projects::list(c, false)).map_err(es)?;
-    ctx.se().probe(&ctx.cfg.root)
+    ctx.launcher().probe(&ctx.cfg.root)
 }
 
 /// One full sync pass; the message for the status line. Never fails: problems become
@@ -313,7 +314,7 @@ pub fn run_sync(ctx: &Ctx) -> String {
         Ok(t) => t,
         Err(e) => return format!("error: {e}"),
     };
-    let se = ctx.se();
+    let se = ctx.launcher();
     let gh = ctx.gh();
     let mut synced = 0;
     let mut failed: Vec<(&str, String)> = Vec::new();
@@ -323,7 +324,7 @@ pub fn run_sync(ctx: &Ctx) -> String {
     let mut down: Option<String> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for w in &tracked {
-        match process_card(ctx, &se, &gh, w, &now, down.is_none()) {
+        match process_card(ctx, &*se, &gh, w, &now, down.is_none()) {
             Ok(Outcome::Synced) => synced += 1,
             Ok(Outcome::Untouched) => {}
             Ok(Outcome::Deferred) => skipped.push(&w.task_id),

@@ -9,14 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-/// What the workspace list says about one super.engineering project.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SeProjectMeta {
-    /// The `id` (or `workspace_id`) of the workspace entry that holds the project.
-    pub workspace_id: Option<String>,
-    /// `blank_worktree_creation`, when the project says anything about it.
-    pub blank_worktree_creation: Option<String>,
-}
+use super::launcher::{FoundWorktree, NamedWorktree, ProjectMeta};
 
 fn text(v: &Value, key: &str) -> Option<String> {
     v.get(key)
@@ -27,8 +20,8 @@ fn text(v: &Value, key: &str) -> Option<String> {
 
 /// `project_id` -> its workspace id and `blank_worktree_creation`. The first object that
 /// names a project wins, so a project node is read before its items.
-pub fn project_meta(data: &Value) -> HashMap<String, SeProjectMeta> {
-    fn walk(v: &Value, ws: Option<&str>, out: &mut HashMap<String, SeProjectMeta>) {
+pub fn project_meta(data: &Value) -> HashMap<String, ProjectMeta> {
+    fn walk(v: &Value, ws: Option<&str>, out: &mut HashMap<String, ProjectMeta>) {
         match v {
             Value::Object(map) => {
                 if let Some(project) = text(v, "project_id") {
@@ -65,34 +58,109 @@ pub fn project_meta(data: &Value) -> HashMap<String, SeProjectMeta> {
     out
 }
 
-/// A worktree found in the workspace list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FoundWorktree {
-    pub path: String,
-    pub branch: Option<String>,
+/// Every item with a `project_id`, a `worktree` name and an absolute `path`, in the
+/// answer's order.
+pub fn named_worktrees(data: &Value) -> Vec<NamedWorktree> {
+    fn walk(v: &Value, out: &mut Vec<NamedWorktree>) {
+        match v {
+            Value::Object(map) => {
+                let path = text(v, "path").filter(|p| p.starts_with('/'));
+                if let (Some(project_id), Some(name), Some(path)) =
+                    (text(v, "project_id"), text(v, "worktree"), path)
+                {
+                    out.push(NamedWorktree {
+                        project_id,
+                        name,
+                        path,
+                        branch: text(v, "branch"),
+                    });
+                }
+                map.values().for_each(|x| walk(x, out));
+            }
+            Value::Array(items) => items.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(data, &mut out);
+    out
 }
 
 /// The item of project `project_id` whose `worktree` is `name`: its absolute `path` and its
 /// `branch`.
 pub fn find_worktree(data: &Value, project_id: &str, name: &str) -> Option<FoundWorktree> {
-    match data {
-        Value::Object(map) => {
-            let mine = text(data, "project_id").as_deref() == Some(project_id)
-                && text(data, "worktree").as_deref() == Some(name);
-            if mine && let Some(path) = text(data, "path").filter(|p| p.starts_with('/')) {
-                return Some(FoundWorktree {
-                    path,
-                    branch: text(data, "branch"),
-                });
+    named_worktrees(data)
+        .into_iter()
+        .find(|n| n.project_id == project_id && n.name == name)
+        .map(|n| FoundWorktree {
+            path: n.path,
+            branch: n.branch,
+        })
+}
+
+/// Every dict with `id`, `project_id` and `path` in a `se workspace list --json` answer.
+pub fn workspace_items(data: &Value) -> Vec<Value> {
+    fn walk(v: &Value, out: &mut Vec<Value>) {
+        match v {
+            Value::Object(map) => {
+                let set = |k: &str| map.get(k).is_some_and(|x| !is_empty(x));
+                if set("id") && set("project_id") && set("path") {
+                    out.push(v.clone());
+                }
+                map.values().for_each(|x| walk(x, out));
             }
-            map.values()
-                .find_map(|x| find_worktree(x, project_id, name))
+            Value::Array(items) => items.iter().for_each(|x| walk(x, out)),
+            _ => {}
         }
-        Value::Array(items) => items
-            .iter()
-            .find_map(|x| find_worktree(x, project_id, name)),
-        _ => None,
     }
+    let mut out = Vec::new();
+    walk(data, &mut out);
+    out
+}
+
+fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Bool(b) => !b,
+        _ => false,
+    }
+}
+
+/// Each primary checkout's path and its super.engineering project id, in the answer's order.
+pub fn primary_pairs(data: &Value) -> Vec<(String, String)> {
+    fn walk(v: &Value, out: &mut Vec<(String, String)>) {
+        match v {
+            Value::Object(map) => {
+                let primary = map.get("is_primary").is_some_and(|p| !is_empty(p));
+                let path = map
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty());
+                let project = map
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty());
+                if let (true, Some(path), Some(project)) = (primary, path, project) {
+                    out.push((path.to_string(), project.to_string()));
+                }
+                map.values().for_each(|x| walk(x, out));
+            }
+            Value::Array(items) => items.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    walk(data, &mut found);
+    found
+}
+
+/// realpath of each primary checkout -> its super.engineering project id.
+pub fn primary_projects(data: &Value, real: impl Fn(&str) -> String) -> HashMap<String, String> {
+    primary_pairs(data)
+        .into_iter()
+        .map(|(path, project)| (real(&path), project))
+        .collect()
 }
 
 #[cfg(test)]
