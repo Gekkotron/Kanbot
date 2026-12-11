@@ -1,12 +1,14 @@
 //! Settings and the automation pause flag (docs/BEHAVIOR.md, B.2.3).
 
 use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::actor::resolve_actor;
 use super::errors::{ApiError, ApiJson, ApiResult, check_range};
 use crate::domain::settings::Settings;
 use crate::load::LoadGate;
@@ -61,11 +63,20 @@ struct SettingsUpdate {
     auto_update: Option<bool>,
 }
 
-#[utoipa::path(patch, path = "/api/settings", responses((status = 200, description = "The new settings")))]
+#[utoipa::path(patch, path = "/api/settings", responses((status = 200, description = "The new settings"), (status = 403, description = "An agent changing auto_update")))]
 pub async fn patch_settings(
     State(state): State<AppState>,
+    headers: HeaderMap,
     ApiJson(req): ApiJson<SettingsUpdate>,
 ) -> ApiResult<Json<Value>> {
+    // Turning the automatic update on or off is a person's call, as updating is.
+    if req.auto_update.is_some() && resolve_actor(&headers, &state.cfg)? != state.cfg.default_actor
+    {
+        return Err(ApiError::status(
+            StatusCode::FORBIDDEN,
+            super::system_update::AGENT_REFUSED,
+        ));
+    }
     let limits = [
         ("max_workers_total", req.max_workers_total),
         ("max_workers_per_project", req.max_workers_per_project),

@@ -63,6 +63,8 @@ struct State {
     checked_at: Option<String>,
     fetch_error: Option<String>,
     counted: Option<(Instant, Drift)>,
+    /// Fetch attempts that ended: a count started before one is not kept.
+    fetches: u64,
 }
 
 /// The fetch throttle and the last count, shared by the status route and the update tick.
@@ -97,6 +99,7 @@ impl Behind {
         st.checked_at = Some(now_iso());
         st.fetch_error = fetched.err();
         st.counted = None;
+        st.fetches += 1;
         true
     }
 
@@ -106,7 +109,8 @@ impl Behind {
     }
 
     /// The drift, counted again when the last count is `max_age` old. A count that
-    /// worked still carries the last fetch error.
+    /// worked still carries the last fetch error. A count that a fetch overtook is
+    /// returned but not kept, so the next caller counts the fetched `origin/main`.
     pub fn drift(
         &self,
         cmd: &dyn Cmd,
@@ -116,12 +120,18 @@ impl Behind {
         now: Instant,
         max_age: Duration,
     ) -> Drift {
-        let cached = self.lock().counted.clone();
+        let (cached, fetches) = {
+            let st = self.lock();
+            (st.counted.clone(), st.fetches)
+        };
         let mut d = match cached {
             Some((at, d)) if now.saturating_duration_since(at) < max_age => d,
             _ => {
                 let d = count(cmd, path, repo, commit);
-                self.lock().counted = Some((now, d.clone()));
+                let mut st = self.lock();
+                if st.fetches == fetches {
+                    st.counted = Some((now, d.clone()));
+                }
                 d
             }
         };

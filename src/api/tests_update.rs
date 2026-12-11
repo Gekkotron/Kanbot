@@ -1,6 +1,6 @@
 //! `/api/system/update` with a fake command runner: no update script ever runs.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 
@@ -8,12 +8,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::auto_tick;
 use super::testutil::{Harness, keys};
 use crate::ext::FakeCmd;
 use crate::ext::cmd::CmdOutput;
 use crate::selfupdate::auto::MIN_GAP;
-use crate::store::command_ops;
 
 /// A board whose update goes through the returned fake, holding detached commands until
 /// the test releases them.
@@ -164,8 +162,9 @@ async fn a_command_that_cannot_start_is_a_server_error() {
 }
 
 /// A board that updates from a checkout under its data dir, built from commit `b0`, with
-/// a fake git whose `origin/main` is `m1`, 30 commits ahead.
-fn checkout_board() -> (Harness, Arc<FakeCmd>, String) {
+/// a fake git whose `origin/main` is `m1`, 30 commits ahead, and whose checkout is on the
+/// returned branch (at commit `c1`).
+fn checkout_board() -> (Harness, Arc<FakeCmd>, String, Arc<Mutex<String>>) {
     let mut repo = String::new();
     let (h, fake) = board(|c| {
         let root = c.data_dir.join("kanbot");
@@ -175,10 +174,26 @@ fn checkout_board() -> (Harness, Arc<FakeCmd>, String) {
         c.update.source_dir = Some(root);
         c.update.commit = Some("b0".into());
     });
+    let branch = Arc::new(Mutex::new("main".to_string()));
+    let on = branch.clone();
+    fake.on_fn(
+        &format!("git -C {repo} rev-parse --abbrev-ref HEAD"),
+        move |_| CmdOutput::ok(format!("{}\n", on.lock().unwrap())),
+    );
+    fake.on(
+        &format!("git -C {repo} rev-parse HEAD"),
+        CmdOutput::ok("c1\n"),
+    );
     fake.on(&format!("git -C {repo} fetch"), CmdOutput::ok(""));
     fake.on(&format!("git -C {repo} rev-parse"), CmdOutput::ok("m1\n"));
     fake.on(&format!("git -C {repo} rev-list"), CmdOutput::ok("30\n"));
-    (h, fake, repo)
+    (h, fake, repo, branch)
+}
+
+/// How many times the update script was started.
+fn updates(fake: &FakeCmd, repo: &str) -> usize {
+    let script = format!("/bin/sh {repo}/scripts/update.sh");
+    fake.calls().iter().filter(|c| **c == script).count()
 }
 
 fn later() -> Instant {
@@ -195,7 +210,7 @@ async fn auto_update_on(h: &Harness) {
 
 #[tokio::test]
 async fn a_checkout_reports_how_far_main_is_ahead_without_fetching() {
-    let (h, fake, repo) = checkout_board();
+    let (h, fake, repo, _) = checkout_board();
     let (code, body) = h.get("/api/system/update").await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(body["commit"], "b0");
@@ -235,70 +250,37 @@ async fn a_git_failure_never_fails_the_status() {
 }
 
 #[tokio::test]
-async fn the_tick_fetches_and_counts_but_does_not_update_while_off() {
-    let (h, fake, repo) = checkout_board();
-    let why = auto_tick(&h.state, later()).unwrap_err();
-    assert_eq!(why, "automatic updates are off");
-    assert_eq!(
-        fake.calls()[0],
-        format!("git -C {repo} fetch --quiet origin main")
-    );
-    let (_, body) = h.get("/api/system/update").await;
-    assert_eq!(body["behind"], 30);
-    assert!(body["behind_checked_at"].is_string());
-    assert!(!fake.calls().iter().any(|c| c.contains("update.sh")));
+async fn an_agent_may_not_switch_the_automatic_update() {
+    let (h, _) = board(|_| {});
+    for on in [true, false] {
+        let (code, body) = h
+            .req_with(
+                "PATCH",
+                "/api/settings",
+                &[("x-kanban-actor", "claude:T-1")],
+                Some(json!({"auto_update": on})),
+            )
+            .await;
+        assert_eq!(code, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(
+            body["detail"],
+            "only a person can update kanbot from the board"
+        );
+    }
+    let (_, s) = h.get("/api/settings").await;
+    assert_eq!(s["auto_update"], false);
+    // Other settings stay open to agents.
+    let (code, body) = h
+        .req_with(
+            "PATCH",
+            "/api/settings",
+            &[("x-kanban-actor", "claude:T-1")],
+            Some(json!({"usage_pace": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    auto_update_on(&h).await;
 }
 
-#[tokio::test]
-async fn the_tick_refuses_while_a_review_job_runs_then_updates_once_idle() {
-    let (h, fake, repo) = checkout_board();
-    auto_update_on(&h).await;
-    let id = h.card("a card", "testing");
-    h.state
-        .store
-        .write(|tx| command_ops::insert_running(tx, "review", &id, "review", "{}"))
-        .unwrap();
-    assert_eq!(
-        auto_tick(&h.state, later()).unwrap_err(),
-        "a review is running"
-    );
-    // Not 30 min since this server started.
-    h.state
-        .store
-        .write(|tx| command_ops::delete_job(tx, "review", &id))
-        .unwrap();
-    assert_eq!(
-        auto_tick(&h.state, Instant::now()).unwrap_err(),
-        "the last update was less than 30 min ago"
-    );
-    let pid = auto_tick(&h.state, later()).unwrap();
-    assert!(
-        fake.calls()
-            .iter()
-            .any(|c| c == &format!("/bin/sh {repo}/scripts/update.sh")),
-        "{:?}",
-        fake.calls()
-    );
-    assert_eq!(
-        auto_tick(&h.state, later()).unwrap_err(),
-        "an update is running"
-    );
-    // A failed update of the same main is not tried again by itself.
-    fake.release(pid, Some(1));
-    h.state.updater.wait();
-    assert_eq!(
-        auto_tick(&h.state, later() + MIN_GAP).unwrap_err(),
-        "the last update of this main failed"
-    );
-}
-
-#[tokio::test]
-async fn the_tick_does_nothing_for_a_release_install() {
-    let (h, fake) = board(|_| {});
-    auto_update_on(&h).await;
-    assert_eq!(
-        auto_tick(&h.state, later()).unwrap_err(),
-        "updates come from GitHub Releases"
-    );
-    assert!(fake.calls().is_empty());
-}
+#[path = "tests_update_auto.rs"]
+mod auto;
