@@ -79,3 +79,34 @@ pub(crate) fn agent_rules(s: &Setup, state: &str, text: &str) {
     );
     s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
 }
+
+/// What a fake worker answers: its state and its last message.
+pub(crate) type LiveWorker = std::sync::Arc<std::sync::Mutex<(String, String)>>;
+
+/// A fake `se` whose worker state and last message the test can change between passes.
+pub(crate) fn live_worker(s: &Setup, state: &str, text: &str) -> LiveWorker {
+    let now = std::sync::Arc::new(std::sync::Mutex::new((state.to_string(), text.to_string())));
+    let wt = &s.wt;
+    let seen = now.clone();
+    s.f.fake.on_fn(
+        &format!("/fake/bin/se agents list --worktree {wt}"),
+        move |_| agents(&seen.lock().unwrap().0, "t:1"),
+    );
+    let seen = now.clone();
+    s.f.fake.on_fn(
+        &format!("/fake/bin/se agent read --worktree {wt}"),
+        move |_| read(&seen.lock().unwrap().1),
+    );
+    s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
+    s.f.fake.on("/fake/bin/se agent send", CmdOutput::ok("{}"));
+    s.f.fake.missing("gh");
+    now
+}
+
+pub(crate) fn sends(s: &Setup) -> Vec<String> {
+    s.f.fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("agent send"))
+        .collect()
+}

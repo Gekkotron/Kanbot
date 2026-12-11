@@ -330,8 +330,20 @@ fn strict_ignores_prose() {
         classify_strict("fixed line 429 in src/x.rs").class,
         Class::Permanent
     );
+    // a marker inside a sentence is prose, not a machine line
+    for prose in [
+        "Blocked: repeated API errors from the staging DB (connection refused); needs a human",
+        "I hit an API error while testing, so I stopped",
+        "The agent printed `API Error: Connection error.` in its log, which I could not fix",
+        "staging answered HTTP 503; needs a human",
+        "the proxy said error connecting to the db; needs a human",
+        "it returned 429 Too Many Requests twice, so I stopped",
+    ] {
+        assert_eq!(classify_strict(prose).class, Class::Permanent, "{prose}");
+    }
     for line in [
         "HTTP 503",
+        "  API Error: 529 overloaded",
         "429 Too Many Requests",
         "Claude usage limit reached",
         "error connecting to api.github.com",
@@ -346,6 +358,30 @@ fn strict_ignores_prose() {
     assert_eq!(
         classify_strict("Blocked.\nAPI Error: Connection error.\nWill retry").class,
         Class::Network
+    );
+}
+
+#[test]
+fn strict_keeps_prefixed_machine_lines() {
+    // a marker right after a `: ` or `; ` separator still opens a machine line
+    let git_rpc = "error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503";
+    assert_eq!(classify_strict(git_rpc).class, Class::ApiOutage);
+    assert_eq!(classify_strict(git_rpc).kind, "server");
+    let push = "git push: fatal: unable to access 'https://example.com/r.git/': \
+                The requested URL returned error: 502";
+    assert!(classify_strict(push).class.is_recoverable());
+    assert_eq!(
+        classify_strict("Error: API Error: 529 overloaded").class,
+        Class::ApiOutage
+    );
+    assert!(
+        classify_strict("Blocked: error connecting to api.github.com")
+            .class
+            .is_recoverable()
+    );
+    assert_eq!(
+        classify_strict("worker stopped.\nerror: RPC failed; HTTP 502 curl 22").class,
+        Class::ApiOutage
     );
 }
 

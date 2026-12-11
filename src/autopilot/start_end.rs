@@ -203,7 +203,8 @@ pub(super) fn block_half_started(
 }
 
 /// Move the card to `blocked` and release its row `blocked` (nothing retries it). A card a
-/// person moved meanwhile stays where it is, and gets the reason as a plain comment.
+/// person moved meanwhile stays where it is, and gets the reason as a plain comment; `also`
+/// runs only when the move happened.
 pub(super) fn block(
     ctx: &Ctx,
     card_id: &str,
@@ -216,7 +217,7 @@ pub(super) fn block(
         if let Some((worktree, label)) = worktree {
             worker_ops::set_launch(tx, row_id, worktree, None, None, label)?;
         }
-        match task_ops::move_to(
+        let moved = match task_ops::move_to(
             tx,
             card_id,
             "blocked",
@@ -225,12 +226,13 @@ pub(super) fn block(
             None,
             Some("analyst"),
         ) {
-            Ok(()) => {}
+            Ok(()) => true,
             Err(StoreError::Conflict(_)) => {
-                task_ops::comment(tx, card_id, comment, AUTOPILOT_ACTOR)?
+                task_ops::comment(tx, card_id, comment, AUTOPILOT_ACTOR)?;
+                false
             }
             Err(e) => return Err(e),
-        }
+        };
         worker_ops::release(
             tx,
             row_id,
@@ -238,7 +240,10 @@ pub(super) fn block(
             AUTOPILOT_ACTOR,
             &now_iso(),
         )?;
-        also.map_or(Ok(()), |f| f(tx))
+        match also {
+            Some(f) if moved => f(tx),
+            _ => Ok(()),
+        }
     });
     if let Err(e) = done {
         tracing::error!("dispatch: {card_id}: cannot block the card: {e}");

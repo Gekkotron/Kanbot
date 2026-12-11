@@ -3,6 +3,7 @@
 use chrono::{TimeDelta, Utc};
 
 use super::*;
+use crate::autopilot::caps::Caps;
 use crate::autopilot::sync::{checkpoint, run_sync};
 use crate::autopilot::sync_fixture::*;
 use crate::domain::question::MESSAGE_PREFIX;
@@ -11,7 +12,7 @@ use crate::domain::stopped::block_resume_prompt;
 use crate::ext::cmd::CmdOutput;
 use crate::store::task_ops;
 
-const ERR: &str = "API Error: Connection error.";
+pub(super) const ERR: &str = "API Error: Connection error.";
 
 fn blocked_as(s: &Setup, actor: &str, from: &str, comment: &str) {
     let worker = format!("claude:{}", s.card);
@@ -24,15 +25,26 @@ fn blocked_as(s: &Setup, actor: &str, from: &str, comment: &str) {
         .unwrap();
 }
 
-fn block(s: &Setup, comment: &str) {
+pub(super) fn block(s: &Setup, comment: &str) {
     blocked_as(s, &format!("claude:{}", s.card), "in_progress", comment);
 }
 
-fn sweep(s: &Setup, minutes: i64) -> Vec<String> {
-    recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(minutes))
+pub(super) fn sweep(s: &Setup, minutes: i64) -> Vec<String> {
+    sweep_in(s, minutes, &Caps::default(), false)
 }
 
-fn row(s: &Setup) -> Option<recovery::Episode> {
+/// A sweep under `caps` (no project override, no high-priority project), held or not.
+pub(super) fn sweep_in(s: &Setup, minutes: i64, caps: &Caps, held: bool) -> Vec<String> {
+    let room = Room {
+        caps,
+        high: &[],
+        projects: &[],
+        held,
+    };
+    recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(minutes), &room)
+}
+
+pub(super) fn row(s: &Setup) -> Option<recovery::Episode> {
     s.f.ctx
         .store
         .read(|c| recovery::get(c, &s.card, PATH_WORKER_BLOCK))
@@ -43,7 +55,7 @@ fn texts(s: &Setup) -> Vec<String> {
     s.f.comments(&s.card).into_iter().map(|c| c.1).collect()
 }
 
-fn count(s: &Setup, prefix: &str) -> usize {
+pub(super) fn count(s: &Setup, prefix: &str) -> usize {
     texts(s).iter().filter(|t| t.starts_with(prefix)).count()
 }
 

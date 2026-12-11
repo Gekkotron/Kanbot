@@ -28,6 +28,8 @@ struct Board {
     on_create: Hook,
     /// Whether `se layout run` works.
     launch: Arc<AtomicBool>,
+    /// Runs when `se layout run` is called (a person acting meanwhile).
+    on_launch: Hook,
     /// What a failing create says: the exit code and the text.
     error: Arc<Mutex<(i32, String)>>,
     /// The fake clock's origin: an hour ago, so a person's move (real time) is after it.
@@ -61,7 +63,12 @@ fn board() -> Board {
     });
     let launch = Arc::new(AtomicBool::new(true));
     let ok = launch.clone();
+    let on_launch: Hook = Arc::default();
+    let hook = on_launch.clone();
     f.fake.on_fn("/fake/bin/se layout run", move |_| {
+        if let Some(act) = hook.lock().unwrap().as_ref() {
+            act();
+        }
         if ok.load(Ordering::SeqCst) {
             CmdOutput::ok("{}")
         } else {
@@ -75,6 +82,7 @@ fn board() -> Board {
         up,
         on_create,
         launch,
+        on_launch,
         error,
         t0: Utc::now() - TimeDelta::hours(1),
     }
@@ -248,4 +256,66 @@ fn a_forced_start_ignores_the_wait() {
     run_dispatch_at(&b.f.ctx, b.at(1));
     assert_eq!(creates(&b.f).len(), 2, "tried inside the wait");
     assert_eq!(b.row().unwrap().tries, 1, "and counted as a try");
+}
+
+#[test]
+fn a_card_that_leaves_its_column_ends_the_wait() {
+    let b = board();
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.count("↻ waiting"), 1);
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "backlog", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, b.at(1));
+    assert!(b.row().is_none(), "the card is in the Backlog");
+    // Approved again later: a fresh failure is a new episode with the first wait.
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "approved", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, b.at(100));
+    assert_eq!(b.count("↻ waiting"), 2);
+    assert_eq!(
+        b.next_at().timestamp(),
+        (b.at(100) + TimeDelta::minutes(5)).timestamp()
+    );
+    assert_eq!(b.row().unwrap().tries, 0);
+}
+
+#[test]
+fn a_person_unblocking_a_half_started_card_ends_the_wait() {
+    let b = board();
+    b.up.store(true, Ordering::SeqCst);
+    b.launch.store(false, Ordering::SeqCst);
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.f.status(&b.card), "blocked");
+    assert!(b.row().is_some());
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "in_progress", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, b.at(1));
+    assert!(b.row().is_none());
+}
+
+#[test]
+fn a_card_a_person_moved_before_the_half_started_block_gets_no_wait() {
+    let b = board();
+    b.up.store(true, Ordering::SeqCst);
+    let (store, card) = (b.f.ctx.store.clone(), b.card.clone());
+    // the person moves the card while the launch is failing, so the block conflicts
+    b.launch.store(false, Ordering::SeqCst);
+    *b.on_launch.lock().unwrap() = Some(Box::new(move || {
+        let _ = store.write(|tx| task_ops::move_to(tx, &card, "backlog", "user", None, None, None));
+    }));
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.f.status(&b.card), "backlog");
+    assert!(b.row().is_none(), "no wait for a card a person moved");
+    assert_eq!(b.count("↻ waiting"), 0);
+    assert_eq!(
+        b.count("autopilot: worktree "),
+        1,
+        "the reason is a comment"
+    );
 }

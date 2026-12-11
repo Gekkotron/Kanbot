@@ -1,6 +1,10 @@
 //! The schedule of automatic retries after a restart or a transient failure
-//! (docs/BEHAVIOR.md, A.1.8 step 5 and A.2.7): at most [`MAX_RETRIES`] per episode, each one
-//! waiting longer than the one before so a card that keeps failing does not flood the board.
+//! (docs/BEHAVIOR.md, A.1.8 steps 4 and 5, A.1.4 and A.2.8): each try waits longer than the one
+//! before (5, 10, 20, 40, then 60 minutes), so a card that keeps failing does not flood the
+//! board. [`MAX_RETRIES`] caps the resumes of a gone worker and the review retries after a
+//! timeout; a recoverable failure (a network error, an API outage, a usage limit) of a start,
+//! a worker block, a stopped worker or a review keeps waiting on the back-off with no cap, and
+//! says every 6 hours that it is still failing.
 
 use chrono::{DateTime, TimeDelta, Utc};
 

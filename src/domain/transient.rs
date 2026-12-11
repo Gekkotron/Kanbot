@@ -223,12 +223,16 @@ pub fn classify(text: &str) -> Failure {
 fn markers() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        re(&format!("api error|error connecting to|fatal: unable to access|could not resolve host|http 5\\d\\d\\b|{STATUS}429\\b|\\b429 too many requests|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
+        re(&format!("(?:^|[:;]\\s)\\s*(?:api error\\b|error connecting to|fatal: unable to access|http 5\\d\\d\\b|{STATUS}429\\b|429 too many requests)|could not resolve host|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
     })
 }
 
 /// Like [`classify`] for a worker's prose: only the lines in a machine format count, so a
-/// worker writing "tests failed after a timeout" is not taken for a failure.
+/// worker writing "tests failed after a timeout" is not taken for a failure. A marker that
+/// opens an error line (`API Error`, an HTTP status, `error connecting to`, `fatal: unable
+/// to access`) counts only at the start of the line or right after a `: ` / `; ` separator
+/// (`error: RPC failed; HTTP 503`, `Error: API Error: 529`), so the same words inside a
+/// sentence do not.
 pub fn classify_strict(text: &str) -> Failure {
     let kept: Vec<&str> = text.lines().filter(|l| markers().is_match(l)).collect();
     if kept.is_empty() {
