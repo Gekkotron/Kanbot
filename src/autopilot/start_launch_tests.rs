@@ -254,6 +254,77 @@ fn when_the_reopen_fails_the_card_blocks_with_that_error() {
     );
     assert_eq!(calls_with(&c, "layout run"), 0, "nothing launched in it");
     assert_eq!(calls_with(&c, "worktree create"), 1);
+    assert_eq!(calls_with(&c, "worktree open"), 1, "not transient: one try");
+}
+
+const SOCKET: &str = "could not configure socket: Invalid argument (os error 22)";
+
+/// A card of a running autopilot whose create conflicts with the worktree of an earlier
+/// attempt, listed by `se`.
+fn reused_case() -> Case {
+    let c = case("Add the thing");
+    c.f.ctx
+        .store
+        .write(|tx| crate::store::settings::update_settings(tx, &[("autopilot_enabled", 1)]))
+        .unwrap();
+    let name = format!("kb-{}-add-the-thing", c.cand.card_id.to_lowercase());
+    c.f.fake
+        .on("/fake/bin/se worktree create", CmdOutput::fail(3, CONFLICT));
+    c.f.fake
+        .on("/fake/bin/se workspace list", listing(&c, &name));
+    c
+}
+
+#[test]
+fn a_transient_reopen_failure_is_tried_again_before_the_launch() {
+    let c = reused_case();
+    c.f.fake
+        .once("/fake/bin/se worktree open", CmdOutput::fail(4, SOCKET));
+    c.f.fake
+        .on("/fake/bin/se worktree open", CmdOutput::ok("{}"));
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("kb-branch"));
+    let out = start(&c);
+    assert!(matches!(out, Start::Started(_)), "{out:?}");
+    assert_eq!(calls_with(&c, "worktree open"), 2);
+    assert_eq!(calls_with(&c, "layout run"), 1);
+    assert_eq!(calls_with(&c, "worktree create"), 1);
+    let id = &c.cand.card_id;
+    assert_eq!(c.f.status(id), "analyst");
+    assert!(
+        c.f.comments(id)
+            .iter()
+            .all(|(_, t)| !t.contains("did not start")),
+        "no block comment"
+    );
+}
+
+#[test]
+fn transient_reopen_failures_block_the_card_after_the_last_try() {
+    let c = reused_case();
+    c.f.fake
+        .on("/fake/bin/se worktree open", CmdOutput::fail(4, SOCKET));
+    launched(&c);
+    let out = start(&c);
+    assert!(matches!(out, Start::HalfStarted(_)), "{out:?}");
+    assert_eq!(
+        calls_with(&c, "worktree open"),
+        crate::autopilot::launch::LAUNCH_TRIES as usize
+    );
+    assert_eq!(calls_with(&c, "layout run"), 0, "nothing launched in it");
+    let id = &c.cand.card_id;
+    assert_eq!(c.f.status(id), "blocked");
+    let comment =
+        c.f.comments(id)
+            .into_iter()
+            .map(|(_, t)| t)
+            .rfind(|t| t.contains("did not start"))
+            .expect("a block comment");
+    assert!(comment.contains(&c.wt), "{comment}");
+    assert!(
+        comment.contains(&format!("se worktree open failed (4): {SOCKET} (4 tries)")),
+        "{comment}"
+    );
 }
 
 #[test]
