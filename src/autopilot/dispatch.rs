@@ -17,14 +17,16 @@ use crate::store::command_ops;
 use crate::store::settings as store_settings;
 use crate::store::tasks;
 
-/// The caps, from the settings; the built-in ones when the settings cannot be read.
+/// The caps, from the settings; the built-in ones when the settings cannot be read. With
+/// auto agents the total is the start value (no fresh reading) and the per-project default is
+/// the auto ceiling.
 fn read_settings(ctx: &Ctx) -> (Settings, Caps) {
     match ctx.store.read(store_settings::current) {
         Ok(s) => (
             s,
             Caps {
-                total: s.max_workers_total,
-                per_project: s.max_workers_per_project,
+                total: s.agent_start(),
+                per_project: s.project_default_cap(),
             },
         ),
         Err(e) => {
@@ -195,7 +197,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     // A hold starts nothing, so a lower cap would only add noise to its line.
     let pace = ctx
         .usage
-        .cap(&settings, caps.total)
+        .cap(&settings, settings.agent_ceiling())
         .filter(|_| hold.is_none());
     // The cap counts workers and reviews: the running reviews take their share, and the
     // queued ones that can start now come first, since a review finishes a card and a
@@ -301,6 +303,9 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     }
 }
 
+#[cfg(test)]
+#[path = "dispatch_auto_tests.rs"]
+mod auto_tests;
 #[cfg(test)]
 #[path = "dispatch_backoff_tests.rs"]
 mod backoff_tests;

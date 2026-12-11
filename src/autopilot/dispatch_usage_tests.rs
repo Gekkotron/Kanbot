@@ -11,7 +11,7 @@ use crate::domain::worker::WorkerState;
 use crate::store::workers;
 
 /// A usage answer: the 5-hour window at `p5` % resetting in `in5` s, the week at `pw` %.
-fn answer(p5: f64, in5: i64, pw: f64) -> Result<String, String> {
+pub(super) fn answer(p5: f64, in5: i64, pw: f64) -> Result<String, String> {
     let t = |d: i64| format_iso(chrono::Utc::now() + chrono::Duration::seconds(d));
     Ok(format!(
         r#"{{"five_hour":{{"utilization":{p5},"resets_at":"{}"}},
@@ -22,7 +22,7 @@ fn answer(p5: f64, in5: i64, pw: f64) -> Result<String, String> {
 }
 
 /// Read the usage now, as the background tick would, with the agents running now.
-fn read(f: &Fixture, r: Result<String, String>) {
+pub(super) fn read(f: &Fixture, r: Result<String, String>) {
     f.usage.set(r);
     let (s, agents) = f
         .ctx

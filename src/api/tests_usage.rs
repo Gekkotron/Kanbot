@@ -85,7 +85,7 @@ async fn get_usage_reads_and_shows_the_gate() {
     assert_eq!(u["error"], Value::Null);
     assert_eq!(
         u["limits"],
-        json!({"hold_5h": 90, "hold_week": 98, "pace": true})
+        json!({"hold_5h": 90, "hold_week": 98, "pace": true, "auto": false})
     );
     h.get("/api/usage").await;
     assert_eq!(h.usage.calls(), 1, "the next read is 5 minutes away");
