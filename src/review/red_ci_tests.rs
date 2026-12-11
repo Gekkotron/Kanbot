@@ -305,3 +305,79 @@ fn a_pr_whose_base_is_unknown_reads_no_branch() {
     fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
     assert!(!fx.fake.calls().iter().any(|c| c.starts_with("gh api")));
 }
+
+/// Backdate the card's red-base rows, as if recorded `secs` before its current stay began.
+fn backdate_red_bases(fx: &Fx, id: &str, secs: i64) {
+    let moved = crate::domain::time::parse_iso(&fx.task(id).moved_at).unwrap();
+    let at = crate::domain::time::format_iso(moved - Duration::seconds(secs));
+    fx.store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE rule_firings SET fired_at=?1 WHERE rule_key=?2 AND task_id=?3",
+                rusqlite::params![at, RED_BASE_KEY, id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn move_card(fx: &Fx, id: &str, to: &str) {
+    fx.store
+        .write(|tx| crate::store::task_ops::move_to(tx, id, to, "someone", None, None, None))
+        .unwrap();
+}
+
+#[test]
+fn a_card_back_in_testing_still_red_only_records_the_base_it_sees() {
+    let (fx, id, gh) = red_card(RED, "aaa");
+    gh.head(head_on_main("aaa"));
+    let main = main_at(&fx, "b1");
+    fx.fake
+        .on("gh pr update-branch", CmdOutput::ok("updated\n"));
+    fx.svc.sweep_github_ci_at(None, Utc::now());
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
+    assert_eq!(red_bases(&fx, &id), ["b1"]);
+    // It leaves Testing and comes back before a sweep runs, still red; main moved meanwhile.
+    move_card(&fx, &id, "in_progress");
+    move_card(&fx, &id, "testing");
+    backdate_red_bases(&fx, &id, 3600);
+    *main.lock().unwrap() = "b2".into();
+    fx.svc
+        .sweep_github_ci_at(None, later(2 * RED_WAIT_SECS + 5));
+    fx.svc
+        .sweep_github_ci_at(None, later(3 * RED_WAIT_SECS + 10));
+    assert_eq!(updates(&fx), 0, "the base of an earlier stay is no move");
+    assert_eq!(red_bases(&fx, &id), ["b2"]);
+}
+
+#[test]
+fn the_sweep_prunes_the_red_bases_of_cards_out_of_testing() {
+    let (fx, id, gh) = red_card(RED, "aaa");
+    gh.head(head_on_main("aaa"));
+    main_at(&fx, "b1");
+    fx.svc.sweep_github_ci_at(None, Utc::now());
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
+    let other = fx.pr_card("testing");
+    fx.store
+        .write(|tx| command_ops::record_firing(tx, RED_BASE_KEY, &other, "b1"))
+        .unwrap();
+    // One card is done, the other archived: the next sweep drops both rows.
+    move_card(&fx, &id, "done");
+    fx.store
+        .write(|tx| crate::store::task_ops::archive(tx, &other, true, "someone", None))
+        .unwrap();
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 65));
+    assert!(red_bases(&fx, &id).is_empty());
+    assert!(red_bases(&fx, &other).is_empty());
+}
+
+#[test]
+fn a_card_still_in_testing_keeps_its_red_bases_through_the_prune() {
+    let (fx, id, gh) = red_card(RED, "aaa");
+    gh.head(head_on_main("aaa"));
+    main_at(&fx, "b1");
+    fx.svc.sweep_github_ci_at(None, Utc::now());
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 5));
+    fx.svc.sweep_github_ci_at(None, later(RED_WAIT_SECS + 65));
+    assert_eq!(red_bases(&fx, &id), ["b1"]);
+}

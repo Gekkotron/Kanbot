@@ -9,6 +9,7 @@
 //! (`gh pr update-branch`, T-573), so CI runs on the new base; a green head then starts the
 //! auto review as usual. Re-running the old checks would test the old base again.
 
+use rusqlite::{Connection, params};
 use serde_json::Value;
 
 use super::queue::ReviewService;
@@ -24,7 +25,8 @@ pub const RED_SAID_KEY: &str = "builtin:review-ci-red-comment";
 /// How long a head stays red before the card says so.
 pub const RED_WAIT_SECS: i64 = 600;
 /// `rule_firings` key: the base-branch commits (the anchor) seen while the card waited on
-/// red CI. Cleared when its CI reads anything but red.
+/// red CI. Cleared when its CI reads anything but red, when the card starts a new stay in
+/// Testing, and by each GitHub sweep once the card is out of Testing or archived.
 pub const RED_BASE_KEY: &str = "builtin:review-ci-red-base";
 
 fn short(sha: &str) -> &str {
@@ -70,6 +72,28 @@ pub(super) fn failing_names(checks: &[Value]) -> Vec<String> {
     names
 }
 
+/// Drop the card's red-base rows recorded before its current stay in Testing began: a card
+/// that left Testing red and came back red compares with the base it sees now.
+fn forget_earlier_stays(tx: &Connection, task_id: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM rule_firings WHERE rule_key=?1 AND task_id=?2 \
+         AND fired_at < (SELECT moved_at FROM tasks WHERE id=?2)",
+        params![RED_BASE_KEY, task_id],
+    )?;
+    Ok(())
+}
+
+/// Drop the red-base rows of every card no longer waiting in Testing: gone, archived, or
+/// in another column (done, back to work).
+pub(super) fn prune_red_bases(tx: &Connection) -> Result<()> {
+    tx.execute(
+        "DELETE FROM rule_firings WHERE rule_key=?1 AND task_id NOT IN \
+         (SELECT id FROM tasks WHERE status='testing' AND archived_at IS NULL)",
+        params![RED_BASE_KEY],
+    )?;
+    Ok(())
+}
+
 impl ReviewService {
     /// The card has waited on red CI for its PR `url`, whose base branch is `base`: when
     /// that branch moved since the wait began, merge it into the PR once for that commit
@@ -93,6 +117,7 @@ impl ReviewService {
             }
         };
         let moved = self.store.write(|tx| {
+            forget_earlier_stays(tx, task_id)?;
             let seen = command_ops::firings(tx, RED_BASE_KEY, Some(task_id))?;
             if seen.iter().any(|(_, anchor, _)| *anchor == sha) {
                 return Ok(false);

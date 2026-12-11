@@ -3,7 +3,8 @@ use chrono::{DateTime, Duration, Utc};
 use super::*;
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::review::fixture::{Fx, Github, head_json};
-use crate::store::{history, settings as store_settings, task_ops};
+use crate::review::queue::Submitted;
+use crate::store::{command_ops, history, settings as store_settings, task_ops};
 
 const PASS: &str = r#"[{"name":"ci","state":"SUCCESS","bucket":"pass"}]"#;
 const LATER: &str = "the run asked to try again later (exit 75)";
@@ -244,4 +245,78 @@ fn a_project_that_turned_auto_merge_off_is_not_tried_again() {
     fx.auto_merge(true);
     assert!(again(&fx, 7200).is_empty(), "the pending retry was dropped");
     assert_eq!(autos(&fx, &id), 1);
+}
+
+fn retries_recorded(fx: &Fx, id: &str) -> Vec<String> {
+    fx.store
+        .read(|c| command_ops::firings(c, AGAIN_KEY, Some(id)))
+        .unwrap()
+        .into_iter()
+        .map(|(_, anchor, _)| anchor)
+        .collect()
+}
+
+#[test]
+fn a_crash_loop_that_spends_the_run_budget_announces_no_retry() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    // Each crash counts as a run: the first run and two retries spend the budget of 3.
+    for k in 1..AGAIN_MAX {
+        end(&fx, 4000 + k - 1, 1);
+        again(&fx, 0);
+        assert_eq!(
+            again(&fx, again_delay_secs(k) + 5),
+            std::slice::from_ref(&id)
+        );
+    }
+    end(&fx, 4000 + AGAIN_MAX - 1, 1);
+    again(&fx, 0);
+    assert!(again(&fx, again_delay_secs(AGAIN_MAX) + 5).is_empty());
+    assert_eq!(fx.task(&id).status, "blocked");
+    assert_eq!(autos(&fx, &id), AGAIN_MAX as usize);
+    let said = review_comments(&fx, &id);
+    assert_eq!(said.len(), AGAIN_MAX as usize - 1, "{said:?}");
+    assert!(!said.iter().any(|s| s.contains("(3 of 3)")), "{said:?}");
+    assert_eq!(retries_recorded(&fx, &id).len(), AGAIN_MAX as usize - 1);
+}
+
+#[test]
+fn only_a_submitted_retry_is_announced_and_uses_its_slot() {
+    let fx = Fx::new();
+    let (id, _gh) = fx.swept_card(PASS, "aaa");
+    let stay = fx.task(&id).moved_at;
+    for outcome in [
+        Submitted::AlreadyQueued,
+        Submitted::AlreadyRunning,
+        Submitted::MaxRuns(3),
+    ] {
+        assert!(
+            !fx.svc
+                .announce_retry(&id, &stay, 1, LATER, outcome)
+                .unwrap()
+        );
+    }
+    assert!(review_comments(&fx, &id).is_empty());
+    assert!(retries_recorded(&fx, &id).is_empty());
+    assert!(
+        fx.svc
+            .announce_retry(&id, &stay, 1, LATER, Submitted::Queued)
+            .unwrap()
+    );
+    assert!(
+        fx.svc
+            .announce_retry(&id, &stay, 2, LATER, Submitted::Started)
+            .unwrap()
+    );
+    assert_eq!(
+        review_comments(&fx, &id),
+        [
+            format!("review: trying again (1 of 3) after: {LATER}"),
+            format!("review: trying again (2 of 3) after: {LATER}")
+        ]
+    );
+    assert_eq!(
+        retries_recorded(&fx, &id),
+        [format!("{stay}#1"), format!("{stay}#2")]
+    );
 }

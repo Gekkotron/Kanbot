@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::auto::pr_url_for;
 use super::flow::EXIT_RETRY_LATER;
-use super::queue::ReviewService;
+use super::queue::{ReviewService, Submitted};
 use super::{Mode, REVIEW_KEY};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::provider::Provider;
@@ -262,8 +262,9 @@ impl ReviewService {
         Ok(false)
     }
 
-    /// Retry `k` of stay `stay`: record it (once), comment, forget the run and submit an
-    /// `auto` review with the reviewer of the run that ended.
+    /// Retry `k` of stay `stay`: forget the run and submit an `auto` review with the
+    /// reviewer of the run that ended. The retry is recorded and announced only when the
+    /// review was queued or started ([`Self::announce_retry`]).
     fn queue_again(&self, id: &str, stay: &str, k: u32, reason: &str) -> Result<bool> {
         let claimed = self.store.write(|tx| {
             let anchor = format!("{stay}#{k}");
@@ -279,8 +280,6 @@ impl ReviewService {
             if task.status != "testing" || task.moved_at != stay {
                 return Ok(None);
             }
-            command_ops::record_firing(tx, AGAIN_KEY, id, &anchor)?;
-            task_ops::comment(tx, id, &again_comment(k, reason), REVIEW_ACTOR)?;
             forget(tx, id)?;
             let reviewer = command_ops::last_reviewer(tx, REVIEW_KEY, id)?;
             Ok(Some((task, reviewer.as_deref().and_then(Provider::parse))))
@@ -288,8 +287,7 @@ impl ReviewService {
         let Some((task, reviewer)) = claimed else {
             return Ok(false);
         };
-        tracing::info!("review again: {id}: retry {k} of {AGAIN_MAX} after: {reason}");
-        self.submit_with_reviewer(
+        let outcome = self.submit_with_reviewer(
             id,
             &task.project_id,
             &task.title,
@@ -297,6 +295,29 @@ impl ReviewService {
             false,
             reviewer,
         )?;
+        self.announce_retry(id, stay, k, reason, outcome)
+    }
+
+    /// After the submit of retry `k`: a review queued or started records the retry and
+    /// says so on the card; `true` then. Any other outcome (a job queued meanwhile, a run
+    /// budget spent and the card Blocked) leaves no trace of the retry.
+    pub(super) fn announce_retry(
+        &self,
+        id: &str,
+        stay: &str,
+        k: u32,
+        reason: &str,
+        outcome: Submitted,
+    ) -> Result<bool> {
+        if !matches!(outcome, Submitted::Started | Submitted::Queued) {
+            tracing::info!("review again: {id}: retry {k} not submitted ({outcome:?})");
+            return Ok(false);
+        }
+        self.store.write(|tx| {
+            command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#{k}"))?;
+            task_ops::comment(tx, id, &again_comment(k, reason), REVIEW_ACTOR)
+        })?;
+        tracing::info!("review again: {id}: retry {k} of {AGAIN_MAX} after: {reason}");
         Ok(true)
     }
 }

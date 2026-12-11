@@ -721,7 +721,11 @@ parts come from variables, not constants:
     moved to <sha7>, but the PR branch could not be updated: <gh error>`. The new head's CI
     is watched as usual and a green head starts the auto review. Any state other than
     `failure` (and an unread one aside) drops the card's `builtin:review-ci-red-base` rows:
-    the next red wait compares with the base it sees then.
+    the next red wait compares with the base it sees then. So does a new stay in Testing
+    (T-575): rows recorded before the card's `moved_at` are dropped before the base is
+    compared, so a card that left Testing red and came back red only records its base. Each
+    GitHub sweep first deletes the `builtin:review-ci-red-base` rows of every card not in
+    `testing` or archived (done, back to work, gone).
   - `pending` for 1800 s on the same head -> comment `review: waiting, CI still pending after 30
     min: <names of the checks in bucket pending, ", " joined> (re-run it on GitHub, or click
     Review & merge)`, key `builtin:review-ci-pending-comment`, once per head.
@@ -1177,13 +1181,16 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     error waits) the first time it sees the row, records it (`builtin:review-again-head`,
     anchor = head sha), and reads it again when the retry is due. A different head drops the
     row: the run that failed was for another commit.
-  - Due: in one transaction, record `builtin:review-again` `<moved_at>#<k>` (an existing row
-    means another sweep did it: nothing), comment (actor `agent:review`) `review: trying again
-    (k of 3) after: <reason>`, drop the row, and read `command_runs.last_reviewer`. Then an
-    `auto` review is submitted with that reviewer (no run-budget reset, no
-    `builtin:review-auto` change). The reason is `the run asked to try again later (exit 75)`
+  - Due: in one transaction, check that no `builtin:review-again` `<moved_at>#<k>` row exists
+    and no review job of the card is queued or running (either means another sweep or a click
+    did it: nothing), drop the row, and read `command_runs.last_reviewer`. Then an `auto`
+    review is submitted with that reviewer (no run-budget reset, no `builtin:review-auto`
+    change). Only when that submit queues or starts the review (T-575) does the sweep record
+    `builtin:review-again` `<moved_at>#<k>` and comment (actor `agent:review`) `review: trying
+    again (k of 3) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
     or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
-    keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual.
+    keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
+    retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
   - With the 3 retries of the stay spent: comment once per stay (`builtin:review-again-gave-up`,
     anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
     click Review & merge to try again`, and drop the row.
