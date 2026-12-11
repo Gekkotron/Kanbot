@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card, start_forced};
-use super::{Ctx, PassResult, reconcile, refill, resume};
+use super::{Ctx, PassResult, reconcile, refill, resume, wake};
 use crate::domain::settings::Settings;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
@@ -187,10 +187,17 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         // The cap counts workers and reviews: the running reviews take their share.
         caps.total = (p.cap - running_reviews(ctx)).max(0);
     }
+    // Comments first: a person waits on them, and they take slots like any start.
+    let gates = wake::Gates {
+        caps: &caps,
+        high: &high,
+        hold: hold.as_deref(),
+    };
+    let wakes = wake::wake_for_comments(ctx, &projects, &gates);
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
-    let (mut started, mut skipped, mut error) = (Vec::new(), 0, None);
+    let (mut started, mut skipped, mut error) = (Vec::new(), 0, wakes.error.clone());
     for (cand, forced) in ordered(ctx, queue(&projects)) {
         if !forced && hold.is_some() {
             held += 1;
@@ -261,6 +268,11 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         hold.map(|h| (h, held)),
         pace.as_ref().map(|p| p.text.as_str()),
     );
+    let rest = match wakes.summary() {
+        Some(w) if rest == "nothing to start" => w,
+        Some(w) => format!("{w}; {rest}"),
+        None => rest,
+    };
     PassResult {
         result: with_refills(refill::summary(&refilled), rest),
         error,
@@ -285,3 +297,9 @@ mod tests;
 #[cfg(test)]
 #[path = "dispatch_usage_tests.rs"]
 mod usage_tests;
+#[cfg(test)]
+#[path = "dispatch_wake_route_tests.rs"]
+mod wake_route_tests;
+#[cfg(test)]
+#[path = "dispatch_wake_tests.rs"]
+mod wake_tests;

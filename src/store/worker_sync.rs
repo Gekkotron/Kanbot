@@ -28,6 +28,12 @@ pub struct SyncMemo {
     /// When the board's GitHub account was last found unable to see the card's repository
     /// (the PR lookup then runs hourly); cleared by a lookup that works.
     pub pr_denied: Option<String>,
+    /// History ids of the human comments that have not reached a worker yet, oldest first
+    /// (the intake queues them; the relay or a comment wake hands them over).
+    pub waiting: Vec<i64>,
+    /// Why the waiting comments wait, as last said on the card (`⏳ queued: ...`), so the
+    /// same reason is said once.
+    pub waiting_note: Option<String>,
 }
 
 /// A card's memo, if it has one.
@@ -35,7 +41,8 @@ pub fn get(conn: &Connection, task_id: &str) -> Result<Option<SyncMemo>> {
     let row = conn
         .query_row(
             "SELECT task_id, pushed, pushed_at, q_key, q_at, relayed, delivered, last_state, \
-             pr_url, pr_number, ci, resumed, pr_denied FROM worker_sync WHERE task_id=?1",
+             pr_url, pr_number, ci, resumed, pr_denied, waiting, waiting_note \
+             FROM worker_sync WHERE task_id=?1",
             [task_id],
             |r| {
                 Ok((
@@ -53,17 +60,42 @@ pub fn get(conn: &Connection, task_id: &str) -> Result<Option<SyncMemo>> {
                         ci: r.get(10)?,
                         resumed: r.get(11)?,
                         pr_denied: r.get(12)?,
+                        waiting: Vec::new(),
+                        waiting_note: r.get(14)?,
                     },
                     r.get::<_, String>(5)?,
+                    r.get::<_, String>(13)?,
                 ))
             },
         )
         .optional()?;
-    let Some((mut memo, relayed)) = row else {
+    let Some((mut memo, relayed, waiting)) = row else {
         return Ok(None);
     };
     memo.relayed = serde_json::from_str(&relayed)?;
+    memo.waiting = serde_json::from_str(&waiting)?;
     Ok(Some(memo))
+}
+
+/// The cards with human comments waiting for a worker, by card id.
+pub fn with_waiting(conn: &Connection) -> Result<Vec<String>> {
+    let mut st = conn.prepare(
+        "SELECT task_id FROM worker_sync WHERE waiting NOT IN ('', '[]') ORDER BY task_id",
+    )?;
+    let ids = st
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+/// Change a card's memo in place (a card without one starts from an empty memo).
+pub fn update(conn: &Connection, task_id: &str, change: impl FnOnce(&mut SyncMemo)) -> Result<()> {
+    let mut memo = get(conn, task_id)?.unwrap_or_else(|| SyncMemo {
+        task_id: task_id.into(),
+        ..Default::default()
+    });
+    change(&mut memo);
+    put(conn, &memo)
 }
 
 /// Insert or replace a card's memo.
@@ -93,8 +125,9 @@ fn upsert(conn: &Connection, m: &SyncMemo, replace: bool) -> Result<()> {
     conn.execute(
         &format!(
             "{verb} INTO worker_sync (task_id, pushed, pushed_at, q_key, q_at, relayed, \
-             delivered, last_state, pr_url, pr_number, ci, resumed, pr_denied) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+             delivered, last_state, pr_url, pr_number, ci, resumed, pr_denied, waiting, \
+             waiting_note) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
         ),
         params![
             m.task_id,
@@ -110,6 +143,8 @@ fn upsert(conn: &Connection, m: &SyncMemo, replace: bool) -> Result<()> {
             m.ci,
             m.resumed,
             m.pr_denied,
+            serde_json::to_string(&m.waiting)?,
+            m.waiting_note,
         ],
     )?;
     Ok(())
@@ -129,8 +164,28 @@ mod tests {
             pr_number: Some(12),
             resumed: Some("sleep".into()),
             pr_denied: Some("2026-12-10T10:00:00+00:00".into()),
+            waiting: vec![11, 12],
+            waiting_note: Some("worker caps full".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn cards_with_waiting_comments_are_listed() {
+        let (_dir, store) = temp_store();
+        add_task(&store, "T-001");
+        add_task(&store, "T-002");
+        store.write(|tx| put(tx, &memo())).unwrap();
+        store
+            .write(|tx| update(tx, "T-002", |m| m.pushed = Some("x".into())))
+            .unwrap();
+        assert_eq!(store.read(with_waiting).unwrap(), ["T-001"]);
+        store
+            .write(|tx| update(tx, "T-001", |m| m.waiting.clear()))
+            .unwrap();
+        assert!(store.read(with_waiting).unwrap().is_empty());
+        let kept = store.read(|c| get(c, "T-001")).unwrap().unwrap();
+        assert_eq!(kept.relayed, [3, 9], "update keeps the other fields");
     }
 
     #[test]

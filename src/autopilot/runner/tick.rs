@@ -103,15 +103,34 @@ impl Runner {
         Ok(format!("sync: {synced}; dispatch: {dispatched}"))
     }
 
+    /// The off pass, on the sync's schedule or when `asked`. `enabled`: the autopilot is on
+    /// but paused.
+    fn off_once(&self, enabled: bool, asked: bool) {
+        {
+            let mut st = lock(&self.state);
+            if !asked && st.next_off.is_some_and(|at| Instant::now() < at) {
+                return;
+            }
+            st.next_off = Some(Instant::now() + self.sync_every);
+        }
+        let pass = &self.off_pass;
+        if catch_unwind(AssertUnwindSafe(|| pass(enabled))).is_err() {
+            tracing::warn!("autopilot: the off pass panicked");
+        }
+    }
+
     /// One look at the settings and the clock: run what is due.
     pub fn tick(&self) {
         let s = self.settings();
         if !s.autopilot_enabled || s.automation_paused {
             lock(&self.state).next_sync = None;
             self.wanted.store(false, Ordering::SeqCst);
-            self.sync_wanted.store(false, Ordering::SeqCst);
+            // A comment asks for a sync: while off, the off pass notes it at once.
+            let asked = self.sync_wanted.swap(false, Ordering::SeqCst);
+            self.off_once(s.autopilot_enabled, asked);
             return;
         }
+        lock(&self.state).next_off = None;
         let due = lock(&self.state)
             .next_sync
             .is_none_or(|at| Instant::now() >= at);

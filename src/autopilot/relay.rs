@@ -10,7 +10,7 @@ use crate::domain::stopped::resumed_comment;
 use crate::ext::se::Se;
 use crate::store::worker_sync::SyncMemo;
 
-pub use crate::domain::question::{NOT_DELIVERED, SENT};
+pub use crate::domain::question::SENT;
 
 /// One answer to deliver.
 pub struct Answer<'a> {
@@ -32,8 +32,8 @@ pub struct Answer<'a> {
 }
 
 /// Send the text if the worker still waits on the same question or last message, then say
-/// so on the card. Returns whether it was sent. A resume alone that is no longer needed
-/// leaves no comment.
+/// so on the card. Returns whether it was sent. Text that is not sent leaves no comment:
+/// its comments wait for the worker's next idle (the caller queues them again).
 pub fn deliver(ctx: &Ctx, se: &Se, a: &Answer) -> Result<bool, String> {
     let again = se.agent(a.worktree, a.stored_target, a.label)?;
     let again_text = match &again {
@@ -62,6 +62,7 @@ pub fn deliver(ctx: &Ctx, se: &Se, a: &Answer) -> Result<bool, String> {
             m.relayed = memo.relayed;
             m.delivered = memo.delivered;
             m.resumed = memo.resumed;
+            m.waiting = memo.waiting;
         })
         .map_err(es)?;
         if let Some(error) = &a.send.resumed {
@@ -72,12 +73,13 @@ pub fn deliver(ctx: &Ctx, se: &Se, a: &Answer) -> Result<bool, String> {
         }
         return Ok(true);
     }
-    if a.send.message {
-        post_comment(ctx, a.task_id, NOT_DELIVERED)?;
-    }
     Ok(false)
 }
 
 #[cfg(test)]
 #[path = "relay_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "relay_queue_tests.rs"]
+mod queue_tests;

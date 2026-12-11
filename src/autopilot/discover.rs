@@ -138,6 +138,19 @@ pub fn discover(
     Ok(out)
 }
 
+/// `project` with its repo's real target branch. [`discover`] asks git for it only when
+/// the project has Approved cards; a start from another column (a comment start, A.1.8
+/// step 3) asks here.
+pub fn with_target(ctx: &Ctx, project: &ProjectInfo) -> ProjectInfo {
+    let mut p = project.clone();
+    if p.approved.is_empty()
+        && let Some(repo) = p.path.as_deref()
+    {
+        p.target = git::target_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(repo));
+    }
+    p
+}
+
 /// The high-priority projects that wait for a slot: Approved cards and a repo the
 /// autopilot can start on.
 pub fn high_candidates(projects: &[ProjectInfo]) -> Vec<String> {

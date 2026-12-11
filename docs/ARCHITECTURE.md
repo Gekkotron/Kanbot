@@ -141,6 +141,7 @@ src/
     glob.rs               sensitive-file globs of the auto-merge gate
     policy.rs             guard rails for AI agents, whatever the transport
     question.rs           QUESTION FOR HUMAN and the relayed answer
+    comment_route.rs      where a person's comment goes, and the texts that say so
     stopped.rs            API error stops, transient kinds
     transient.rs          one classifier of failure text: network, API outage, usage limit, permanent
     retry.rs              retry count and delays
@@ -241,6 +242,7 @@ src/
     pr.rs                 the one pr_url resolver
     pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
                           (the denial record the merged-PR sweep shares)
+    intake.rs             routes each new human comment once: queued, or noted
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -254,6 +256,8 @@ src/
     caps.rs               caps, pick order, hold rule
     refill.rs             auto-refill: agent-ready Backlog cards up to Approved
     forced.rs             forced start requests
+    wake.rs               comment wakes: a released worker back, or a new one, for a comment
+    wake_deliver.rs       the comment to the woken worker (send, or a new session)
     start.rs              claim, brief, create
     launch.rs             the two-step worker start
     model.rs              the worker's model from the card's size
@@ -415,8 +419,9 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
-  per-card sync memo.
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`,
+  `waiting` (JSON array: human comments not yet handed to a worker), `waiting_note`. This is
+  the per-card sync memo. The `meta` key `comment_cursor` is where the comment intake stopped.
 - `review_usage` (Kanbot, added to v14 later, `CREATE TABLE IF NOT EXISTS`): one row per
   claude call of the review runner: `id` INTEGER PK, `task_id` FK cascade (indexed), `ts`
   (indexed), `kind` (review|fix|merge), `round`, `model`, `input_tokens`, `output_tokens`,
@@ -552,6 +557,12 @@ one is active, it runs once more after it.
 
 Worker questions go to the card (relay in BEHAVIOR.md, A.1.4). Nothing answers them except
 the person who owns the board.
+
+A person's comment always reaches a worker (BEHAVIOR.md, A.1.4 and A.1.8, comment wakes): the
+sync's intake queues it on the card's memo; the relay hands it to a running worker at its next
+idle; the dispatcher wakes a released worker in its worktree (moving the card back to In
+progress) or starts a new one whose brief holds the comments, within the caps and holds.
+Cards in Backlog, Done, Cancelled, archived or excluded get a note instead.
 
 **Writes and status:**
 - Dispatcher writes use the actor `autopilot`; sync writes use `agent:kanban-sync`.

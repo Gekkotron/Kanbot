@@ -35,10 +35,41 @@ pub fn allocate_task_id(conn: &Connection) -> Result<String> {
     Ok(format_task_id(n))
 }
 
+/// The highest history id the comment intake has handled (Kanbot key `comment_cursor`,
+/// A.1.4); `None` before its first pass.
+pub fn comment_cursor(conn: &Connection) -> Result<Option<i64>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='comment_cursor'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.and_then(|v| v.trim().parse().ok()))
+}
+
+pub fn set_comment_cursor(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES ('comment_cursor', ?1) \
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [id.to_string()],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::testutil::temp_store;
+
+    #[test]
+    fn the_comment_cursor_starts_unset() {
+        let (_dir, store) = temp_store();
+        assert_eq!(store.read(comment_cursor).unwrap(), None);
+        store.write(|tx| set_comment_cursor(tx, 42)).unwrap();
+        store.write(|tx| set_comment_cursor(tx, 43)).unwrap();
+        assert_eq!(store.read(comment_cursor).unwrap(), Some(43));
+    }
 
     #[test]
     fn ids_come_from_the_global_counter() {
