@@ -19,6 +19,7 @@ fn env(dir: &Path) -> UpdateEnv {
         exe: Some(dir.join("bin/kanbot")),
         home: Some(dir.join("home")),
         path: "/usr/bin:/bin".into(),
+        commit: None,
     }
 }
 
@@ -265,4 +266,32 @@ fn run_state_words() {
     assert_eq!(RunState::Failed(Some(1)).exit_code(), Some(1));
     assert_eq!(RunState::Done.exit_code(), Some(0));
     assert_eq!(RunState::Running.exit_code(), None);
+}
+
+#[test]
+fn an_update_restarts_the_gap_and_a_failure_is_tied_to_its_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("logs/u.log");
+    let fake = FakeCmd::new();
+    fake.hold_detached();
+    let up = Updater::new(String::new());
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+    assert!(up.since_last(later) >= std::time::Duration::from_secs(3600));
+    assert!(!up.failed_on(Some("m1")));
+    let pid = up
+        .start_for(&fake, &test_plan(), &log, Some("m1".into()))
+        .unwrap();
+    assert!(up.since_last(std::time::Instant::now()) < std::time::Duration::from_secs(60));
+    // Still running: not a failure yet.
+    assert!(!up.failed_on(Some("m1")));
+    fake.release(pid, Some(1));
+    up.wait();
+    assert!(up.failed_on(Some("m1")));
+    assert!(!up.failed_on(Some("m2")));
+    assert!(!up.failed_on(None));
+    // A manual update aims at nothing in particular.
+    let pid = up.start(&fake, &test_plan(), &log).unwrap();
+    fake.release(pid, Some(1));
+    up.wait();
+    assert!(!up.failed_on(Some("m1")));
 }

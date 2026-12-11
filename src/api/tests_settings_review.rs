@@ -174,6 +174,7 @@ async fn the_plain_settings_route_is_unchanged() {
     assert_eq!(
         names,
         [
+            "auto_update",
             "autopilot_enabled",
             "max_load",
             "max_reviewers",

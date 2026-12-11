@@ -43,6 +43,7 @@ use tower_http::cors::{Any, CorsLayer};
 
 pub use actor::{ACTOR_HEADER, valid_actor};
 pub use errors::{ApiError, ApiResult};
+pub use system_update::auto_tick;
 
 use crate::autopilot::runner::Runner;
 use crate::config::{Config, env_var};

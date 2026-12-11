@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { updateSourceLine, updateOutcome, lastLogLine, UPDATE_ARM_MS } from "./update.js";
+import { updateSourceLine, updateOutcome, lastLogLine, behindLine, behindButton, UPDATE_ARM_MS } from "./update.js";
 
 test("updateSourceLine names the version and where the update comes from", () => {
   assert.equal(
@@ -60,4 +60,18 @@ test("updateOutcome reports an install that needs a manual restart", () => {
 
 test("the arm window is a few seconds", () => {
   assert.ok(UPDATE_ARM_MS >= 3000 && UPDATE_ARM_MS <= 10000);
+});
+
+test("behindLine counts the merged changes not running", () => {
+  assert.equal(behindLine({ behind: 30 }), "30 merged changes not running");
+  assert.equal(behindLine({ behind: 1 }), "1 merged change not running");
+  assert.equal(behindLine({ behind: 0 }), "");
+  assert.equal(behindLine({ behind: null, behind_error: "git fetch failed" }), "");
+  assert.equal(behindLine(null), "");
+});
+
+test("behindButton offers the update only when main is ahead", () => {
+  assert.equal(behindButton({ behind: 3 }), "3 merged changes not running \u2014 Update");
+  assert.equal(behindButton({ behind: 0 }), "");
+  assert.equal(behindButton(undefined), "");
 });
