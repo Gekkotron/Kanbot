@@ -100,7 +100,8 @@ export function pacingLine(u) {
   if (!f) return "";
   const parts = [];
   if (f.cap != null) {
-    parts.push(f.estimated ? `Pacing: ${f.cap} of ${f.of} agents may run`
+    const label = f.auto ? "Auto" : "Pacing";
+    parts.push(f.estimated ? `${label}: ${f.cap} of ${f.of} agents may run`
       : "Pacing: no estimate yet (no board agent has run since Kanbot started)");
   }
   if (f.five_hour) parts.push(`5-hour burn ${burnText(f.five_hour.burn)}%/h`);

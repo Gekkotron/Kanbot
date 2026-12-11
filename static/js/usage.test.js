@@ -153,3 +153,8 @@ test("meters: a hold label near an end of the bar is aligned to that end", () =>
   assert.match(html, /<span class="usage-meter__hold-label usage-meter__hold-label--end" style="left:98%">hold 98%<\/span>/);
   assert.match(html, /<span class="usage-meter__hold-label usage-meter__hold-label--start" style="left:10%">hold 10%<\/span>/);
 });
+
+test("pacingLine says Auto when auto agents are on", () => {
+  const u = { forecast: { cap: 6, of: 8, estimated: true, auto: true, five_hour: null } };
+  assert.equal(pacingLine(u), "Auto: 6 of 8 agents may run");
+});

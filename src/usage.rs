@@ -52,7 +52,7 @@ impl State {
     fn forecast(&self, s: &Settings, now: Instant, unix: i64) -> Option<Forecast> {
         self.fresh(now)?;
         self.forecaster
-            .forecast(&s.usage_limits(), s.max_workers_total, unix)
+            .forecast(&s.usage_limits(), s.agent_ceiling(), unix)
     }
 
     fn cap(&self, s: &Settings, total: i64, now: Instant, unix: i64) -> Option<PaceCap> {
@@ -146,6 +146,7 @@ fn forecast_json(f: &Forecast) -> Value {
             Kind::Week => "weekly",
         }),
         "estimated": f.estimated,
+        "auto": f.auto,
         "readings": f.readings.iter().map(|(at, pct)| json!({"at": iso(*at), "pct": round(*pct, 1)})).collect::<Vec<_>>(),
     })
 }
@@ -220,7 +221,7 @@ impl UsageGate {
                     reading: reading.clone(),
                     agents,
                 };
-                st.forecaster.record(sample, &limits, s.max_workers_total);
+                st.forecaster.record(sample, &limits, s.agent_ceiling());
                 st.reading = reading;
                 st.fetched = Some((now, unix));
                 st.error = None;
@@ -239,7 +240,7 @@ impl UsageGate {
             match &after.1 {
                 Some((_, text)) => tracing::info!("usage: {text}"),
                 None => {
-                    tracing::info!("usage: no agent cap, up to {} workers", s.max_workers_total)
+                    tracing::info!("usage: no agent cap, up to {} workers", s.agent_ceiling())
                 }
             }
         }
@@ -255,7 +256,7 @@ impl UsageGate {
             .fresh(now)
             .and_then(|r| usage::hold(r, &s.usage_limits(), unix));
         let cap = st
-            .cap(s, s.max_workers_total, now, unix)
+            .cap(s, s.agent_ceiling(), now, unix)
             .map(|c| (c.cap, c.text));
         Sig(hold, cap)
     }
@@ -282,7 +283,7 @@ impl UsageGate {
     /// Whether `agents` (workers and reviews running) already fill the cap, so a review
     /// waits; no read happens here.
     pub fn full(&self, s: &Settings, agents: i64) -> bool {
-        self.cap(s, s.max_workers_total)
+        self.cap(s, s.agent_ceiling())
             .is_some_and(|c| agents >= c.cap)
     }
 
@@ -296,7 +297,7 @@ impl UsageGate {
         let st = self.lock();
         let r = st.fresh(now);
         let win = |w: Option<&Window>| w.map_or(Value::Null, |w| window_json(w, unix));
-        let cap = st.cap(s, s.max_workers_total, now, unix);
+        let cap = st.cap(s, s.agent_ceiling(), now, unix);
         let forecast = st.forecast(s, now, unix);
         json!({
             "five_hour": win(r.and_then(|r| r.five_hour.as_ref())),
@@ -311,7 +312,12 @@ impl UsageGate {
             "forecast": forecast.as_ref().map_or(Value::Null, forecast_json),
             "error": st.error,
             "checked_at": st.fetched.map_or(Value::Null, |(_, u)| iso(u)),
-            "limits": {"hold_5h": l.hold_5h, "hold_week": l.hold_week, "pace": l.pace},
+            "limits": {
+                "hold_5h": l.hold_5h,
+                "hold_week": l.hold_week,
+                "pace": l.pace,
+                "auto": l.start.is_some(),
+            },
         })
     }
 }

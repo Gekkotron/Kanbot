@@ -36,6 +36,8 @@ pub fn settings_public(s: &Settings, load: &LoadGate) -> Value {
         "usage_pace": s.usage_pace,
         "autopilot_enabled": s.autopilot_enabled,
         "auto_update": s.auto_update,
+        "auto_agents": s.auto_agents,
+        "auto_agents_max": s.auto_agents_max,
     })
 }
 
@@ -61,7 +63,12 @@ struct SettingsUpdate {
     usage_pace: Option<bool>,
     autopilot_enabled: Option<bool>,
     auto_update: Option<bool>,
+    auto_agents: Option<bool>,
+    auto_agents_max: Option<i64>,
 }
+
+/// The highest `auto_agents_max` accepted.
+pub const AUTO_AGENTS_LIMIT: i64 = 50;
 
 #[utoipa::path(patch, path = "/api/settings", responses((status = 200, description = "The new settings"), (status = 403, description = "An agent changing auto_update")))]
 pub async fn patch_settings(
@@ -89,6 +96,9 @@ pub async fn patch_settings(
     }
     if let Some(v) = req.max_load {
         check_range("body", "max_load", v, 0, MAX_LOAD_LIMIT)?;
+    }
+    if let Some(v) = req.auto_agents_max {
+        check_range("body", "auto_agents_max", v, 1, AUTO_AGENTS_LIMIT)?;
     }
     for (name, v) in [
         ("usage_hold_5h", req.usage_hold_5h),
@@ -125,6 +135,12 @@ pub async fn patch_settings(
             if let Some(on) = req.auto_update {
                 values.push(("auto_update", i64::from(on)));
             }
+            if let Some(on) = req.auto_agents {
+                values.push(("auto_agents", i64::from(on)));
+            }
+            if let Some(n) = req.auto_agents_max {
+                values.push(("auto_agents_max", n));
+            }
             let after = st.store.write(|tx| {
                 store_settings::update_settings(tx, &values)?;
                 store_settings::current(tx)
@@ -139,14 +155,19 @@ pub async fn patch_settings(
                 st.load.check(&after);
             }
             let usage_changed = after.usage_limits() != before.usage_limits();
+            // The auto ceiling moves the cap's "of" even when the limits stay the same.
+            let auto_changed = after.auto_agents != before.auto_agents
+                || after.auto_agents_max != before.auto_agents_max;
             let caps_changed = after.max_workers_total != before.max_workers_total
                 || after.max_workers_per_project != before.max_workers_per_project
                 || load_changed
-                || usage_changed;
+                || usage_changed
+                || auto_changed;
             if turned_on || caps_changed {
                 st.hooks.wake_dispatcher();
             }
             if usage_changed
+                || auto_changed
                 || req
                     .autopilot_enabled
                     .is_some_and(|on| on != before.autopilot_enabled)

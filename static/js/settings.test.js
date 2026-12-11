@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autopilotLine, autopilotErrors, runNowMessage, limitError, runAutopilotNow } from "./settings.js";
+import { autopilotLine, autopilotErrors, runNowMessage, limitError, runAutopilotNow, autoAgentsHidden } from "./settings.js";
 
 test("autopilotLine says never until a pass has run", () => {
   assert.equal(autopilotLine(null), "never");
@@ -78,4 +78,17 @@ test("Run now waits for the pass without a time limit", async (t) => {
   const run = calls.find((c) => c.path === "/api/autopilot/run");
   assert.ok(run);
   assert.equal(run.opts.signal, undefined);
+});
+
+test("auto agents accept a ceiling from 1 to 50", () => {
+  assert.equal(limitError("auto_agents_max", 1), "");
+  assert.equal(limitError("auto_agents_max", 50), "");
+  assert.equal(limitError("auto_agents_max", 51), "Auto agents: a whole number from 1 to 50");
+  assert.equal(limitError("auto_agents_max", 0), "Auto agents: a whole number from 1 to 50");
+  assert.equal(limitError("auto_agents_max", 2.5), "Auto agents: a whole number from 1 to 50");
+});
+
+test("auto agents hide the limits they replace", () => {
+  assert.deepEqual(autoAgentsHidden(true), ["#s-max-total", "#s-max-per-project", "#s-usage-pace"]);
+  assert.deepEqual(autoAgentsHidden(false), []);
 });
