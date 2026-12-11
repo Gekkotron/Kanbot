@@ -268,10 +268,9 @@ interactive session must move the card out of Blocked, or a person must click Re
                     command_ops::bump_runs(tx, REVIEW_KEY, task_id, -1)?;
                 }
                 command_ops::set_rc(tx, REVIEW_KEY, task_id, rc)?;
-                // The A.2.8 retry runs after the row is gone and reuses it.
+                // The A.2.8 retries run after the row is gone: they reuse it and the end.
                 let reviewer = reviewer.map(Provider::as_str);
                 command_ops::set_reviewer(tx, REVIEW_KEY, task_id, reviewer)?;
-                // An auto run that asked to try later or crashed is tried again (A.2.8).
                 self.note_run_end(tx, task_id, job.as_ref(), rc)?;
                 command_ops::delete_job(tx, REVIEW_KEY, task_id)?;
                 Ok(pid)
