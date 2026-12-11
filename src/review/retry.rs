@@ -4,7 +4,8 @@
 //! GitHub network error outlasted the `gh` retries, the card goes back to Testing with a
 //! new review after a growing delay. A timeout or a permanent checkout failure is retried at
 //! most [`MAX_RETRIES`] times per episode; a recoverable block (network error, runner outage)
-//! never gives up, and says every 6 h that it is still failing. An episode ends when a person or a worker moves the card to Testing.
+//! never gives up, and says every 6 h that it is still failing. An episode ends when a
+//! person or a worker moves the card to Testing.
 
 use chrono::{DateTime, Utc};
 
@@ -68,12 +69,15 @@ pub(super) fn retry_comment(reason: &str, attempt: u32, capped: bool) -> String 
 /// What waiting can do for a block: a network error or a runner outage is recoverable, a
 /// timeout or a checkout failure that is not a network one is not.
 fn block_class(comment: &str) -> Class {
-    if comment.starts_with(NETWORK_BLOCK) {
-        Class::Network
+    if let Some(rest) = comment.strip_prefix(NETWORK_BLOCK) {
+        match classify(rest) {
+            f if f.class == Class::Permanent && f.kind == "unknown" => Class::Network,
+            f => f.class,
+        }
     } else if comment.starts_with(NO_RUNNER_BLOCK) {
         Class::ApiOutage
     } else if comment.starts_with(CHECKOUT_BLOCK_PREFIX) {
-        classify(comment).class
+        classify(comment.trim_start_matches(BLOCK_PREFIX)).class
     } else {
         Class::Permanent
     }
@@ -148,7 +152,7 @@ pub(super) fn plan(rows: &[HistoryRow], now: DateTime<Utc>) -> Plan {
 }
 
 /// The "still failing" comment of an uncapped episode: after a retry, when its first block
-/// is six hours old and neither a note nor a retry was posted in the last six hours.
+/// is six hours old and no note was posted in the last six hours.
 fn still_failing_note(
     rows: &[HistoryRow],
     episode_start: i64,
@@ -167,7 +171,8 @@ fn still_failing_note(
     }
     let said_lately = rows.iter().any(|r| {
         r.actor == REVIEW_ACTOR
-            && (starts_with(r, STILL_FAILING_PREFIX) || starts_with(r, RETRY_PREFIX))
+            && r.id > episode_start
+            && starts_with(r, STILL_FAILING_PREFIX)
             && parse_iso(&r.ts).is_some_and(|t| (now - t).num_seconds() < STILL_FAILING_SECS)
     });
     if said_lately {

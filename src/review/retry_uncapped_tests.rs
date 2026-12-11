@@ -182,3 +182,64 @@ fn a_network_block_is_moved_back_to_testing_a_seventh_time() {
         )
     );
 }
+
+#[test]
+fn a_network_block_is_classified_by_its_text() {
+    let http_503 = "review: network error: gh pr view failed: HTTP 503: service unavailable";
+    assert_eq!(block_class(http_503), Class::ApiOutage);
+    let unknown = "review: network error: error connecting to api.github.com";
+    assert_eq!(block_class(unknown), Class::Network);
+    let auth = "review: network error: HTTP 401: Bad credentials";
+    assert_eq!(block_class(auth), Class::Permanent);
+    let rows = episode(5, auth, t0() + Duration::minutes(8));
+    assert!(matches!(
+        plan(&rows, t0() + Duration::minutes(9)),
+        Plan::GiveUp { .. }
+    ));
+}
+
+/// Hourly retries (each a `review: retrying` comment) never hide the six-hourly note.
+#[test]
+fn hourly_retries_do_not_suppress_the_note() {
+    let hourly = |hours: i64, notes: &[i64]| {
+        let mut v = vec![row(1, t0(), "move", Some("blocked"), NETWORK)];
+        let mut id = 2;
+        for h in 1..=hours {
+            let at = t0() + Duration::hours(h);
+            v.push(row(
+                id,
+                at,
+                "move",
+                Some("testing"),
+                &retry_comment("x", 1, false),
+            ));
+            v.push(row(id + 1, at, "move", Some("blocked"), NETWORK));
+            id += 2;
+        }
+        for m in notes {
+            let at = t0() + Duration::minutes(*m);
+            v.push(row(
+                id,
+                at,
+                "comment",
+                None,
+                "↻ still failing: network error",
+            ));
+            id += 1;
+        }
+        v
+    };
+    let noted = |rows: &[HistoryRow], mins: i64| {
+        matches!(
+            plan(rows, t0() + Duration::minutes(mins)),
+            Plan::Retry { note: Some(_), .. }
+        )
+    };
+    // Sweep at 5h05: too early. At 6h05: the note. With it posted, nothing at 7h05.
+    assert!(!noted(&hourly(5, &[]), 5 * 60 + 5));
+    assert!(noted(&hourly(6, &[]), 6 * 60 + 5));
+    assert!(!noted(&hourly(7, &[6 * 60 + 5]), 7 * 60 + 5));
+    // Six hours after that note, the next one.
+    assert!(!noted(&hourly(12, &[6 * 60 + 5]), 12 * 60 + 4));
+    assert!(noted(&hourly(12, &[6 * 60 + 5]), 12 * 60 + 6));
+}
