@@ -220,6 +220,20 @@
 .usage-meter__hold-label--start { transform: translateX(-1px); }
 .usage-meter__status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .usage-meter__status::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--meter); }
+/* The 5-hour chart (T-636): the readings in the meter's color, the even pace dashed. */
+.usage-chart { width: 100%; height: auto; display: block; margin-top: 6px; overflow: visible; }
+.usage-chart__grid { stroke: color-mix(in srgb, var(--muted) 22%, transparent); stroke-width: 1; }
+.usage-chart__base { stroke: color-mix(in srgb, var(--muted) 45%, transparent); stroke-width: 1; }
+.usage-chart__tick, .usage-chart__pace-label { fill: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; }
+.usage-chart__area { fill: color-mix(in srgb, var(--meter) 16%, transparent); }
+.usage-chart__line { fill: none; stroke: var(--meter); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.usage-chart__pace { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; }
+.usage-chart__now, .usage-chart__tip circle { fill: var(--meter); stroke: var(--card-bg); stroke-width: 2; }
+.usage-chart__hit rect { fill: transparent; pointer-events: all; }
+.usage-chart__tip { visibility: hidden; pointer-events: none; }
+.usage-chart__hit:hover .usage-chart__tip { visibility: visible; }
+.usage-chart__tip line { stroke: var(--muted); stroke-width: 1; }
+.usage-chart__tip text { fill: var(--text); font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--card-bg); stroke-width: 3px; }
 .usage-pacing { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--card-line, rgba(127, 127, 127, 0.3)); color: var(--muted); font-size: 12px; text-wrap: pretty; }
 .usage-pacing__burn { white-space: nowrap; }
 .agents__error { color: var(--red); font-size: 12px; word-break: break-word; }

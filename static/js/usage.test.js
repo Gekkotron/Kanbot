@@ -131,6 +131,15 @@ test("meters: both windows, escaped, positions in percent", () => {
   assert.match(html, /<strong>45%<\/strong> now<\/span>/);
 });
 
+test("meters: the 5-hour meter carries the chart of its readings, the week none", () => {
+  const start = new Date(2026, 11, 10, 15, 30, 0).getTime(); // 5 h before the reset
+  const readings = [0, 3600e3].map((d, i) => ({ at: new Date(start + d).toISOString(), pct: i * 10 }));
+  const html = usageMeters(usage({ readings }), now);
+  assert.match(html, /^<div class="usage-meters"><div class="usage-meter usage-meter--ok">.*<\/div><svg class="usage-chart" [^]*<\/svg><\/div><div class="usage-meter">/);
+  assert.equal(html.match(/<svg/g).length, 1);
+  assert.doesNotMatch(usageMeters(usage(), now), /<svg/);
+});
+
 test("meters: nothing without a window", () => {
   assert.equal(usageMeters(null, now), "");
   assert.equal(usageMeters({ five_hour: null, week: null, error: "x" }, now), "");
