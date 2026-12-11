@@ -15,6 +15,8 @@ use crate::domain::time::parse_iso;
 use crate::ext::cmd::CmdOutput;
 use crate::store::{recovery, task_ops, workers};
 
+type Hook = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+
 const SOCKET: &str = "could not configure socket: Invalid argument (os error 22)";
 
 struct Board {
@@ -23,7 +25,7 @@ struct Board {
     /// Whether `se worktree create` works yet.
     up: Arc<AtomicBool>,
     /// Runs when `se worktree create` is called (a person acting meanwhile).
-    on_create: Arc<Mutex<Option<Box<dyn Fn() + Send>>>>,
+    on_create: Hook,
     /// Whether `se layout run` works.
     launch: Arc<AtomicBool>,
     /// What a failing create says: the exit code and the text.
@@ -43,7 +45,7 @@ fn board() -> Board {
     );
     let up = Arc::new(AtomicBool::new(false));
     let error = Arc::new(Mutex::new((1, SOCKET.to_string())));
-    let on_create: Arc<Mutex<Option<Box<dyn Fn() + Send>>>> = Arc::default();
+    let on_create: Hook = Arc::default();
     let (flag, wt, err) = (up.clone(), f.dir.path().join("wt-ok"), error.clone());
     let hook = on_create.clone();
     f.fake.on_fn("/fake/bin/se worktree create", move |_| {
