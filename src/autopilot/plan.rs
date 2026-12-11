@@ -6,8 +6,7 @@ use serde_json::json;
 use super::config::HEARTBEAT_SECS;
 use crate::domain::agent::AGENT_DETAIL_MAX;
 use crate::domain::question::{
-    MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, extract_question, question_key, relay_text,
-    sha1_hex,
+    MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, extract_question, question_key, sha1_hex,
 };
 use crate::domain::stopped::transient_kind;
 pub use crate::domain::stopped::{RESUME_PROMPT, api_error};
@@ -52,8 +51,9 @@ pub struct Snapshot {
     pub pr_url: Option<String>,
     pub pr_number: Option<i64>,
     pub ci: String,
-    /// The card's newest history rows (read only while the worker waits).
-    pub history: Vec<HistoryRow>,
+    /// The human comments queued for the worker (the memo's `waiting`), oldest first; read
+    /// only while the worker waits.
+    pub pending: Vec<HistoryRow>,
     /// The worker's whole last message: it keys the waiting episode.
     pub last_text: Option<String>,
     /// The worker row is still `running` (not released): only then is it resumed or sent
@@ -98,6 +98,8 @@ pub struct Send {
     pub message: bool,
     /// It resumes a worker stopped on this error line: `↻ resumed after: <line>` once sent.
     pub resumed: Option<String>,
+    /// The history ids of the comments it carries: they wait again if it is not sent.
+    pub ids: Vec<i64>,
 }
 
 fn cap_detail(text: &str) -> String {
@@ -139,7 +141,12 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
             send: None,
             sent: None,
             notify: None,
-            memo: empty,
+            // Comments still waiting are for the comment wakes to note (A.1.8).
+            memo: SyncMemo {
+                waiting: memo.waiting.clone(),
+                waiting_note: memo.waiting_note.clone(),
+                ..empty
+            },
         };
     }
     let mut m = memo.clone();
@@ -216,9 +223,10 @@ pub fn record_push(m: &mut SyncMemo, put: &StatusPut, now: &str) {
 }
 
 /// A worker that waits: on a question, or idle (finished, or stopped on an error). One
-/// episode per last message: a question is commented once, the human's comments since the
-/// episode began are sent once, and a worker stopped by a transient error is resumed once
-/// per kind of error in a row. Comments and resumes go only to a running worker.
+/// episode per last message: a question is commented once, the human's queued comments
+/// (whenever they were written, even while it worked) are sent once, and a worker stopped
+/// by a transient error is resumed once per kind of error in a row. Comments and resumes go
+/// only to a running worker; a released worker still gets the answer to its question.
 fn plan_waiting(
     snap: &Snapshot,
     question: Option<&str>,
@@ -248,11 +256,25 @@ fn plan_waiting(
     if question.is_none() && !snap.running {
         return None;
     }
+    // A queued comment that is no longer on the card (deleted) waits for nothing.
+    m.waiting
+        .retain(|id| snap.pending.iter().any(|r| r.id == *id));
     let mut message = None;
-    if !m.delivered
-        && let Some((text, ids)) = relay_text(&snap.history, m.q_at.as_deref(), &m.relayed)
-    {
-        m.relayed.extend(ids);
+    let mut ids: Vec<i64> = Vec::new();
+    if !m.delivered && !m.waiting.is_empty() {
+        let rows: Vec<&HistoryRow> = snap
+            .pending
+            .iter()
+            .filter(|r| m.waiting.contains(&r.id))
+            .collect();
+        ids = rows.iter().map(|r| r.id).collect();
+        let text = rows
+            .iter()
+            .map(|r| r.comment.clone().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        m.relayed.extend(&ids);
+        m.waiting.retain(|id| !ids.contains(id));
         m.delivered = true;
         message = Some(text);
     }
@@ -272,6 +294,7 @@ fn plan_waiting(
         text,
         message: message.is_some(),
         resumed: resume.map(str::to_string),
+        ids,
     })
 }
 

@@ -95,13 +95,15 @@ Kanbot-specific behavior in one place:
   `{"type":"autopilot"}`. Changing `max_reviewers` updates the review limit and drains the queue.
 
 ### A.1.2 Runner schedule
-- Sync every 60 s. Loop poll granularity 0.5 s. A person's comment on a card whose worker
-  waits brings the next sync forward (`wake_sync`, see B.2.5): it runs at the next look, and a
-  wake that arrives while a sync runs makes one more run after it. A wake while the autopilot is
-  off or paused is forgotten.
+- Sync every 60 s. Loop poll granularity 0.5 s. A person's comment (actor `user`) brings the
+  next sync forward (`wake_sync`, see B.2.5): it runs at the next look, and a wake that arrives
+  while a sync runs makes one more run after it. (Kanbot, T-589: any person's comment; before,
+  only one on a card whose worker waited.)
 - While `autopilot_enabled` is false (or `automation_paused` is set), the sync and the
   dispatcher do nothing, and the next sync is due immediately once it is enabled again. When
-  enabled and due, a pass runs unless that kind is already running.
+  enabled and due, a pass runs unless that kind is already running. Kanbot (T-589): meanwhile
+  the comment intake (A.1.4) alone still runs, every 60 s and at once on a `wake_sync`, so a
+  person's comment is noted as `the autopilot is off` / `automation is paused` right away.
 - Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
   (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
   (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
@@ -130,8 +132,10 @@ Order:
 1. Preflight (else return `"skip: board or super.engineering not reachable (...)"`): the
    project list is readable (5 s timeout) and `se agents list --worktree <root> --output json`
    returns a JSON object (any JSON, even an error, passes).
-2. Re-open (A.1.6) the workers whose card came back to work, then `run_once`: for every
-   tracked card -> `_process` (so a re-opened worker gets the relay in the same pass).
+2. Kanbot (T-589): the comment intake (A.1.4) routes the new human comments, in one
+   transaction (a failure is logged and the pass goes on). Then re-open (A.1.6) the workers
+   whose card came back to work, then `run_once`: for every tracked card -> `_process` (so a
+   re-opened worker gets the relay in the same pass).
 3. `release_finished`.
 4. `cleanup_released` (failures logged, appended to the message, never fatal).
 5. Result string: `"synced N card(s)"` + `"; M failed (first: T-1: <error>)"` + `"; re-opened T-1, ..."` + `"; released T-1 (done), ..."` + `"; worktrees T-1 (deleted), ..."`.
@@ -197,7 +201,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    check value = first non-empty of `conclusion`, `state`, `status`, uppercased; any in
    {FAILURE, ERROR, CANCELLED, TIMED_OUT} -> `failure`; all in {SUCCESS, SKIPPED, NEUTRAL} ->
    `success`; else `pending`.
-7. If state is question or idle: load the card history (`limit=100`, `.items[]`).
+7. If state is question or idle and the memo has `waiting` comments: load those comments (the
+   card's `user` comment rows whose ids are in `waiting`). (Kanbot, T-589; agent-kanban loaded
+   the newest 100 history rows.)
 8. Plan (pure `plan_card`), memo per card in `worker_sync` (see A.1.5).
    - Status payload `PUT /api/tasks/{id}/agent-status`: `{"state","detail","worktree","pr_url","pr_number","ci"}`;
      `detail` = question capped to 2000 chars (`text[:1999]+"…"`) only when state==question,
@@ -214,12 +220,15 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    with the same extracted question (for an idle worker: still `idle` with the same last
    message, i.e. sha1 == q_key), then `se agent send --worktree <wt> --to id:<tid> --prompt
    <text> --output json` (not_found => false); success -> persist
-   q_key,q_at,relayed,delivered,resumed, comment `"↻ resumed after: <error line>"` if it was a
+   q_key,q_at,relayed,delivered,resumed,waiting, comment `"↻ resumed after: <error line>"` if it was a
    resume and `"↪ sent to the worker"` if it carried comments, then PUT the status again as
    `working` with no detail (the worker is busy with the text; the memo records that push and
-   `last_state=working`, so the card leaves `question` in this pass, not the next); else, if it
-   carried comments, comment `"not delivered: the worker is no longer waiting"` (a resume alone
-   that is no longer needed says nothing, and the status stays as read).
+   `last_state=working`, so the card leaves `question` in this pass, not the next); else the
+   comments it carried go back to `waiting` (out of `relayed`, `delivered=false`) and go out at
+   the worker's next idle, with no comment now; a resume alone that is no longer needed says
+   nothing either, and the status stays as read. (Kanbot, T-589: agent-kanban commented `"not
+   delivered: the worker is no longer waiting"` and dropped the comments. That text is no
+   longer written; rows of it still count in A.1.8 step 5.)
 
 ### A.1.4 Worker question relay
 - Marker: line starting with `QUESTION FOR HUMAN:` (case-sensitive, at line start).
@@ -230,17 +239,44 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   interactive question tool); the answer arrives as the next message.
 - Episode key `q_key = sha1(last_text or question)`. New key => comment `"❓ Worker asks:
   {question}\n\nReply in a comment to answer."` and memo `q_at=now, relayed=[], delivered=false`.
-- Answer detection (`relay_text`): history rows with `action=="comment"`, `actor=="user"`
-  (exact string; agent and automation comments never count), `id` not in memo.relayed, `ts >
-  q_at`; sorted by (ts,id); texts joined with `"\n\n"`. Sent once per episode (`delivered`
-  latch) as `"Answer from the human (via the board) to your question: " + text`.
+- **Comment intake** (Kanbot, T-589; `src/autopilot/intake.rs`, rules in
+  `src/domain/comment_route.rs`; sync step 2, and while the autopilot is off or paused, A.1.2).
+  It reads the history rows with `action=="comment"` and `actor=="user"` (exact string; agent
+  and automation comments never count) whose id is greater than the `meta` key
+  `comment_cursor`, and routes each card's batch once, in one transaction that also moves the
+  cursor to the last id. Its first run only sets the cursor to the newest history id: comments
+  made before it are left alone. Per card, in order:
+  - archived card: note `the card is archived`; card in Backlog, Done or Cancelled: note `the
+    card is in Backlog` (`Done`, `Cancelled`); project excluded from the autopilot
+    (`KANBAN_AUTOPILOT_EXCLUDE`), archived or gone: note `its project is not run by the
+    autopilot`;
+  - card in Approved: nothing (the worker the queue starts reads it in its brief, A.1.8);
+  - the card's newest `workers` row is `running`: queued for the relay, even while the
+    autopilot is off (it goes out once the sync runs again);
+  - card assigned to `user` (any case; a step only a person does, as for the auto-refill):
+    note `the card is assigned to a person`;
+  - autopilot off or paused: note `the autopilot is off` / `automation is paused`;
+  - otherwise (Analyst, In progress, Testing, UAT, Blocked): queued for a comment wake (A.1.8).
+  Queued = the ids are appended to the card's memo `waiting`. A note is one comment per card
+  and batch, actor `agent:kanban-sync`: `"💬 noted, no worker woken: <why>"`.
+- Answer detection: the card's `user` comments whose ids are in memo `waiting`, sorted by id,
+  texts joined with `"\n\n"`, whenever they were written (so a comment written while the worker
+  worked reaches it at its next idle; agent-kanban took only those with `ts > q_at` and so lost
+  them). Sent once per episode (`delivered` latch) as `"Answer from the human (via the board)
+  to your question: " + text`; sent ids leave `waiting` and join `relayed`. A waiting id no
+  longer on the card is dropped. (`relay_text`, the `ts > q_at` rule, is still how A.1.8 step 5
+  finds the answer to a lost worker's question.)
 - An idle worker (finished or stopped on an error) also waits: the same episode rule applies
   with `q_key = sha1(last_text)` (sha1 of "" when empty) and no comment when it starts; q_at is
-  when the sync first saw that last message. Human comments after q_at (same `relay_text`
-  rule) are sent once per episode as `"Message from the human (via the board): " + text`.
-  Only to a worker whose `workers` row is `running` (a released worker's tab gets nothing; a
-  question is still relayed as above). A person moving the card back to work re-opens the row
-  (A.1.6), so comments made after that reach the worker again.
+  when the sync first saw that last message. The waiting comments are sent once per episode as
+  `"Message from the human (via the board): " + text`. Only to a worker whose `workers` row is
+  `running` (a released worker's tab gets nothing from the relay; a question is still relayed
+  as above): a released worker's comments wait for a comment wake (A.1.8). A person moving the
+  card back to work re-opens the row (A.1.6), so the relay reaches the worker again.
+- Each human comment gets one machine comment saying what happened to it: `↪ sent to the
+  worker`, a wake's `↺ worker woken in …` or `▶ new worker started for your comment` (A.1.8), or
+  a `💬 noted` note. A comment that has to wait for the caps, a hold or a project problem gets
+  at most one `⏳ queued: …` before that. No comment is relayed twice.
 - Leaving the question and idle states (working, approval, unknown) resets
   q_key/q_at/delivered, except for `gone`: a worker that is gone keeps its episode, because
   super.engineering may bring the same conversation back (after a restart, once its tab is
@@ -287,7 +323,12 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   `pr_number`, `ci`, `resumed` (kind of the transient error last resumed after; added to the v14
   table later, idempotently and without a version bump, so a v14 file from an older kanbot
   gains it on open), `pr_denied` (when the board's GitHub account was last found unable to see
-  the card's repository, A.1.3 step 5; added the same way).
+  the card's repository, A.1.3 step 5; added the same way), `waiting` (Kanbot, T-589: JSON array
+  of the history ids of human comments not yet handed to a worker, A.1.4; `TEXT NOT NULL
+  DEFAULT '[]'`, added the same way), `waiting_note` (why they wait, set once the `⏳ queued`
+  comment was posted; added the same way).
+- `meta` key `comment_cursor` (Kanbot, T-589): the highest history id the comment intake has
+  routed (A.1.4). An older server ignores it.
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
@@ -408,7 +449,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   then counts as running again: the relay sends it the person's comments (A.1.4), and a lost
   agent is resumed in the same worktree and branch (A.1.8 step 5), so its PR stays the same.
   A row released `cancelled`, or by the autopilot, or whose worktree was cleaned up or closed
-  stays released: moving such a card to Approved starts a new worker.
+  stays released: moving such a card to Approved starts a new worker, and a person's comment on
+  it wakes or starts one (A.1.8, comment wakes).
 
 ### A.1.7 Worktree cleanup (runs each sync after release)
 Pending entries: worker rows with `worktree` and `state != running` and (`worktree_cleanup`
@@ -496,7 +538,7 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    order); a run with nothing else to report says only that part. With `auto_refill`
    off (the default) nothing here happens and Backlog -> Approved stays a person's move.
 
-   Then the **queue**: Approved cards in pick order (A.1.6). Claim each if the caps and the
+   Then the **comment wakes** (below), then the **queue**: Approved cards in pick order (A.1.6). Claim each if the caps and the
    hold rule allow; otherwise skip the rest of that project, or stop at the total cap. While the load
    hold or the usage hold is on (A.1.6) no card is claimed; the usage gate's agent cap lowers
    the total cap of the run (less the running reviews). Forced cards
@@ -622,6 +664,53 @@ make it wait.
   card stays in the normal queue.
 - No MCP tool: the 16 tools are unchanged.
 
+**Comment wakes** (Kanbot, T-589; `src/autopilot/wake.rs`, `wake_deliver.rs`). Each run, after
+the auto-refill and before the queue, every card whose memo has `waiting` comments (A.1.4) and
+whose newest `workers` row is not `running` (a running one is the relay's) is handled, in card
+id order. Writes use the actor `autopilot`.
+- The card is read again and routed as by the intake: a card now archived, closed, in Backlog or
+  of a project the run does not know (excluded or archived) gets the `💬 noted, no worker woken:
+  <why>` note and its comments are forgotten; a card now in Approved forgets them (its brief
+  carries them).
+- Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load or
+  usage hold (its text without `held: `), or the caps and the hold rule (`worker caps full
+  (<refusal>)`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
+  once one can run` and memo `waiting_note=<why>`; later runs say nothing until the comments go
+  out. A card in back-off after a failed start (step 4) is skipped quietly.
+- **Wake** (the newest row's worktree is still a directory on disk, whatever its
+  `worktree_cleanup`): in one transaction with the cap check, the row goes back to `running`
+  (`ended`, `released_by`, `gone_since`, `worktree_cleanup`, `cleanup_checked` cleared, so its
+  next release is cleaned up afresh). A worktree the cleanup `closed` is first opened again:
+  `se worktree open <path> --json`. Then the comments (texts joined with a blank line) go to its
+  agent (picked as in `_process` step 2, A.1.3): an idle one gets `se agent send` with `A person commented on card <T-1>
+  after you stopped (it was in <Column>; it is back in In progress). When you are done, move the
+  card on as your brief says.\n\nMessage from the human (via the board): <text>`; with no agent
+  (or a send that answers `not_found`), a new session starts in the same worktree and branch:
+  `se layout run tabs --worktree <wt> --provider claude [--model <row model>] --label "<row
+  label>" --prompt <prompt> --output json`, the prompt saying the card is picked up again
+  because of a comment, pointing to `kanban_get` / `<board>/api/tasks/<T-1>` and `git log`,
+  then the brief from `<data dir>/briefs/<card>.md`, then the message; the row's `target`
+  becomes the answer's `stable_target_id` (as a resume does). An agent that is working (or
+  waits for an approval) is left alone: the relay sends the comments at its next idle.
+  On success the card moves from Testing, UAT or Blocked to In progress (`expected_from` its
+  column; a person's move meanwhile leaves it, the text becomes a plain comment), the move (or
+  a comment, for a card already in Analyst or In progress) saying `↺ worker woken in <worktree
+  name>: your comment was sent to it`, `…: a new session in the same worktree and branch got
+  your comment` or `…: it gets your comment once it is idle`; the sent ids leave `waiting` for
+  `relayed`, and the episode (q_key, q_at, delivered) starts afresh. When `se` fails, the row
+  gets its release back: a refusal stops the run's comment wakes (its `last_error` says
+  `super.engineering refused a comment wake: <error>`); an unreachable `se` leaves the comments
+  for the next run; any other error starts a new worker instead (below).
+- **New worker** (no worktree on disk: never started, deleted, or the wake failed): a start as
+  in step 4 within the caps, claiming the card from its column (`expected_from` that column,
+  comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a
+  start that fails puts it back in that column (not Approved) with the usual comment and
+  back-off. Its brief carries the card's human comments. Once it runs, the card gets `▶ new
+  worker started for your comment` and the ids leave `waiting` for `relayed`. A start blocked
+  (3 failures, or a worktree without an agent) forgets the comments: the block says why.
+- The run's result starts with `comments: woke T-1; started T-2; queued T-3` (the parts that
+  happened), before the queue's parts.
+
 Worker rules (stated in the brief): never merge, never force-push, never push to the target
 branch, never use docker or an emulator.
 
@@ -651,7 +740,12 @@ Details the contract above leaves open, as implemented:
 yet: size it in step 1 (S, M, L or XL) with PATCH /api/tasks/<T-012> {"size"}.`; the board API
 list carries `PATCH /api/tasks/<T-012> {"size"}` and step 1 says to set the card's size if it
 has none), `<description>`, `<acceptance or "none given: define it in your plan">`, Images
-line (only if attachments, one `path` per line), `<target>` (repo target branch). The identity
+line (only if attachments, one `path` per line), comments block (Kanbot, T-589; only if the
+card has `user` comments: `Comments from the human on this card, oldest first (read the whole
+history with the `kanban_get` MCP tool or GET <board>/api/tasks/<T-012>):`, then
+`(<n> older comment(s) not shown)` when some are left out, then each comment after a `---`
+line and a closing `---`; the newest comments in full while they fit in 6000 characters, the
+newest one always, cut with `…` when it alone is longer), `<target>` (repo target branch). The identity
 parts come from variables, not constants:
 - the worker commits with `<KANBAN_GIT_NAME>` and `<KANBAN_GIT_EMAIL>` (the commit-identity line
   is omitted when either is unset)
@@ -1750,7 +1844,8 @@ INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, in
 output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
 num_turns NULL; indexes (task_id), (ts).
 `settings`(key PK, value TEXT: ints as text; Kanbot also keeps `phone_access_enabled` (0/1) and
-`phone_access_token` (hex text) there, B.7). `meta`(key PK, value).
+`phone_access_token` (hex text) there, B.7). `meta`(key PK, value); Kanbot adds the key
+`comment_cursor` (A.1.5).
 
 ### B.1.2 Version storage and migration chain
 - Version lives in the `meta` row with key `schema_version` (TEXT int). Every open runs the
@@ -1773,7 +1868,8 @@ num_turns NULL; indexes (task_id), (ts).
   OperationalError), bump to 13.
 - v14 (additive): `workers`, `worker_sync`, `settings` key `automation_paused`; later
   `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14), and the same
-  way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0),
+  way `worker_sync.pr_denied`, `worker_sync.waiting` (TEXT NN '[]'), `worker_sync.waiting_note`,
+  `workers.model`, `projects.auto_refill` (INT NN 0),
   `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
   defaulted columns only: an older server ignores them. Also created on every open, version
   unchanged (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
@@ -1861,8 +1957,10 @@ counter is global across projects.
   seconds, `now - ts > 60`) → conflict `the comment can only be edited within 60 s of posting`;
   already sent to a worker → conflict `the comment was already sent to the worker`. Sent means
   its id is in the card's `worker_sync.relayed`, or a later comment row of the card (id greater)
-  by a machine actor reads exactly `↪ sent to the worker` or `↪ sent to the resumed worker (in
-  its resume prompt)` (the memo's `relayed` is reset when a new question starts, so the row
+  by a machine actor reads exactly `↪ sent to the worker`, `↪ sent to the resumed worker (in
+  its resume prompt)` or `▶ new worker started for your comment`, or a later comment or move
+  row of a machine actor starts `↺ worker woken in ` and does not end `once it is idle` (A.1.8,
+  comment wakes) (the memo's `relayed` is reset when a new question starts, so the row
   check covers a relay earlier in the minute). Then the row's comment is replaced; id, ts, actor
   are kept and no history row is written. Limit: a sync pass that read the comment and is
   sending it at that very moment delivers the text it read.
@@ -2140,8 +2238,9 @@ Body shapes: Task = the task JSON in B.1.6.
   plan-import,maintenance) are counted but never trigger `maybe_auto_review`. For a `move` into
   testing, and a `create` directly into testing, it calls `maybe_auto_review` (A.2.1). Action
   `attach`/`detach` produce no review trigger. A `comment` by the actor `user` (exactly, as the
-  question relay counts it, A.1.4) on a card whose agent status is `question` or `idle` calls
-  `wake_sync` (A.1.2), so the answer reaches the worker within about a second.
+  comment intake counts it, A.1.4) calls `wake_sync` (A.1.2), so the intake routes it, and the
+  answer reaches a waiting worker, within about a second. (Kanbot, T-589: any card; before,
+  only one whose agent status was `question` or `idle`.)
   A poll reads pages of 200 rows, at most 2000 rows. **Kanbot change:** when a page read fails
   (e.g. the database is busy), the rows already read are still dispatched (hooks and messages),
   the cursor moves only past them, and the poll is logged as failed; `data_version` is recorded

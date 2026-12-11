@@ -8,6 +8,7 @@ use super::history::{self, HistoryRow};
 use super::tasks::require_exists;
 use super::{Result, StoreError, worker_sync};
 use crate::domain::actor::{history_actor, is_machine_actor};
+use crate::domain::comment_route::STARTED;
 use crate::domain::question::{SENT, SENT_ON_RESUME};
 use crate::domain::time::parse_iso;
 
@@ -59,12 +60,15 @@ fn was_sent(conn: &Connection, task_id: &str, id: i64) -> Result<bool> {
     if worker_sync::get(conn, task_id)?.is_some_and(|m| m.relayed.contains(&id)) {
         return Ok(true);
     }
+    // A comment wake (A.1.8) says it on a comment row, or on the move back to In progress.
     let mut st = conn.prepare(
-        "SELECT actor FROM task_history WHERE task_id=?1 AND id>?2 AND action='comment' \
-         AND comment IN (?3, ?4)",
+        "SELECT actor FROM task_history WHERE task_id=?1 AND id>?2 AND (\
+         (action='comment' AND comment IN (?3, ?4, ?5)) \
+         OR (action IN ('comment', 'move') AND comment LIKE '↺ worker woken in %' \
+         AND comment NOT LIKE '%once it is idle'))",
     )?;
     let actors = st
-        .query_map(params![task_id, id, SENT, SENT_ON_RESUME], |r| {
+        .query_map(params![task_id, id, SENT, SENT_ON_RESUME, STARTED], |r| {
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
