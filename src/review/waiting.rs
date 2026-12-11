@@ -20,7 +20,9 @@ use serde_json::Value;
 
 use super::auto::AutoStart;
 use super::queue::ReviewService;
-use super::red_ci::{RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment};
+use super::red_ci::{
+    RED_BASE_KEY, RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment,
+};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::time::parse_iso;
 use crate::ext::gh::Gh;
@@ -160,6 +162,11 @@ impl ReviewService {
             // GitHub could not be read: wait for a real answer.
             _ => return Ok(false),
         };
+        if state != "failure" {
+            // The base it waited on red with is no longer the one to compare with.
+            self.store
+                .write(|tx| command_ops::clear_firings(tx, RED_BASE_KEY, task_id, None))?;
+        }
         let head = match gh.pr_head(url) {
             Ok(Some(h)) => h,
             Ok(None) => return Ok(false),
@@ -173,9 +180,9 @@ impl ReviewService {
             tracing::info!("review: {task_id}: PR conflicts with its base, auto review");
             return self.start_or_say(task_id, url, sha, REFUSED_CONFLICT);
         }
-        let (waited, said) = self.store.write(|tx| {
+        let (waited, said, red) = self.store.write(|tx| {
             let Some(age) = seen_for(tx, key, task_id, sha, now)? else {
-                return Ok((false, false));
+                return Ok((false, false, false));
             };
             let said = match state {
                 "failure" if age >= RED_WAIT_SECS => {
@@ -188,10 +195,14 @@ impl ReviewService {
                 }
                 _ => false,
             };
-            Ok((state == "none" && age >= NONE_WAIT_SECS, said))
+            let red = state == "failure" && age >= RED_WAIT_SECS;
+            Ok((state == "none" && age >= NONE_WAIT_SECS, said, red))
         })?;
         if said {
             tracing::info!("review: {task_id}: CI {state} on {sha}, waiting comment posted");
+        }
+        if red {
+            self.recheck_red_base(gh, task_id, url, &head.base)?;
         }
         if waited {
             tracing::info!("review: {task_id}: no checks on {sha}, auto review");

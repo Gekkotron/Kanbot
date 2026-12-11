@@ -242,10 +242,12 @@ src/
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     waiting.rs            a Testing card whose PR is not green: conflict or no CI is reviewed,
                           long pending says so
-    red_ci.rs             a Testing card whose PR CI stays red says so, once per head
+    red_ci.rs             a Testing card whose PR CI stays red says so, once per head; a
+                          moved base is merged into it, once per base commit
     described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
     requeue.rs            restart: re-attach, a review lost at a restart queued again
     retry.rs              transient blocks retried
+    again.rs              auto runs that ended exit 75 or crashed in Testing tried again
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
     merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
     manual.rs             Review button modes besides Review & merge
@@ -549,6 +551,12 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
+- **Auto runs that end in Testing** (`review/again.rs`; BEHAVIOR.md, A.2.8): an `auto` run
+  that ends "try again later" (exit 75) or crashes without blocking leaves its card in
+  Testing, which the retry above never looks at. The job's finish notes it in `rule_firings`
+  (`builtin:review-again-due`), and the 60 s sweep queues the auto review again after 10, 20,
+  then 40 minutes. That is at most 3 times per stay in Testing, then one comment asks for a
+  click. A card that left Testing, a new PR head or Auto-merge turned off drops the retry.
 - **Recheck of blocked cards** (`review/recheck.rs`; BEHAVIOR.md, A.2.9) runs only when a person
   clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
   review block is retried at once instead of after its delay, and the rest stay blocked. The
@@ -568,7 +576,9 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   auto-reviewed too, and the runner then merges `none` in auto mode. A head red for 10
   minutes or pending for 30 gets one comment saying so. Each wait is a `rule_firings` row
   (`builtin:review-ci-none|pending|red`, anchor = head sha); a push or another state starts it
-  over.
+  over. While a head waits red, each new commit of the PR's base branch is merged into it once
+  (`gh pr update-branch`, `builtin:review-ci-red-base`), because a fix on `main` would never
+  reach the old checks.
 - **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
   or imported as a record of a PR name it only in their description, and every sweep reads the
   agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR

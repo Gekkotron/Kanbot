@@ -231,6 +231,23 @@ pub fn record_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) 
     Ok(())
 }
 
+/// Every `(task_id, anchor, fired_at)` recorded under `key`, oldest first; `task_id` limits
+/// it to one card.
+pub fn firings(
+    conn: &Connection,
+    key: &str,
+    task_id: Option<&str>,
+) -> Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, anchor, fired_at FROM rule_firings WHERE rule_key=?1 \
+         AND (?2 IS NULL OR task_id=?2) ORDER BY fired_at, task_id, anchor",
+    )?;
+    let rows = stmt.query_map(params![key, task_id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 /// Forget the episode `key` recorded on the card at `anchor`.
 pub fn forget_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
     conn.execute(

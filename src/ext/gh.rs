@@ -24,6 +24,8 @@ pub struct PrHead {
     pub oid: String,
     /// `MERGEABLE`, `CONFLICTING` or `UNKNOWN` (GitHub computes it lazily).
     pub mergeable: String,
+    /// The base branch's name; empty when GitHub does not say.
+    pub base: String,
 }
 
 /// `gh` run through a [`Cmd`]. The token of `gh auth token --user <user>` is read on the
@@ -83,7 +85,8 @@ impl<'a> Gh<'a> {
         token
     }
 
-    fn json(&self, args: &[&str], cwd: Option<&Path>) -> Result<Value, String> {
+    /// The output of `gh <args>`, or an error with the start of its stderr.
+    fn text(&self, args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
         let mut spec = self.base().args(args);
         let token = self.token();
         if !token.is_empty() {
@@ -103,11 +106,12 @@ impl<'a> Gh<'a> {
                 args[..2.min(args.len())].join(" ")
             ));
         }
-        let text = if out.stdout.trim().is_empty() {
-            "null"
-        } else {
-            &out.stdout
-        };
+        Ok(out.stdout)
+    }
+
+    fn json(&self, args: &[&str], cwd: Option<&Path>) -> Result<Value, String> {
+        let out = self.text(args, cwd)?;
+        let text = if out.trim().is_empty() { "null" } else { &out };
         serde_json::from_str(text).map_err(|e| format!("gh gave bad JSON: {e}"))
     }
 
@@ -150,16 +154,38 @@ impl<'a> Gh<'a> {
             .map(String::from))
     }
 
-    /// `gh pr view <url> --json headRefOid,mergeable`: the commit the PR's branch points
-    /// at, and its mergeability; `None` without a head.
+    /// `gh pr view <url> --json headRefOid,mergeable,baseRefName`: the commit the PR's
+    /// branch points at, its mergeability and its base branch; `None` without a head.
     pub fn pr_head(&self, url: &str) -> Result<Option<PrHead>, String> {
-        let v = self.json(&["pr", "view", url, "--json", "headRefOid,mergeable"], None)?;
+        let fields = "headRefOid,mergeable,baseRefName";
+        let v = self.json(&["pr", "view", url, "--json", fields], None)?;
         let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let oid = text("headRefOid");
         Ok((!oid.is_empty()).then(|| PrHead {
             oid,
             mergeable: text("mergeable"),
+            base: text("baseRefName"),
         }))
+    }
+
+    /// `gh api repos/<o/r>/git/ref/heads/<branch>`: the commit the branch `branch` of the
+    /// PR's repository points at; `None` when GitHub gives none.
+    pub fn branch_sha(&self, url: &str, branch: &str) -> Result<Option<String>, String> {
+        let path = format!(
+            "repos/{}/git/ref/heads/{branch}",
+            super::gh_pr::repo_of(url)
+        );
+        let v = self.json(&["api", &path], None)?;
+        Ok(v.pointer("/object/sha")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from))
+    }
+
+    /// `gh pr update-branch <url>`: merge the PR's base branch into its branch on GitHub
+    /// (a merge commit, never a rebase).
+    pub fn update_branch(&self, url: &str) -> Result<(), String> {
+        self.text(&["pr", "update-branch", url], None).map(|_| ())
     }
 
     /// `gh pr list --head <branch> --json url --limit 1`, run in the worktree.
@@ -247,17 +273,54 @@ mod tests {
         let fake = FakeCmd::new();
         fake.once(
             "gh pr view",
-            CmdOutput::ok(r#"{"headRefOid":"abc123","mergeable":"CONFLICTING"}"#),
+            CmdOutput::ok(
+                r#"{"headRefOid":"abc123","mergeable":"CONFLICTING","baseRefName":"main"}"#,
+            ),
         );
         fake.on("gh pr view", CmdOutput::ok(r#"{"headRefOid":""}"#));
         let gh = gh(&fake, None);
         let head = PrHead {
             oid: "abc123".into(),
             mergeable: "CONFLICTING".into(),
+            base: "main".into(),
         };
         assert_eq!(gh.pr_head("u").unwrap(), Some(head));
         assert_eq!(gh.pr_head("u").unwrap(), None);
-        assert_eq!(fake.calls()[0], "gh pr view u --json headRefOid,mergeable");
+        assert_eq!(
+            fake.calls()[0],
+            "gh pr view u --json headRefOid,mergeable,baseRefName"
+        );
+    }
+
+    #[test]
+    fn branch_sha_reads_the_ref_of_the_prs_repository() {
+        let fake = FakeCmd::new();
+        fake.once(
+            "gh api repos/o/r/git/ref/heads/main",
+            CmdOutput::ok(r#"{"ref":"refs/heads/main","object":{"sha":"b1","type":"commit"}}"#),
+        );
+        fake.on("gh api", CmdOutput::fail(1, "HTTP 404: Not Found"));
+        let gh = gh(&fake, None);
+        let url = "https://github.com/o/r/pull/3";
+        assert_eq!(gh.branch_sha(url, "main").unwrap().as_deref(), Some("b1"));
+        assert!(gh.branch_sha(url, "main").unwrap_err().contains("404"));
+    }
+
+    #[test]
+    fn update_branch_merges_the_base_on_github() {
+        let fake = FakeCmd::new();
+        fake.once(
+            "gh pr update-branch",
+            CmdOutput::ok("✓ PR branch updated\n"),
+        );
+        fake.on(
+            "gh pr update-branch",
+            CmdOutput::fail(1, "merge conflict between base and head"),
+        );
+        let gh = gh(&fake, None);
+        gh.update_branch("u").unwrap();
+        assert!(gh.update_branch("u").unwrap_err().contains("conflict"));
+        assert_eq!(fake.calls()[0], "gh pr update-branch u");
     }
 
     #[test]
