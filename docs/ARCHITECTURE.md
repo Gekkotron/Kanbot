@@ -295,8 +295,9 @@ src/
     scan.rs               plan-file candidates
     setup.rs              PLAN.md, CLAUDE.md
   worklog/                a worker's log from its Claude Code session files
-    mod.rs                folder, merge, limit
+    mod.rs                folder, merge, limit, read caps
     parse.rs              one transcript line, pure
+    tail.rs               a file's lines from its end, newest first
   ext/                    every external program; nothing else spawns processes
     mod.rs                module root
     cmd.rs                `Cmd` trait + real impl

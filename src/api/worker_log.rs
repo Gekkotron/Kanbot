@@ -60,6 +60,7 @@ pub async fn get_worker_log(
                 "entries": log.entries,
                 "total": log.total,
                 "truncated": truncated,
+                "partial": log.partial,
             })))
         })
         .await

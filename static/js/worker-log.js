@@ -35,7 +35,8 @@ export function logSummary(body) {
   const n = (body.entries || []).length;
   if (!n) return "No transcript found for this worker yet.";
   const s = (body.sessions || []).length;
-  const shown = body.truncated ? `${body.total} entries, last ${n} shown` : `${n} entr${n === 1 ? "y" : "ies"}`;
+  const shown = body.partial ? `last ${n} entr${n === 1 ? "y" : "ies"} shown, older ones not counted`
+    : body.truncated ? `${body.total} entries, last ${n} shown` : `${n} entr${n === 1 ? "y" : "ies"}`;
   return `${shown} · ${s} session${s === 1 ? "" : "s"}`;
 }
 
