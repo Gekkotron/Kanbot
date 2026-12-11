@@ -23,9 +23,9 @@ const LIST_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(test)]
 const LIST_DELAY: std::time::Duration = std::time::Duration::ZERO;
 
-/// Launches tried in the new worktree while `se` fails on a transient error.
+/// Launches (and opens of a reused worktree) tried while `se` fails on a transient error.
 pub const LAUNCH_TRIES: u32 = 4;
-/// Wait after the first transient launch failure; each further one doubles it (5, 10, 20 s).
+/// Wait after the first transient failure; each further one doubles it (5, 10, 20 s).
 #[cfg(not(test))]
 const LAUNCH_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
@@ -129,10 +129,15 @@ pub fn launch(
         )));
     };
     // Sync may have closed the worktree of an earlier attempt (its files are kept, but `se`
-    // no longer runs it): register it again before an agent is launched in it. A failure
-    // here is a start failure of a worktree that exists, so the card blocks with it.
-    if reused && let Err(error) = se.worktree_open(&worktree, Some(label)) {
-        return Err(LaunchError::Launch { worktree, error });
+    // no longer runs it): register it again before an agent is launched in it. `se workspace
+    // list` does not say whether it is closed, so it is always opened (harmless when open).
+    // A transient failure is tried again like a launch; any other failure is a start failure
+    // of a worktree that exists, so the card blocks with it.
+    if reused {
+        let open = || se.worktree_open(&worktree, Some(label));
+        if let Err(error) = with_retries(ctx, card_id, label, "open", open, Err) {
+            return Err(LaunchError::Launch { worktree, error });
+        }
     }
     match run_agent(ctx, card_id, &worktree, model, label, &prompt) {
         Ok(answer) => Ok(Launched {
@@ -144,9 +149,7 @@ pub fn launch(
     }
 }
 
-/// Launch the agent in `worktree`. A transient `se` failure is tried again in the same
-/// worktree, up to [`LAUNCH_TRIES`] times with a doubling wait, unless the card left its
-/// claim or the autopilot stopped meanwhile; any other failure ends it. A timeout is never
+/// Launch the agent in `worktree`, with the tries of [`with_retries`]. A timeout is never
 /// tried again (see [`adopt`]).
 fn run_agent(
     ctx: &Ctx,
@@ -157,14 +160,31 @@ fn run_agent(
     prompt: &str,
 ) -> Result<serde_json::Value, String> {
     let se = ctx.se();
+    let launch = || se.layout_run_tabs(worktree, model, label, prompt);
+    let timed_out = |e| adopt(&se, worktree, label, e);
+    with_retries(ctx, card_id, label, "launch", launch, timed_out)
+}
+
+/// Run the `se` call `call` (`what`, for the log). A transient `se` failure is tried again,
+/// up to [`LAUNCH_TRIES`] times with a doubling wait, unless the card left its claim or the
+/// autopilot stopped meanwhile; any other failure ends it. A call Kanbot killed at its
+/// timeout may have done its work, so it is never simply run again: `timed_out` decides.
+fn with_retries<T>(
+    ctx: &Ctx,
+    card_id: &str,
+    label: &str,
+    what: &str,
+    mut call: impl FnMut() -> Result<T, String>,
+    timed_out: impl FnOnce(String) -> Result<T, String>,
+) -> Result<T, String> {
     let (mut attempt, mut delay) = (1, LAUNCH_DELAY);
     loop {
-        let e = match se.layout_run_tabs(worktree, model, label, prompt) {
+        let e = match call() {
             Ok(answer) => return Ok(answer),
             Err(e) => e,
         };
         if is_timeout(&e) {
-            return adopt(&se, worktree, label, e);
+            return timed_out(e);
         }
         if !is_transient(&e) {
             return Err(e);
@@ -172,10 +192,10 @@ fn run_agent(
         if attempt >= LAUNCH_TRIES {
             return Err(format!("{e} ({attempt} tries)"));
         }
-        tracing::warn!("dispatch: {label}: launch try {attempt} failed, again: {e}");
+        tracing::warn!("dispatch: {label}: {what} try {attempt} failed, again: {e}");
         std::thread::sleep(delay);
         if let Some(why) = stop_reason(ctx, card_id) {
-            tracing::warn!("dispatch: {label}: launch not tried again: {why}");
+            tracing::warn!("dispatch: {label}: {what} not tried again: {why}");
             return Err(format!("{e} (stopped after try {attempt}: {why})"));
         }
         attempt += 1;
