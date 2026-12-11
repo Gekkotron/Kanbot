@@ -95,7 +95,7 @@ pub fn deliver(
     let se = ctx.se();
     let wt = w.worktree.as_deref().unwrap_or_default();
     if w.worktree_cleanup.as_deref() == Some("closed") {
-        se.worktree_open(wt)?;
+        se.worktree_open(wt, None)?;
     }
     let label = label(w);
     let agent = se.agent(wt, w.target.as_deref(), Some(label.as_str()))?;

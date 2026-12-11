@@ -571,7 +571,7 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer; else `se workspace list --json`, the item of the project with `project_id ==
      <se_project>` and `worktree == <name>`: its `path` and `branch`. The list is read up to 3
      times, 1 s apart.
-   - Launch (step two): `se layout run tabs --worktree <path> --provider claude [--model <model>] --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). Kanbot: the model comes from the card's size when the card is claimed (`KANBAN_WORKER_MODELS`, A.1.1: S haiku, M sonnet, L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else no `--model`, so the provider's default. When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused. A launch failure blocks the card (below) and ends the pass.
+   - Launch (step two): `se layout run tabs --worktree <path> --provider claude [--model <model>] --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). Kanbot: the model comes from the card's size when the card is claimed (`KANBAN_WORKER_MODELS`, A.1.1: S haiku, M sonnet, L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else no `--model`, so the provider's default. When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused: first registered again with `se worktree open <path> --label "<label>" --json` (A.4), since sync may have closed it (its files are kept), then launched. Only a reused worktree is opened: a fresh one is not. A failed open is a launch failure: the card blocks with `worktree <path> was created but the worker did not start: se worktree open failed (<code>): <error>` (below), and no agent is started in it. A launch failure blocks the card (below) and ends the pass.
    - On success: store the worktree path, the `stable_target_id` of the launch answer, the
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
      and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
@@ -1741,6 +1741,10 @@ Read-only, no subprocess, no stored state.
 - `se workspace list --json` (walk the whole JSON): items with `id, project_id, path,
   is_primary, worktree, pr{state}, local{uncommitted, unpushed}`.
 - `se worktree delete <id> --json`, `se worktree close <id> --json` (60 s timeout).
+- `se worktree open <path> [--label <label>] --json` (60 s timeout): registers an existing
+  worktree again after a close (files kept). Before a reused worktree is launched (A.1.8 step
+  4, with the card label) and before a comment wake (A.1.8, comment wakes, for a row whose
+  `worktree_cleanup` is `closed`; no label).
 - `se workspace list --json` also gives, per `response.workspaces[].sections[].projects[]`
   entry: `project_id`, `blank_worktree_creation` and `items[]` (with `worktree`, `path`,
   `branch`); the workspace id is the `id` of the `workspaces[]` entry.
