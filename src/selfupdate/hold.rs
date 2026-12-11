@@ -23,7 +23,7 @@ fn git_cargo_network() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)spurious network error|timeout was reached|couldn't resolve host|couldn't connect to server|failed to connect to \S|ssl connect error|temporary failure in name resolution|nodename nor servname",
+            r"(?i)spurious network error|timeout was reached|couldn't resolve host|couldn't connect to server|failed to connect to \S|connection closed by \S|ssl connect error|temporary failure in name resolution|nodename nor servname",
         )
         .expect("static regex")
     })
@@ -31,12 +31,15 @@ fn git_cargo_network() -> &'static Regex {
 
 /// How the lines git, ssh, curl and cargo print about a failure start (leading blanks
 /// aside): never a compiler's source snippet (`  |`, `NNN |`), a note or a test's output,
-/// which may quote any text.
+/// which may quote any text. OpenSSH prints some without its `ssh:` prefix
+/// (`kex_exchange_identification: …`, `Connection reset by <host> port 22`).
 fn failure_line() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"^\s*(fatal:|error:|warning: spurious|ssh:|curl:|\[\d+\] )")
-            .expect("static regex")
+        Regex::new(
+            r"^\s*(fatal:|error:|warning: spurious|ssh:|curl:|\[\d+\] |kex_exchange_identification:|ssh_exchange_identification:|Connection (reset|closed|timed out) by )",
+        )
+        .expect("static regex")
     })
 }
 
@@ -137,6 +140,21 @@ error: could not compile `kanbot` (lib) due to 1 previous error"#;
         let ssh = "ssh: connect to host github.com port 22: Connection refused\n\
 fatal: Could not read from remote repository.";
         assert!(is_transient(&lines(ssh)));
+        // OpenSSH does not prefix these with `ssh:`.
+        for ssh in [
+            "kex_exchange_identification: read: Connection reset by peer\n\
+Connection reset by 140.82.121.4 port 22\n\
+fatal: Could not read from remote repository.",
+            "kex_exchange_identification: Connection closed by remote host\n\
+Connection closed by 140.82.121.4 port 22\n\
+fatal: Could not read from remote repository.",
+            "ssh_exchange_identification: read: Connection reset by peer\n\
+fatal: Could not read from remote repository.",
+            "Connection timed out by 140.82.121.4 port 22\n\
+fatal: Could not read from remote repository.",
+        ] {
+            assert!(is_transient(&lines(ssh)), "{ssh}");
+        }
         let cargo = "    Updating crates.io index
 error: failed to get `regex` as a dependency of package `kanbot v0.1.0`
 
