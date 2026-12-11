@@ -286,7 +286,12 @@ interactive session must move the card out of Blocked, or a person must click Re
             };
             match mode_of(&job) {
                 Some(mode) => {
-                    self.spawn(&job.task_id, mode, reviewer_of(&job));
+                    let heads = self.before_queued_spawn(&job);
+                    if !self.spawn(&job.task_id, mode, reviewer_of(&job))
+                        && let Some(heads) = heads
+                    {
+                        self.queued_spawn_failed(&job, &heads);
+                    }
                 }
                 None => {
                     tracing::warn!("review: dropping the job of {}: no mode", job.task_id);

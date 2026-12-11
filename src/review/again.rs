@@ -9,7 +9,8 @@
 //! in Testing. It drops the row when the card left Testing, its project left Auto-merge, its
 //! PR is gone or its PR head moved since the run ended. A retry whose process cannot be
 //! spawned uses its slot without a comment and is due again after the next delay, so a
-//! spawn that keeps failing ends in the give-up comment too (T-577).
+//! spawn that keeps failing ends in the give-up comment too (T-577). So is a queued `auto`
+//! review whose process the queue could not spawn when it came to start it (T-579).
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
@@ -88,8 +89,8 @@ fn forget(tx: &Connection, id: &str) -> Result<()> {
 }
 
 /// The PR head rows of the card's ended run (`(anchor, fired_at)`), to put back with
-/// [`spawn_failed`].
-type Heads = Vec<(String, String)>;
+/// [`due_again`].
+pub(super) type Heads = Vec<(String, String)>;
 
 fn heads(tx: &Connection, id: &str) -> Result<Heads> {
     Ok(command_ops::firings(tx, AGAIN_HEAD_KEY, Some(id))?
@@ -98,8 +99,31 @@ fn heads(tx: &Connection, id: &str) -> Result<Heads> {
         .collect())
 }
 
+/// Put the PR head rows `heads` of card `id` back.
+fn put_heads(tx: &Connection, id: &str, heads: &Heads) -> Result<()> {
+    for (anchor, at) in heads {
+        command_ops::record_firing_at(tx, AGAIN_HEAD_KEY, id, anchor, at)?;
+    }
+    Ok(())
+}
+
+/// A review of stay `stay` could not spawn its process: the run is due again from `now`
+/// (the next retry's delay), its PR head kept.
+fn due_again(
+    tx: &Connection,
+    id: &str,
+    stay: &str,
+    heads: &Heads,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    forget(tx, id)?;
+    put_heads(tx, id, heads)?;
+    let anchor = format!("{stay}|{SPAWN_FAILED}");
+    command_ops::record_firing_at(tx, AGAIN_DUE_KEY, id, &anchor, &format_iso(now))
+}
+
 /// Retry `k` of stay `stay` could not spawn its process: its slot is used, not announced,
-/// and the run is due again from `now` (the next retry's delay), its PR head kept.
+/// and the run is due again ([`due_again`]).
 fn spawn_failed(
     tx: &Connection,
     id: &str,
@@ -108,13 +132,8 @@ fn spawn_failed(
     heads: &Heads,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    forget(tx, id)?;
     command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#{k}"))?;
-    for (anchor, at) in heads {
-        command_ops::record_firing_at(tx, AGAIN_HEAD_KEY, id, anchor, at)?;
-    }
-    let anchor = format!("{stay}|{SPAWN_FAILED}");
-    command_ops::record_firing_at(tx, AGAIN_DUE_KEY, id, &anchor, &format_iso(now))
+    due_again(tx, id, stay, heads, now)
 }
 
 /// The first retry of the stay `stay` not done yet, `None` when they are spent.
@@ -350,11 +369,16 @@ impl ReviewService {
             false,
             reviewer,
         )?;
-        if outcome == Submitted::SpawnFailed {
-            // Nothing ran: the slot is spent so a spawn that keeps failing ends in give_up.
-            self.store
-                .write(|tx| spawn_failed(tx, id, stay, k, &heads, now))?;
-            tracing::warn!("review again: {id}: retry {k} could not start its process");
+        match outcome {
+            Submitted::SpawnFailed => {
+                // Nothing ran: the slot is spent so a spawn that keeps failing ends in give_up.
+                self.store
+                    .write(|tx| spawn_failed(tx, id, stay, k, &heads, now))?;
+                tracing::warn!("review again: {id}: retry {k} could not start its process");
+            }
+            // Kept while the retry waits, for a spawn that fails when it starts (T-579).
+            Submitted::Queued => self.store.write(|tx| put_heads(tx, id, &heads))?,
+            _ => {}
         }
         self.announce_retry(id, stay, k, reason, outcome)
     }
@@ -383,6 +407,9 @@ impl ReviewService {
         Ok(true)
     }
 }
+
+#[path = "again_queued.rs"]
+mod queued;
 
 #[cfg(test)]
 #[path = "again_tests.rs"]
