@@ -17,6 +17,7 @@ pub mod codex;
 pub mod fake;
 pub mod gemini;
 pub mod gh;
+pub mod gh_actions;
 pub mod gh_net;
 pub mod gh_pr;
 pub mod git;

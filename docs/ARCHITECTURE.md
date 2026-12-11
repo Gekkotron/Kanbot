@@ -134,6 +134,7 @@ src/
     question.rs           QUESTION FOR HUMAN and the relayed answer
     stopped.rs            API error stops, transient kinds
     retry.rs              retry count and delays
+    runner.rs             Actions jobs that compete for the same runner OS
     settings.rs           board-wide settings: ints stored as text
     provider.rs           review providers (claude, codex, gemini, groq, nvidia), fallback
     review_settings.rs    reviewer, fixer, fallback and API keys: text rows of `settings`
@@ -292,6 +293,7 @@ src/
     se_agent.rs           which of a worktree's agents is the worker
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
+    gh_actions.rs         the repo's running Actions jobs, for the review runner
     gh_pr.rs              `gh` for the review runner
     gh_net.rs             network-class `gh` failures, retried by the review runner
     git.rs                `git` for the autopilot

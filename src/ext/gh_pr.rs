@@ -141,7 +141,7 @@ impl Gh<'_> {
             .map_err(|e| format!("gh not runnable ({e})"))
     }
 
-    fn must(&self, args: &[&str]) -> Result<String, String> {
+    pub(super) fn must(&self, args: &[&str]) -> Result<String, String> {
         let out = self.run(args)?;
         if !out.success() {
             let text = if out.stderr.trim().is_empty() {
