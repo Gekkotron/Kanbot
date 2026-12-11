@@ -1057,7 +1057,10 @@ pr merge` succeeds with findings kept, the run, after the move to Done, posts `P
 /api/tasks/{id}/review-followup {"pr_url":<url>,"findings":[{severity,file,line,summary}]}`.
 Once per PR: a card of the parent's project (archived ones too) that the same actor created
 (its `create` history row) and that has a `url` link equal to `pr_url` is the follow-up already
-filed, and the board answers with it. Else it files one card in the parent's project: title `Review follow-up: <N>
+filed, and the board answers with it. (Kanbot, T-584) A blank `file` is a PR-wide finding: the
+line reads `- [sev] (whole PR) — summary`; a finding with a blank summary is left out, and the
+others are filed (400 only when none has a summary). A trailing `/` on `pr_url` is dropped.
+Else it files one card in the parent's project: title `Review follow-up: <N>
 open finding(s) of PR #<n> (<card id>)`, description `PR #<n> (<url>) of <card id> was merged
 with these review findings still open:` + a `- [sev] file[:line] — summary` line each + `Fix the
 real defects, each with a test; answer the others in a comment.`, acceptance `Every finding above
@@ -1807,7 +1810,9 @@ counter is global across projects.
   Kanbot: a blank size (after trimming) is stored as `""`: a card not sized yet, which its
   worker sizes during analysis (A.1.8 brief). The column stays `NOT NULL DEFAULT 'M'` and every
   default stays `M`; only an explicit blank size gives `""`.
-- PROJECT_PRIORITIES: high, normal, low. LINK_TYPES: memory, file, pr, url, plan.
+- PROJECT_PRIORITIES: high, normal, low. LINK_TYPES: memory, file, pr, url, plan. (Kanbot,
+  T-584) a `pr` link's value drops one trailing `/`, as the review runner accepts it; other
+  links are stored as sent (trimmed).
   RESOLVED_STATUSES: done, cancelled.
 - AGENT_STATES: working, question, approval, idle, gone, unknown. AGENT_CI: none, pending,
   success, failure. AGENT_DETAIL_MAX 2000. NEEDS_ME_STALE_SECONDS 300.
@@ -2067,7 +2072,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/autopilot/run | | `{result:str}` | 503; 409 busy/off |
 | POST /api/tasks/{id}/start | | `{result:"start queued"}`; comment by the actor; wakes the dispatcher | 503; 404; 409 not Approved/archived, excluded project, project problem, running worker, off/paused (A.1.8, forced start) |
 | GET /api/tasks/{id} | q: history_limit=200 (0..5000) | Task + `worker`; Kanbot: a card with review calls also carries `review_usage:{calls,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cost_usd}` (no key otherwise) | 404 |
-| POST /api/tasks/{id}/review-followup | `{pr_url,findings:[{severity,file,line?,summary}]}` | 201 `{id,created:true}`; 200 `{id,created:false}` when filed before for that PR | Kanbot only (T-561); the review runner files the findings still open at merge as one card (A.2.3). 404 card; 400 `pr_url must be https://github.com/<owner>/<repo>/pull/<n>`, `findings must not be empty`, `every finding needs a file and a summary`; 422 missing field. Status from `review_followup_status`; `_kick` |
+| POST /api/tasks/{id}/review-followup | `{pr_url,findings:[{severity,file,line?,summary}]}` | 201 `{id,created:true}`; 200 `{id,created:false}` when filed before for that PR | Kanbot only (T-561); the review runner files the findings still open at merge as one card (A.2.3). 404 card; 400 `pr_url must be https://github.com/<owner>/<repo>/pull/<n>` (one trailing `/` allowed), `findings must not be empty`, `every finding needs a summary` (only when no finding has one); 422 missing field. Kanbot (T-584): a finding with a blank `file` is a PR-wide finding, listed as `(whole PR)`; a finding with a blank summary is left out and the others are filed. Status from `review_followup_status`; `_kick` |
 | POST /api/tasks/{id}/review-usage | `{kind,round,model?,input_tokens,output_tokens,cache_read_tokens?=0,cache_creation_tokens?=0,cost_usd?,num_turns?}` | 201 `{ok:true}` | Kanbot only; the review runner's tokens per claude call (A.2.4). 404 card; 400 `kind must be one of review, fix, merge, got "<kind>"`, `round must be 1 or more`, `token counts and cost must not be negative`; 422 missing field. Live `{type:"task",id,project_id,action:"review_usage"}` |
 | GET /api/tasks/{id}/history | q: limit=100 (1..1000), before_id | `{items,total,next_before_id}` where next_before_id=items[0].id iff len(items)==limit | 404 |
 | POST /api/tasks | `{title,description?,acceptance?,status?=backlog,priority?=normal,size?=M,assignee?,external_blocker?,links?:[{type,value}],project_id?=default}` | 201 Task | 400 bad status/priority/size/title/link/unknown project (`unknown project: x`); 403 human-only (via mcp-http); `_kick` |
