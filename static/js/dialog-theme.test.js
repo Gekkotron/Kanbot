@@ -90,6 +90,18 @@ for (const profile of ["standard", "cyberpunk", "horizon"]) {
     }
   });
 
+  // task-detail.css colours #m-priority with these; base.css picks them for the white sheet.
+  test(`${profile}: the task popup's priority colours read at AA on the dark popup`, () => {
+    const s = surface(profile);
+    for (const v of ["--prio-crit", "--prio-high", "--prio-low"]) {
+      assert.match(s[v] ?? "", HEX, `${profile} popup sets ${v} to a #RRGGBB colour`);
+      for (const bg of ["--card-bg", "--card-bg-2", "--field-bg"]) {
+        const r = contrast(s[v], s[bg]);
+        assert.ok(r >= 4.5, `${profile} ${v} on ${bg} is ${r.toFixed(2)}:1, under AA`);
+      }
+    }
+  });
+
   if (profile !== "standard") {
     test(`${profile}: the dark task sheet drops its light profile background`, () => {
       const td = decls(dialogs, `${DARK}[data-profile="${profile}"] .modal--task .td`);

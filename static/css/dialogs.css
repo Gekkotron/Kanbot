@@ -39,6 +39,11 @@
   --text:             #E6ECF5;
   --muted:            #A3B1C6;
   --ink:              #FFFFFF;
+  /* base.css priority inks are for the white sheet (task-detail.css #m-priority);
+   * these clear AA on every profile's dark popup surface. */
+  --prio-crit:        #FF7A8C;
+  --prio-high:        #FF9A5C;
+  --prio-low:         #9AABC4;
   color-scheme: dark;              /* native selects, spinners and scrollbars follow */
   border: 1px solid var(--card-line);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 28px 70px rgba(0, 0, 0, 0.55);
