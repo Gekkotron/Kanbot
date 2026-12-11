@@ -486,7 +486,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     queued review(s) first`, N being that count: (T-616) only when a refused claim (board cap,
     or a slot held for a high-priority project) would have passed with the total
     `cap - running reviews`; running workers that fill the cap anyway, or a full project,
-    do not say it. A result line that says
+    do not say it. A board-cap refusal ends the run, so it asks the same for every open
+    project still in the queue: a full first project does not hide a later one the reviews
+    kept waiting. A result line that says
     something else (started, held, skipped...) gets the part `usage: 5-hour usage on course for
     112% at the reset (hold 90%, burn 21.0%/h): at most 2 of 4 agents` (`weekly usage …` when
     the week sets the cap); an empty run stays `nothing to start`. While a hold is on the cap is

@@ -33,6 +33,20 @@ impl ReviewShare {
             .read(|c| start::refusal(c, &without, high, project))
             .is_ok_and(|r| r.is_none())
     }
+
+    /// [`Self::refused`] for any of `projects`: a board-cap refusal ends the run, so the
+    /// reviews are named when their share kept any project still in the queue waiting.
+    pub fn refused_any<'a>(
+        &self,
+        ctx: &Ctx,
+        caps: &Caps,
+        high: &[String],
+        projects: impl IntoIterator<Item = &'a ProjectInfo>,
+    ) -> bool {
+        projects
+            .into_iter()
+            .any(|p| self.refused(ctx, caps, high, p))
+    }
 }
 
 /// Reviews now: (running, queued ones that could start now); none when the store cannot

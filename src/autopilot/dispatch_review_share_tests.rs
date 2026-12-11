@@ -77,3 +77,52 @@ fn a_slot_held_for_a_high_project_names_the_queued_reviews_when_they_took_it() {
          the reset (hold 90%, burn 10.0%/h): at most 2 of 4 agents"
     );
 }
+
+#[test]
+fn a_full_first_project_still_names_the_reviews_that_kept_a_later_one_waiting() {
+    let f = Fixture::new();
+    enabled(&f);
+    f.settings(&[("max_workers_total", 4), ("max_workers_per_project", 4)]);
+    let demo = f.project("demo", "normal");
+    let other = f.project("other", "normal");
+    f.ctx
+        .store
+        .write(|tx| {
+            projects::update(
+                tx,
+                "demo",
+                &ProjectPatch {
+                    max_workers: Some(Some(1)),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    f.fake.on(
+        "/fake/bin/se workspace list",
+        se_list(&[(&demo, "se-demo"), (&other, "se-other")]),
+    );
+    answer_creates(&f);
+    // Cap 2, one worker on `demo` (full at 1), one review queued: a total of 1. The `demo`
+    // card comes first and the board cap refuses it; at a total of 2 `demo` is still full,
+    // but the `other` card would have started, so the review is what keeps it waiting.
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    let d = f.card_in("demo", "d", "approved", "high");
+    let o = f.card_in("other", "o", "approved", "normal");
+    let reviewed = f.card_in("demo", "rev", "testing", "normal");
+    queue_review(&f, &reviewed);
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(
+        (f.status(&d), f.status(&o)),
+        ("approved".into(), "approved".into())
+    );
+    assert!(
+        r.result
+            .starts_with("waiting for 1 queued review(s) first; usage: "),
+        "{}",
+        r.result
+    );
+}
