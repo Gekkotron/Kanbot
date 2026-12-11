@@ -888,10 +888,15 @@ start():
    fetch origin ...` and `git push --no-verify origin HEAD:<head>`, so gh's credential helper (`gh auth
    git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
    account. Every other git call and the dependency installs get none: the installs run the
-   PR's lifecycle scripts (A.2.11, child environment). The push skips the repo's hooks with
-   `--no-verify` (Kanbot, T-585): `core.hooksPath` often points into the PR's own `.husky/`
-   (set by `npm ci`'s `prepare`), so a hook would run with the token. CI checks the pushed
-   commit instead, as it does for every push.
+   PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The fetches and the
+   push run with every repo hook turned off: command-line config `core.hooksPath=/dev/null`
+   (passed as `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.hooksPath`,
+   `GIT_CONFIG_VALUE_0=/dev/null`, which wins over the repo's config and reaches git's own
+   child processes), and the push adds `--no-verify`. The PR's lifecycle scripts can point
+   `core.hooksPath` anywhere (husky's `prepare` points it into the PR's own `.husky/`), and
+   a fetch or push runs more than `pre-push`: `reference-transaction` on every ref it
+   updates, `pre-auto-gc` from a fetch's automatic maintenance; any of them would run with
+   the token. CI checks the pushed commit instead, as it does for every push.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -1010,7 +1015,7 @@ with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and
 `git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
 sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
 shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a push
-rejection's text is not pushed out by colour codes (the push runs `--no-verify`, so no hook
+rejection's text is not pushed out by colour codes (the push runs no repo hook, so no hook
 output comes back from it). Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean

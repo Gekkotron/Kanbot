@@ -250,24 +250,63 @@ fn head_subjects_push_refresh_and_remove() {
     assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
 }
 
+fn env_of(spec: &CmdSpec, key: &str) -> Option<String> {
+    spec.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+}
+
 #[test]
-fn the_push_skips_the_repo_hooks_so_no_hook_runs_with_the_token() {
+fn fetch_and_push_turn_the_repo_hooks_off_so_no_hook_runs_with_the_token() {
     let fake = FakeCmd::new();
     fake.on("", CmdOutput::ok(""));
     let g = git(&fake).with_token("tok");
-    let (ok, _) = g.push(Path::new("/wt"), "feat/x");
+    let (repo, wt) = (Path::new("/repo"), Path::new("/wt"));
+    g.checkout(repo, "feat/x").unwrap();
+    g.refresh(wt, "feat/x").unwrap();
+    g.start_merge(wt, "main").unwrap();
+    let (ok, _) = g.push(wt, "feat/x");
     assert!(ok);
-    let spec = &fake.specs()[0];
-    assert_eq!(
-        spec.line(),
-        "git -C /wt push --no-verify origin HEAD:feat/x"
-    );
-    let token = spec
-        .env
-        .iter()
-        .find(|(k, _)| k == "GH_TOKEN")
-        .map(|(_, v)| v.to_string_lossy().into_owned());
-    assert_eq!(token.as_deref(), Some("tok"), "the push authenticates");
+    let remote: Vec<CmdSpec> = fake
+        .specs()
+        .into_iter()
+        .filter(|s| {
+            let line = s.line();
+            line.contains(" fetch origin ") || line.contains(" push --no-verify origin ")
+        })
+        .collect();
+    assert_eq!(remote.len(), 4, "{:?}", fake.calls());
+    for spec in &remote {
+        let line = spec.line();
+        assert_eq!(env_of(spec, "GH_TOKEN").as_deref(), Some("tok"), "{line}");
+        // Command-line config: it wins over `core.hooksPath` in the repo's config and
+        // reaches git's own children (`gc --auto`, so no `pre-auto-gc` either).
+        assert_eq!(
+            env_of(spec, "GIT_CONFIG_COUNT").as_deref(),
+            Some("1"),
+            "{line}"
+        );
+        assert_eq!(
+            env_of(spec, "GIT_CONFIG_KEY_0").as_deref(),
+            Some("core.hooksPath"),
+            "{line}"
+        );
+        assert_eq!(
+            env_of(spec, "GIT_CONFIG_VALUE_0").as_deref(),
+            Some("/dev/null"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn local_git_calls_keep_the_repo_config() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let g = git(&fake).with_token("tok");
+    g.head_sha(Path::new("/wt")).unwrap();
+    assert_eq!(env_of(&fake.specs()[0], "GIT_CONFIG_COUNT"), None);
 }
 
 #[test]
@@ -287,11 +326,7 @@ fn only_the_calls_that_reach_origin_carry_the_token() {
     for spec in fake.specs() {
         let line = spec.line();
         let remote = line.contains(" fetch origin ") || line.contains(" push --no-verify origin ");
-        let token = spec
-            .env
-            .iter()
-            .find(|(k, _)| k == "GH_TOKEN")
-            .map(|(_, v)| v.to_string_lossy().into_owned());
+        let token = env_of(&spec, "GH_TOKEN");
         if remote {
             assert_eq!(token.as_deref(), Some("tok"), "{line}");
         } else {

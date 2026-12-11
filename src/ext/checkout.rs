@@ -1,7 +1,8 @@
 //! `git` as the review runner uses it (docs/BEHAVIOR.md, A.2.3 and A.4): a detached
 //! worktree of the PR branch in the run dir, its head, push and refresh. Every call carries
 //! the review's git identity and a `PATH` that finds node and the package managers; only the
-//! calls that reach `origin` (fetch, push) also carry the GitHub token.
+//! calls that reach `origin` (fetch, push) also carry the GitHub token, with the repo's
+//! hooks turned off.
 
 use std::ffi::OsString;
 use std::io;
@@ -94,13 +95,20 @@ impl<'a> ReviewGit<'a> {
         self
     }
 
-    /// The token env of a call that reaches `origin`.
+    /// The env of a call that reaches `origin`: the token, and every repo hook turned off.
+    /// The hooks come from the PR's own tree (its `prepare` script can point
+    /// `core.hooksPath` anywhere, `.husky/` typically), and fetch and push run several
+    /// besides `pre-push`: `reference-transaction` on every ref they update, `pre-auto-gc`
+    /// from fetch's automatic maintenance. `GIT_CONFIG_*` is command-line config: it wins
+    /// over the repo's config and reaches git's own child processes.
     fn remote_env(&self) -> Vec<(&str, &str)> {
-        self.token
-            .as_deref()
-            .map(|t| ("GH_TOKEN", t))
-            .into_iter()
-            .collect()
+        let mut env = vec![
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+            ("GIT_CONFIG_VALUE_0", "/dev/null"),
+        ];
+        env.extend(self.token.as_deref().map(|t| ("GH_TOKEN", t)));
+        env
     }
 
     /// Run any program with the review's environment and colour off, in `cwd`.
@@ -205,9 +213,8 @@ impl<'a> ReviewGit<'a> {
     }
 
     /// `git push --no-verify origin HEAD:<head>` with colour off: success and the trimmed
-    /// output. `--no-verify` skips the pre-push hook: the hook comes from the PR's own tree
-    /// (`core.hooksPath` often points into its `.husky/`), so it would run with `GH_TOKEN`.
-    /// CI runs the same checks on the pushed commit.
+    /// output. No repo hook runs (see [`Self::remote_env`]; `--no-verify` says so for
+    /// `pre-push` too). CI runs the same checks on the pushed commit.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
         let refspec = format!("HEAD:{head}");
         let mut extra = NO_COLOR_ENV.to_vec();
