@@ -251,7 +251,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   non-empty line starts with `API Error`): the error is transient when (case-insensitive) it
   contains `went to sleep` (kind `sleep`), `overloaded` or `API Error: 529` (`overloaded`),
   `timed out` or `timeout` (`timeout`), `connection error|connection reset|connection
-  refused|econnreset|socket hang up|fetch failed|network error` (`connection`), or a 5xx status
+  refused|connection lost|connection closed|econnreset|socket hang up|fetch failed|network
+  error` (`connection`; `API Error: Connection lost mid-response...` is one), or a 5xx status
   right after the prefix (`API Error: 5xx`, `API Error (5xx`) or `internal server error|bad
   gateway|service unavailable|gateway timeout` (`server`). If memo.`resumed` != that kind: send
   `"Your last turn ended on a transient API error. Continue from where you stopped: check git
