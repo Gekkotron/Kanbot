@@ -106,7 +106,9 @@ pub struct Forecast {
     pub of: i64,
     /// The window whose budget sets the cap, when one does.
     pub bound: Option<Kind>,
-    /// A per-agent rate exists, so `cap` is an estimate and not the `of` default.
+    /// A per-agent rate is known: a board agent has run. `cap` is then usually the estimate,
+    /// but right after a 5-hour reset it is the default (`of`, or the auto start value) until
+    /// the new window has readings enough for an estimate.
     pub estimated: bool,
     /// Auto agents are on: the cap may sit at the ceiling and still counts.
     pub auto: bool,
