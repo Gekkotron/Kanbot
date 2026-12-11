@@ -96,7 +96,7 @@ Each PR branches from the latest `origin/main`: `feat/transient-<n>-<slug>`.
    - `bad_request`: a status 400 in the same style, `invalid_request_error|prompt is too long`;
    - `content_filter`: `content filtering policy|violate our usage policy`;
    - `merge_conflict`: `merge conflict|conflict \(content\)|not mergeable`;
-   - `test_failure`: `test result: failed|tests? failed|could not compile|error\[e\d{4}\]|compilation failed`.
+   - `test_failure`: `\btest result: failed|\btests? failed|could not compile|error\[e\d{4}\]|compilation failed`.
 2. **Then the first match, in this order:**
    - `UsageLimit`:
      - kind `rate_limit`: `\b429\b|too many requests|rate[ _]limit(ed)?[ _](error|exceeded)|rate limit exceeded`;

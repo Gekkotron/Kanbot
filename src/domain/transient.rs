@@ -95,7 +95,7 @@ fn permanent() -> &'static [(&'static str, Regex)] {
             ),
             (
                 "test_failure",
-                re("test result: failed|tests? failed|could not compile|error\\[e\\d{4}\\]|compilation failed"),
+                re("\\btest result: failed|\\btests? failed|could not compile|error\\[e\\d{4}\\]|compilation failed"),
             ),
         ]
     })
