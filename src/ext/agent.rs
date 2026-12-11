@@ -257,13 +257,6 @@ pub(super) fn head(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn limit_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)resource_exhausted|quota exceeded|\b429\b").expect("static regex")
-    })
-}
-
 /// A CLI's own error line: Codex's `ERROR`/`FATAL` at its start, after an optional
 /// `[timestamp]`, or Gemini's `[API Error: …]` and `Error when talking to Gemini API`.
 /// `error:` and `Error:` are left out: compilers, test runners and Node print them, and the
@@ -295,7 +288,7 @@ pub(super) fn error_lines(stderr: &str) -> String {
 
 /// Whether a failed CLI run's error text says a usage limit or quota was hit.
 pub(super) fn is_limit(text: &str) -> bool {
-    core::is_usage_limit(text) || limit_re().is_match(text)
+    core::is_usage_limit(text)
 }
 
 /// The `Limited` error for a failed run whose own error says so: `error`, the error the CLI

@@ -142,6 +142,7 @@ src/
     policy.rs             guard rails for AI agents, whatever the transport
     question.rs           QUESTION FOR HUMAN and the relayed answer
     stopped.rs            API error stops, transient kinds
+    transient.rs          one classifier of failure text: network, API outage, usage limit, permanent
     retry.rs              retry count and delays
     runner.rs             Actions jobs that compete for the same runner OS
     settings.rs           board-wide settings: ints stored as text

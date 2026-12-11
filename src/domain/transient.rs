@@ -102,7 +102,7 @@ fn permanent() -> &'static [(&'static str, Regex)] {
 }
 
 /// How a status code is introduced in machine-produced text.
-const STATUS: &str = "(?:http|status code|status|api error:?|error:?)\\s*\\(?";
+const STATUS: &str = "(?:http|status code|status|api error|error):?\\s*\\(?";
 
 /// An HTTP 401 or 403: permanent, unless the text is about a rate limit (GitHub answers
 /// a rate limit with a 403).

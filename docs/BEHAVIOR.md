@@ -1632,6 +1632,12 @@ Read-only, no subprocess, no stored state.
   --abbrev-ref HEAD`, `log --first-parent --format=%s A..HEAD`, `push origin HEAD:H`, `checkout
   --detach origin/H`, `worktree remove --force`, `worktree prune`.
 - osascript notifications (best effort, macOS).
+- Transient failures: every check of whether a failure is worth waiting out (the stopped-worker
+  resume, `gh` network retries, `se` hiccups, review and agent usage limits) asks the one
+  classifier in `domain/transient.rs`, which answers a class (network, API outage, usage limit,
+  permanent) and a kind. Permanent, never retried: authentication (401/403 without a rate limit,
+  bad credentials), a missing remote ref, a repository that is not found or denied, a bad request
+  (400, prompt too long), a content filter, a merge conflict, a failed build or test.
 - Sleep assertion (A.1.2): `caffeinate -i -w <pid>` (macOS), `systemd-inhibit
   --what=idle:sleep --who=kanbot --why=kanbot workers running --mode=block tail --pid=<pid> -f
   /dev/null` (Linux), ended with `kill -TERM <pid>`.

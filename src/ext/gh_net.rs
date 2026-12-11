@@ -2,28 +2,17 @@
 //! (TLS or connect timeout, a reset connection, an HTTP 5xx, gh's own offline message) that
 //! is worth trying again, as opposed to an answer that will not change.
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use regex::Regex;
+use crate::domain::transient::{Class, classify};
 
 /// The pauses between the tries of a review `gh` call that failed with a network error:
 /// two retries.
 pub const NET_RETRY_PAUSES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 
-fn network() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)tls handshake timeout|i/o timeout|operation timed out|connection timed out|connection reset|connection refused|could not resolve host|no such host|network is unreachable|unexpected eof|http 5\d\d|\b5\d\d (bad gateway|service unavailable|gateway timeout|internal server error)|bad gateway|service unavailable|gateway timeout|error connecting to \S|check your internet connection",
-        )
-        .expect("static regex")
-    })
-}
-
 /// `true` when `text` (a `gh` error) says the network or GitHub failed for a moment.
 pub fn is_network_error(text: &str) -> bool {
-    network().is_match(text)
+    matches!(classify(text).class, Class::Network | Class::ApiOutage)
 }
 
 #[cfg(test)]
