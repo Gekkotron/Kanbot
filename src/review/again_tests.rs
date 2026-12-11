@@ -316,7 +316,7 @@ fn a_retry_whose_spawn_fails_uses_its_slot_silently_and_waits_the_next_delay() {
     let fx = Fx::new();
     let (id, _gh) = auto_running(&fx);
     let stay = fx.task(&id).moved_at;
-    end(&fx, 4000, 75);
+    end(&fx, 4000, 1);
     assert!(again(&fx, 0).is_empty(), "reads the PR head");
     let runs = fx.runs(&id);
     fx.fake.missing_once("/opt/kanbot");
@@ -357,7 +357,7 @@ const SPAWN: &str = "the review process could not be started";
 fn a_spawn_that_keeps_failing_gives_up_after_the_retries() {
     let fx = Fx::new();
     let (id, _gh) = auto_running(&fx);
-    end(&fx, 4000, 75);
+    end(&fx, 4000, 1);
     again(&fx, 0);
     fx.fake.missing("/opt/kanbot");
     let views = || {

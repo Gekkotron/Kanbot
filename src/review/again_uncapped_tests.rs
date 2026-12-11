@@ -1,6 +1,7 @@
 //! "Try again later" is retried with no cap (T-592, docs/BEHAVIOR.md, A.2.8): on the shared
 //! back-off, after the Claude usage reset on a usage limit, with a still-failing note every
-//! 6 h. A crash and a spawn failure keep the cap of 3.
+//! 6 h. A crash keeps the cap of 3, counted apart from the uncapped retries; a spawn failure
+//! keeps the class of the stay.
 
 use chrono::{DateTime, Duration, Utc};
 
@@ -12,6 +13,7 @@ use crate::store::{command_ops, history, task_ops};
 
 const PASS: &str = r#"[{"name":"ci","state":"SUCCESS","bucket":"pass"}]"#;
 const LATER: &str = "the run asked to try again later (exit 75)";
+const SPAWN: &str = "the review process could not be started";
 const MIN: i64 = 60;
 
 fn at(base: DateTime<Utc>, secs: i64) -> DateTime<Utc> {
@@ -143,6 +145,79 @@ fn a_crash_still_gives_up_after_three() {
     );
 }
 
+/// The card's stay already spent `n` uncapped retries.
+fn spent_uncapped(fx: &Fx, id: &str, n: u32) {
+    let stay = fx.task(id).moved_at;
+    fx.store
+        .write(|tx| {
+            for k in 1..=n {
+                command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#u{k}"))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_spawn_failure_after_three_uncapped_retries_is_retried_with_no_cap() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    let stay = fx.task(&id).moved_at;
+    spent_uncapped(&fx, &id, AGAIN_MAX);
+    let base = Utc::now();
+    end_at(&fx, &id, 4000, 75, base, 0);
+    let retry_delay = crate::domain::retry::retry_delay_secs;
+    fx.fake.missing_once("/opt/kanbot");
+    let failed = retry_delay(4) + 5;
+    assert!(fx.svc.try_again_ended_runs_at(at(base, failed)).is_empty());
+    assert_eq!(autos(&fx, &id), 2, "retry 4 tried to start");
+    assert!(comments(&fx, &id).is_empty(), "{:?}", comments(&fx, &id));
+    // Retry 5 follows on the uncapped back-off, counted from the failure.
+    assert!(
+        fx.svc
+            .try_again_ended_runs_at(at(base, failed + retry_delay(5) - 70))
+            .is_empty()
+    );
+    assert_eq!(
+        fx.svc
+            .try_again_ended_runs_at(at(base, failed + retry_delay(5) + 5)),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(autos(&fx, &id), 3);
+    assert_eq!(
+        comments(&fx, &id),
+        [format!("review: trying again (5) after: {SPAWN}")]
+    );
+    let slots: Vec<String> = fx
+        .store
+        .read(|c| command_ops::firings(c, AGAIN_KEY, Some(&id)))
+        .unwrap()
+        .into_iter()
+        .map(|(_, anchor, _)| anchor)
+        .collect();
+    assert!(slots.contains(&format!("{stay}#u4")), "{slots:?}");
+    assert!(slots.contains(&format!("{stay}#u5")), "{slots:?}");
+}
+
+#[test]
+fn a_crash_after_three_uncapped_retries_still_gets_its_three() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    spent_uncapped(&fx, &id, AGAIN_MAX + 2);
+    let base = Utc::now();
+    end_at(&fx, &id, 4000, 1, base, 0);
+    assert!(fx.svc.try_again_ended_runs_at(at(base, 0)).is_empty());
+    assert_eq!(
+        fx.svc
+            .try_again_ended_runs_at(at(base, again_delay_secs(1) + 5)),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(
+        comments(&fx, &id),
+        ["review: trying again (1 of 3) after: the review run crashed (exit 1)"]
+    );
+}
+
 #[test]
 fn a_usage_limit_run_waits_for_the_reset() {
     let fx = Fx::new();
@@ -252,6 +327,15 @@ fn the_class_of_an_exit_75_run_follows_the_newest_review_comment_of_the_stay() {
     assert_eq!(class("75"), Class::ApiOutage);
     assert_eq!(class("1"), Class::Permanent);
     assert_eq!(class("spawn"), Class::Permanent);
+    fx.store
+        .write(|tx| command_ops::record_firing(tx, AGAIN_KEY, &id, &format!("{stay}#u1")))
+        .unwrap();
+    assert_eq!(
+        class("spawn"),
+        Class::ApiOutage,
+        "a spawn failure of a stay with an uncapped retry stays recoverable"
+    );
+    assert_eq!(class("1"), Class::Permanent);
     fx.store
         .write(|tx| {
             task_ops::comment(

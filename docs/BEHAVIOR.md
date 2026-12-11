@@ -1236,11 +1236,15 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   - (T-592) The class of the ended run comes from the tail of the row's anchor. Exit 75 is
     recoverable: `usage limit` when the newest comment by `agent:review` of the stay (history
     rows of the card at or after `moved_at`) classifies as a usage limit
-    (`domain::transient`), else `api outage`. Any other exit code and the spawn-failure tail
-    (`spawn`) are `permanent`: the cap of 3 and the delays below, the give-up comment
-    unchanged.
+    (`domain::transient`), else `api outage`. The spawn-failure tail (`spawn`) is recoverable
+    in the same way when the stay has an uncapped retry (a row `builtin:review-again`, anchor
+    `<moved_at>#u1`), so a spawn failure never ends the retries of an exit-75 stay. Any other
+    exit code, and the `spawn` tail otherwise, are `permanent`: the cap of 3 and the delays
+    below, the give-up comment unchanged.
   - Retry k of the stay is the first k in 1.. with no row `builtin:review-again`, anchor
-    `<moved_at>#<k>`; for a permanent run only k in 1..3 count. A permanent run is due once it
+    `<moved_at>#<k>` for a permanent run (only k in 1..3 count) or `<moved_at>#u<k>` for a
+    recoverable one. The two are counted apart: a crash after any number of uncapped retries
+    still has its 3. A permanent run is due once it
     ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
     at `next_try_at`: the run's end plus the shared back-off (5, 10, 20, 40, then 60
     minutes for k = 1, 2, 3, ...); for a usage limit not before the 5-hour reset of the last
@@ -1250,23 +1254,24 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     error waits) the first time it sees the row, records it (`builtin:review-again-head`,
     anchor = head sha), and reads it again when the retry is due. A different head drops the
     row: the run that failed was for another commit.
-  - Due: in one transaction, check that no `builtin:review-again` `<moved_at>#<k>` row exists
+  - Due: in one transaction, check that no `builtin:review-again` row of retry k exists
     and no review job of the card is queued or running (either means another sweep or a click
     did it: nothing), drop the row, and read `command_runs.last_reviewer`. Then an `auto`
     review is submitted with that reviewer (no run-budget reset, no `builtin:review-auto`
     change). Only when that submit queues or starts the review (T-575) does the sweep record
-    `builtin:review-again` `<moved_at>#<k>` and comment (actor `agent:review`) `review: trying
+    `builtin:review-again` for retry k and comment (actor `agent:review`) `review: trying
     again (k of 3) after: <reason>` (a permanent run), or, with no cap, `review: trying again
     (k) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
     or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
     keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
     retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
     A retry whose process cannot be spawned (T-577; the job finishes at once, not counted) is
-    not announced, but its slot is used: `builtin:review-again` `<moved_at>#<k>` is recorded,
+    not announced, but its slot is used: `builtin:review-again` for retry k is recorded,
     the `builtin:review-again-head` row is put back as it was, and `builtin:review-again-due`
     is recorded again with anchor `<moved_at>|spawn` and fired_at = that sweep. Retry k+1 is
     then due after its own delay from the failure, its reason is `the review process could
-    not be started`, and a spawn that keeps failing reaches the give-up below.
+    not be started`, and a spawn that keeps failing reaches the give-up below (a permanent
+    run) or keeps being retried on the back-off (a stay with an uncapped retry).
     (T-579) A retry that was queued keeps the `builtin:review-again-head` row while it waits.
     When the queue later comes to start a queued `auto` review (a retry or not) and its
     process cannot be spawned, and its card is still in `testing` and not archived,

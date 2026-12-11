@@ -8,16 +8,18 @@
 //! a new `auto` review once retry k's delay has passed. A run that ended 75 is recoverable
 //! and retried with no cap on the shared back-off, after the usage reset on a usage limit
 //! (T-592); a crash or a spawn failure is retried at most [`AGAIN_MAX`] times per stay
-//! in Testing. It drops the row when the card left Testing, its project left Auto-merge, its
-//! PR is gone or its PR head moved since the run ended. A retry whose process cannot be
-//! spawned uses its slot without a comment and is due again after the next delay, so a
-//! spawn that keeps failing ends in the give-up comment too (T-577). So is a queued `auto`
-//! review whose process the queue could not spawn when it came to start it (T-579).
+//! in Testing, counted apart from the uncapped retries. It drops the row when the card left
+//! Testing, its project left Auto-merge, its PR is gone or its PR head moved since the run
+//! ended. A retry whose process cannot be spawned uses its slot without a comment and is due
+//! again after the next delay, so a spawn that keeps failing ends in the give-up comment too
+//! (T-577), unless the stay has an uncapped retry: its spawn failures stay uncapped. So is a
+//! queued `auto` review whose process the queue could not spawn when it came to start it
+//! (T-579).
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
-use self::plan::Step;
+use self::plan::{Step, slot_anchor};
 use super::auto::pr_url_for;
 use super::flow::EXIT_RETRY_LATER;
 use super::queue::{ReviewService, Submitted};
@@ -35,7 +37,8 @@ use crate::store::{Result, settings, task_ops, tasks};
 pub const AGAIN_DUE_KEY: &str = "builtin:review-again-due";
 /// `rule_firings` key: the PR head the sweep first read after that run (the anchor).
 pub const AGAIN_HEAD_KEY: &str = "builtin:review-again-head";
-/// `rule_firings` key: retry k of a stay in Testing (anchor `<moved_at>#<k>`).
+/// `rule_firings` key: retry k of a stay in Testing (anchor `<moved_at>#<k>` when capped,
+/// `<moved_at>#u<k>` when not).
 pub const AGAIN_KEY: &str = "builtin:review-again";
 /// `rule_firings` key: the stays (anchor = `moved_at`) told the retries are spent.
 pub const AGAIN_GAVE_UP_KEY: &str = "builtin:review-again-gave-up";
@@ -134,17 +137,17 @@ fn due_again(
     command_ops::record_firing_at(tx, AGAIN_DUE_KEY, id, &anchor, &format_iso(now))
 }
 
-/// Retry `k` of stay `stay` could not spawn its process: its slot is used, not announced,
-/// and the run is due again ([`due_again`]).
+/// Retry `k` of stay `stay` (`capped` or not) could not spawn its process: its slot is used,
+/// not announced, and the run is due again ([`due_again`]).
 fn spawn_failed(
     tx: &Connection,
     id: &str,
     stay: &str,
-    k: u32,
+    (k, capped): (u32, bool),
     heads: &Heads,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#{k}"))?;
+    command_ops::record_firing(tx, AGAIN_KEY, id, &slot_anchor(stay, k, capped))?;
     due_again(tx, id, stay, heads, now)
 }
 
@@ -306,7 +309,7 @@ impl ReviewService {
         now: DateTime<Utc>,
     ) -> Result<bool> {
         let claimed = self.store.write(|tx| {
-            let anchor = format!("{stay}#{k}");
+            let anchor = slot_anchor(stay, k, capped);
             // Done by another sweep, or a review was queued since the plan was read.
             if command_ops::last_fired(tx, AGAIN_KEY, id, &anchor)?.is_some()
                 || command_ops::get_job(tx, REVIEW_KEY, id)?.is_some()
@@ -343,7 +346,7 @@ impl ReviewService {
             Submitted::SpawnFailed => {
                 // Nothing ran: the slot is spent so a spawn that keeps failing ends in give_up.
                 self.store
-                    .write(|tx| spawn_failed(tx, id, stay, k, &heads, now))?;
+                    .write(|tx| spawn_failed(tx, id, stay, (k, capped), &heads, now))?;
                 tracing::warn!("review again: {id}: retry {k} could not start its process");
             }
             // Kept while the retry waits, for a spawn that fails when it starts (T-579).
@@ -371,7 +374,7 @@ impl ReviewService {
             return Ok(false);
         }
         self.store.write(|tx| {
-            command_ops::record_firing(tx, AGAIN_KEY, id, &format!("{stay}#{k}"))?;
+            command_ops::record_firing(tx, AGAIN_KEY, id, &slot_anchor(stay, k, capped))?;
             task_ops::comment(tx, id, &again_comment(k, capped, reason), REVIEW_ACTOR)
         })?;
         tracing::info!("review again: {id}: retry {k} after: {reason}");

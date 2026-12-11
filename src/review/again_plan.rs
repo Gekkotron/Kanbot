@@ -9,7 +9,7 @@ use crate::domain::time::parse_iso;
 use crate::domain::transient::{Class, classify};
 use crate::store::history;
 
-use super::{AGAIN_HEAD_KEY, AGAIN_KEY, AGAIN_MAX, pr_url_for};
+use super::{AGAIN_HEAD_KEY, AGAIN_KEY, AGAIN_MAX, SPAWN_FAILED, pr_url_for};
 use crate::review::REVIEW_KEY;
 use crate::review::queue::ReviewService;
 use crate::store::command_ops;
@@ -30,11 +30,29 @@ pub(super) fn last_review_comment(c: &Connection, id: &str, stay: &str) -> Resul
         .and_then(|r| r.comment))
 }
 
+/// The [`AGAIN_KEY`] anchor of retry `k` of the stay `stay`: `<stay>#<k>` for a `capped`
+/// (permanent) run, `<stay>#u<k>` for a recoverable one, so each counts its own retries and
+/// a crash after many uncapped retries still has its 3.
+pub(super) fn slot_anchor(stay: &str, k: u32, capped: bool) -> String {
+    if capped {
+        format!("{stay}#{k}")
+    } else {
+        format!("{stay}#u{k}")
+    }
+}
+
 /// The class of an ended run, from the tail of its [`AGAIN_DUE_KEY`] anchor (Decision 4):
 /// exit 75 is recoverable, a usage limit when the newest review comment of the stay says so,
-/// else an API outage; any other exit code and a spawn failure are permanent (capped).
+/// else an API outage. A spawn failure is recoverable in the same way once the stay has an
+/// uncapped retry (it failed to start a retry of a recoverable run), else permanent, like any
+/// other exit code (capped).
 pub fn again_class(c: &Connection, id: &str, stay: &str, tail: &str) -> Result<Class> {
-    if tail.parse::<i32>() != Ok(EXIT_RETRY_LATER) {
+    let recoverable = if tail == SPAWN_FAILED {
+        command_ops::last_fired(c, AGAIN_KEY, id, &slot_anchor(stay, 1, false))?.is_some()
+    } else {
+        tail.parse::<i32>() == Ok(EXIT_RETRY_LATER)
+    };
+    if !recoverable {
         return Ok(Class::Permanent);
     }
     let class = last_review_comment(c, id, stay)?.map(|t| classify(&t).class);
@@ -47,6 +65,7 @@ pub fn again_class(c: &Connection, id: &str, stay: &str, tail: &str) -> Result<C
 /// The first retry of the stay `stay` not done yet, `None` when they are spent.
 ///
 /// A `capped` (permanent) run has [`AGAIN_MAX`] of them; a recoverable one has no upper bound.
+/// The two are counted apart ([`slot_anchor`]).
 pub(super) fn next_retry(
     c: &Connection,
     id: &str,
@@ -55,7 +74,7 @@ pub(super) fn next_retry(
 ) -> Result<Option<u32>> {
     let last = if capped { AGAIN_MAX } else { u32::MAX };
     for k in 1..=last {
-        if command_ops::last_fired(c, AGAIN_KEY, id, &format!("{stay}#{k}"))?.is_none() {
+        if command_ops::last_fired(c, AGAIN_KEY, id, &slot_anchor(stay, k, capped))?.is_none() {
             return Ok(Some(k));
         }
     }
