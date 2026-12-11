@@ -1,7 +1,6 @@
 //! `se`, the super.engineering command line: thin typed calls that build the exact command
 //! lines of docs/BEHAVIOR.md, A.4 and parse the JSON answers.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -27,66 +26,11 @@ pub fn tool_path(se_bin: &Path) -> String {
     )
 }
 
-pub use super::se_agent::{SeAgent, parse_agents, pick_agent, pick_launched};
+pub use super::launcher::Agent;
+pub use super::se_agent::{parse_agents, pick_agent, pick_launched};
 use super::se_errors::KILLED;
 pub use super::se_errors::{is_refusal, is_timeout, is_transient, is_unreachable};
-
-/// Every dict with `id`, `project_id` and `path` in a `se workspace list --json` answer.
-pub fn workspace_items(data: &Value) -> Vec<Value> {
-    fn walk(v: &Value, out: &mut Vec<Value>) {
-        match v {
-            Value::Object(map) => {
-                let set = |k: &str| map.get(k).is_some_and(|x| !is_empty(x));
-                if set("id") && set("project_id") && set("path") {
-                    out.push(v.clone());
-                }
-                map.values().for_each(|x| walk(x, out));
-            }
-            Value::Array(items) => items.iter().for_each(|x| walk(x, out)),
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    walk(data, &mut out);
-    out
-}
-
-fn is_empty(v: &Value) -> bool {
-    match v {
-        Value::Null => true,
-        Value::String(s) => s.is_empty(),
-        Value::Bool(b) => !b,
-        _ => false,
-    }
-}
-
-/// realpath of each primary checkout -> its super.engineering project id.
-pub fn primary_projects(data: &Value, real: impl Fn(&str) -> String) -> HashMap<String, String> {
-    let mut found = HashMap::new();
-    fn walk(v: &Value, real: &dyn Fn(&str) -> String, out: &mut HashMap<String, String>) {
-        match v {
-            Value::Object(map) => {
-                let primary = map.get("is_primary").is_some_and(|p| !is_empty(p));
-                let path = map
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .filter(|p| !p.is_empty());
-                let project = map
-                    .get("project_id")
-                    .and_then(Value::as_str)
-                    .filter(|p| !p.is_empty());
-                if let (true, Some(path), Some(project)) = (primary, path, project) {
-                    out.insert(real(path), project.to_string());
-                }
-                map.values().for_each(|x| walk(x, real, out));
-            }
-            Value::Array(items) => items.iter().for_each(|x| walk(x, real, out)),
-            _ => {}
-        }
-    }
-    walk(data, &real, &mut found);
-    found
-}
+pub use super::se_workspace::{primary_pairs, primary_projects, workspace_items};
 
 /// The worktree path and the agent target in the JSON answer of `se worktree create`.
 ///
@@ -244,7 +188,7 @@ impl<'a> Se<'a> {
     }
 
     /// Every agent `se` lists in `worktree`; `None` when there is no workspace.
-    pub fn agents(&self, worktree: &str) -> Result<Option<Vec<SeAgent>>, String> {
+    pub fn agents(&self, worktree: &str) -> Result<Option<Vec<Agent>>, String> {
         let data = self.call(&["agents", "list", "--worktree", worktree])?;
         Ok(data.as_ref().map(parse_agents))
     }
@@ -255,7 +199,7 @@ impl<'a> Se<'a> {
         worktree: &str,
         target: Option<&str>,
         label: Option<&str>,
-    ) -> Result<Option<SeAgent>, String> {
+    ) -> Result<Option<Agent>, String> {
         Ok(self
             .agents(worktree)?
             .and_then(|all| pick_agent(&all, target, label)))
