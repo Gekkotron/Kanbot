@@ -283,3 +283,7 @@ pub fn parse_reset(text: &str) -> Option<i64> {
 #[cfg(test)]
 #[path = "transient_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "transient_strict_tests.rs"]
+mod strict_tests;
