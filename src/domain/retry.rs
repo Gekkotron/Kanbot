@@ -25,6 +25,10 @@ pub fn retry_delay_secs(attempt: u32) -> i64 {
 /// Seconds a usage-limit retry waits after the reset, so the first try lands after it.
 pub const USAGE_RESET_GRACE_SECS: i64 = 120;
 
+/// The length of the Claude 5-hour usage window: a reset further away than this after a
+/// failure belongs to the next window, not to the one that failed.
+pub const USAGE_WINDOW_SECS: i64 = 5 * 3600;
+
 /// A card still failing this long after its last noted try gets a "still failing" comment.
 pub const STILL_FAILING_SECS: i64 = 6 * 3600;
 
@@ -33,8 +37,8 @@ pub const EPISODE_GAP_SECS: i64 = 2 * 3600;
 
 /// When try `attempt` (1-based) is due after a failure at `failed_at`.
 ///
-/// A usage limit waits for the reset (the board's `usage_reset` when it is after the
-/// failure, else the reset named in the text) plus [`USAGE_RESET_GRACE_SECS`], but never
+/// A usage limit waits for the reset (the board's `usage_reset` when its window holds the
+/// failure, that is it is after it and within 5 hours, else the reset named in the text) plus [`USAGE_RESET_GRACE_SECS`], but never
 /// less than the backoff. Other classes have only the backoff.
 pub fn next_try_at(
     class: Class,
@@ -47,7 +51,7 @@ pub fn next_try_at(
         return base;
     };
     let reset = usage_reset
-        .filter(|r| *r > failed_at)
+        .filter(|r| *r > failed_at && *r <= failed_at + TimeDelta::seconds(USAGE_WINDOW_SECS))
         .or_else(|| resets_at.and_then(|s| DateTime::from_timestamp(s, 0)));
     match reset {
         Some(r) => base.max(r + TimeDelta::seconds(USAGE_RESET_GRACE_SECS)),

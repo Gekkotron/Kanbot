@@ -198,6 +198,52 @@ fn a_usage_limit_run_waits_for_the_reset() {
 }
 
 #[test]
+fn a_reset_of_the_next_window_does_not_delay_the_retry() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    let base = Utc::now();
+    let read = |reset_in: i64| {
+        let t = |d: i64| format_iso(at(base, d));
+        fx.usage_src.set(Ok(format!(
+            r#"{{"five_hour":{{"utilization":10,"resets_at":"{}"}},
+                "seven_day":{{"utilization":10,"resets_at":"{}"}}}}"#,
+            t(reset_in),
+            t(86_400)
+        )));
+        let (s, agents) = fx
+            .store
+            .read(|c| {
+                Ok((
+                    crate::store::settings::current(c)?,
+                    crate::usage::running_agents(c)?,
+                ))
+            })
+            .unwrap();
+        fx.usage.refresh(&s, agents);
+    };
+    // The reading names the next window's reset: the first window (reset at +2 h) is over.
+    read(7 * 3600);
+    fx.store
+        .write(|tx| {
+            task_ops::comment(
+                tx,
+                &id,
+                "review: Claude usage limit reached, click Review & merge to retry",
+                REVIEW_ACTOR,
+            )
+        })
+        .unwrap();
+    end_at(&fx, &id, 4000, 75, base, 0);
+    assert!(fx.svc.try_again_ended_runs_at(at(base, 4 * MIN)).is_empty());
+    assert_eq!(
+        fx.svc
+            .try_again_ended_runs_at(at(base, 2 * 3600 + 2 * MIN + 5)),
+        std::slice::from_ref(&id),
+        "queued after the first window's reset, not at the end of the next one"
+    );
+}
+
+#[test]
 fn the_class_of_an_exit_75_run_follows_the_newest_review_comment_of_the_stay() {
     let fx = Fx::new();
     let (id, _gh) = auto_running(&fx);
