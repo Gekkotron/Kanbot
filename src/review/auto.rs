@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use super::queue::{ReviewService, Submitted};
+use super::red_ci::prune_red_bases;
 use super::{AUTO_KEY, Mode, REVIEW_KEY};
 use crate::autopilot::discover::NO_GH_USER;
 use crate::domain::ci::ci_state_buckets;
@@ -316,6 +317,9 @@ impl ReviewService {
     }
 
     pub(super) fn sweep_github_ci_at(&self, only: Option<&str>, now: DateTime<Utc>) -> Vec<String> {
+        if let Err(e) = self.store.write(|tx| prune_red_bases(tx)) {
+            tracing::warn!("CI watch: could not prune the red bases: {e}");
+        }
         let cands = match self.github_candidates(only) {
             Ok(c) => c,
             Err(e) => {
