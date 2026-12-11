@@ -155,6 +155,7 @@ fn fc(cap: Option<i64>, of: i64, bound: Option<Kind>) -> Forecast {
         cap,
         of,
         bound,
+        estimated: true,
         readings: Vec::new(),
     }
 }

@@ -297,3 +297,34 @@ fn idle_reads_keep_the_per_agent_rate() {
     let after = f.per_agent[0].unwrap();
     assert!(after > 0.0 && after <= before, "{before} -> {after}");
 }
+
+#[test]
+fn the_cap_is_an_estimate_only_once_an_agent_ran() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    run(
+        &mut f,
+        &l,
+        4,
+        60 * MIN,
+        90 * MIN,
+        |t| hours(t) * 10.0,
+        |_| 0,
+    );
+    let fc = f.forecast(&l, 4, T0 + 90 * MIN).unwrap();
+    assert!(
+        !fc.estimated,
+        "no agent ran: the cap is the total by default"
+    );
+    assert_eq!(fc.cap, Some(4));
+    run(
+        &mut f,
+        &l,
+        4,
+        95 * MIN,
+        120 * MIN,
+        |t| hours(t) * 10.0,
+        |_| 1,
+    );
+    assert!(f.forecast(&l, 4, T0 + 120 * MIN).unwrap().estimated);
+}
