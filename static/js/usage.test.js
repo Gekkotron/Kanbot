@@ -89,6 +89,16 @@ test("meter: a hold that is off has no tick and no status", () => {
   assert.equal(m.status, "");
 });
 
+test("meter: a hold that is off never warns, even when the forecast reaches 100 % first", () => {
+  const m = meterModel("5-hour window", { pct: 62, resets_at: in5h },
+    { ...o5, pct: 62, at_reset: 114.2, hold: 100, hold_at: hm(19, 10) }, 0, now);
+  assert.equal(m.hold, null);
+  assert.equal(m.holdPct, null);
+  assert.equal(m.state, null);
+  assert.equal(m.status, "");
+  assert.equal(m.at, 114);
+});
+
 test("meter: no forecast shows the used part only; no window, no meter", () => {
   const m = meterModel("Week", { pct: 18, resets_at: nextFri.toISOString() }, null, 98, now);
   assert.equal(m.at, null);

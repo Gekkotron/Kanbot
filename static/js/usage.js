@@ -51,7 +51,7 @@ export function meterModel(label, win, o, hold, now = new Date()) {
   const on = hold > 0;
   let state = null;
   if (on && win.pct >= hold) state = "held";
-  else if (o && o.hold_at) state = "warn";
+  else if (on && o && o.hold_at) state = "warn";
   else if (o && on) state = "ok";
   const status = state === "held" ? `held until ${reset}`
     : state === "warn" ? `hits the hold at ${resetText(o.hold_at, now)}`
