@@ -64,7 +64,7 @@ pub struct ReviewService {
     /// No queued review starts while the machine is overloaded (`crate::load`).
     load: Arc<LoadGate>,
     /// Nor while the Claude usage is over a limit (`crate::usage`).
-    usage: Arc<UsageGate>,
+    pub(super) usage: Arc<UsageGate>,
     /// Serialises the decisions of one process: submit, start, finish, drain.
     pub(super) gate: Mutex<()>,
     /// The children this process started, by card.

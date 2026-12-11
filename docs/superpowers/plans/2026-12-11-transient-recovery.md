@@ -231,7 +231,7 @@ The comment texts follow Decision 7.
 
 `plan()` changes:
 - When `block_class` is recoverable, `done >= MAX_RETRIES` no longer gives up: it retries.
-- Before a `Retry` of a recoverable episode with `done >= 1`, if no comment starting with `↻ still failing` or `review: retrying` by `agent:review` exists in the last 6 h, and the episode's first block is ≥ 6 h old, the first sweep posts the note (`Plan::Note`), and the same sweep then goes on to the retry.
+- Before a `Retry` of a recoverable episode with `done >= 1`, if no comment starting with `↻ still failing` by `agent:review` exists in the last 6 h (the hourly retry comments must not count, or the note never fires), and the episode's first block is ≥ 6 h old, the first sweep posts the note (`Plan::Note`), and the same sweep then goes on to the retry.
 
 Keep the `transient_block` candidate list as it is. Only the cap depends on the class.
 

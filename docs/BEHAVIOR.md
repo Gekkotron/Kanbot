@@ -1206,6 +1206,20 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - After 5 retries the card stays blocked, and the comment `review: still failing after
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
+- (Kanbot, T-592) The cap of 5 applies by block kind. A block whose class (`domain::transient`)
+  is recoverable has no cap: `review: network error` (its text classified, an unmatched one being network; an HTTP 503 is an outage, `HTTP 401: Bad credentials` is permanent and capped), `review: CI never got a GitHub
+  runner` (API outage), and a checkout failure whose text classifies as network, outage or usage
+  limit. A timeout block, and a checkout failure that classifies as permanent (for example `HTTP
+  401: Bad credentials`) or that nothing matches, keep the cap and the text above. The delay of
+  retry N stays 5, 10, 20, 40, then 60 minutes. An uncapped retry moves the card with `review:
+  retrying after a transient failure (<reason>), attempt N` (no `of 5`).
+- (Kanbot, T-592) An uncapped episode with at least one retry whose first block (the first move
+  into `blocked` by `agent:review` after the episode start) is 6 hours old gets, in the sweep
+  that finds no comment by `agent:review` starting with `↻ still failing` in the last 6 hours
+  (the hourly `review: retrying` comments do not count), the comment `↻ still failing: <class> — <error line>; <N> tries since
+  <first block, UTC>; next try <due time, UTC>` (actor `agent:review`), and the same sweep then
+  goes on to the retry if it is due. So it recurs about every 6 hours while the failure lasts. Only
+  notes of the current episode count for that 6-hour dedupe (earlier episodes' notes are ignored).
 - (Kanbot, T-573) An auto run that ends in Testing. Exit 75 (try again later) is not counted
   as a run and leaves the card in Testing, and so does a crash that Blocks nothing. The
   retries above only look at Blocked cards, so such a card would wait for a click.
@@ -1219,28 +1233,45 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     when the card is gone, archived, out of `testing`, or moved since (`moved_at` differs: a new
     stay), when its project's Auto-merge is off, when it has no PR, or when there is no
     `KANBAN_GH_USER`. While a review job of the card is queued or running, it waits.
-  - Retry k of the stay is the first k in 1..3 with no row `builtin:review-again`, anchor
-    `<moved_at>#<k>`. It is due once the run ended 10, 20, then 40 minutes ago (k = 1, 2, 3).
+  - (T-592) The class of the ended run comes from the tail of the row's anchor. Exit 75 is
+    recoverable: `usage limit` when the newest comment by `agent:review` of the stay (history
+    rows of the card at or after `moved_at`) classifies as a usage limit
+    (`domain::transient`), else `api outage`. The spawn-failure tail (`spawn`) is recoverable
+    in the same way when the stay has an uncapped retry (a row `builtin:review-again`, anchor
+    `<moved_at>#u1`), so a spawn failure never ends the retries of an exit-75 stay. Any other
+    exit code, and the `spawn` tail otherwise, are `permanent`: the cap of 3 and the delays
+    below, the give-up comment unchanged.
+  - Retry k of the stay is the first k in 1.. with no row `builtin:review-again`, anchor
+    `<moved_at>#<k>` for a permanent run (only k in 1..3 count) or `<moved_at>#u<k>` for a
+    recoverable one. The two are counted apart: a crash after any number of uncapped retries
+    still has its 3. A permanent run is due once it
+    ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
+    at `next_try_at`: the run's end plus the shared back-off (5, 10, 20, 40, then 60
+    minutes for k = 1, 2, 3, ...); for a usage limit not before the 5-hour reset of the last
+    fresh usage reading (`UsageGate::five_hour_resets_at`, when it is after the run's end,
+    else the reset named in the comment) plus 2 minutes.
     The sweep reads the PR head (`gh pr view --json headRefOid,mergeable,baseRefName`; a `gh`
     error waits) the first time it sees the row, records it (`builtin:review-again-head`,
     anchor = head sha), and reads it again when the retry is due. A different head drops the
     row: the run that failed was for another commit.
-  - Due: in one transaction, check that no `builtin:review-again` `<moved_at>#<k>` row exists
+  - Due: in one transaction, check that no `builtin:review-again` row of retry k exists
     and no review job of the card is queued or running (either means another sweep or a click
     did it: nothing), drop the row, and read `command_runs.last_reviewer`. Then an `auto`
     review is submitted with that reviewer (no run-budget reset, no `builtin:review-auto`
     change). Only when that submit queues or starts the review (T-575) does the sweep record
-    `builtin:review-again` `<moved_at>#<k>` and comment (actor `agent:review`) `review: trying
-    again (k of 3) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
+    `builtin:review-again` for retry k and comment (actor `agent:review`) `review: trying
+    again (k of 3) after: <reason>` (a permanent run), or, with no cap, `review: trying again
+    (k) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
     or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
     keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
     retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
     A retry whose process cannot be spawned (T-577; the job finishes at once, not counted) is
-    not announced, but its slot is used: `builtin:review-again` `<moved_at>#<k>` is recorded,
+    not announced, but its slot is used: `builtin:review-again` for retry k is recorded,
     the `builtin:review-again-head` row is put back as it was, and `builtin:review-again-due`
     is recorded again with anchor `<moved_at>|spawn` and fired_at = that sweep. Retry k+1 is
     then due after its own delay from the failure, its reason is `the review process could
-    not be started`, and a spawn that keeps failing reaches the give-up below.
+    not be started`, and a spawn that keeps failing reaches the give-up below (a permanent
+    run) or keeps being retried on the back-off (a stay with an uncapped retry).
     (T-579) A retry that was queued keeps the `builtin:review-again-head` row while it waits.
     When the queue later comes to start a queued `auto` review (a retry or not) and its
     process cannot be spawned, and its card is still in `testing` and not archived,
@@ -1248,7 +1279,13 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     fired_at = the failure, the head row kept): a retry already announced keeps its slot, and
     the next retry or the give-up follows, so the card never shows `trying again` with
     nothing scheduled.
-  - With the 3 retries of the stay spent: comment once per stay (`builtin:review-again-gave-up`,
+  - (T-592) Before queueing a recoverable retry, when the stay (`moved_at`) is at least 6
+    hours old and `rule_firings` key `builtin:review-again-noted` (anchor = `moved_at`) is
+    missing or its fired_at is at least 6 hours old, the sweep comments (actor `agent:review`)
+    `↻ still failing: <class> — <error line>; <k> tries since <moved_at, UTC>; next try <due
+    time, UTC>` (the error line from the newest review comment of the stay, else the reason)
+    and records the key with fired_at = now. So it recurs about every 6 hours.
+  - With the 3 retries of a permanent run spent: comment once per stay (`builtin:review-again-gave-up`,
     anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
     click Review & merge to try again`, and drop the row.
 

@@ -7,24 +7,24 @@ use crate::review::fixture::Fx;
 
 const TIMEOUT: &str = "review: claude timed out";
 
-fn block(fx: &Fx, id: &str, actor: &str, comment: &str) {
+pub(super) fn block(fx: &Fx, id: &str, actor: &str, comment: &str) {
     fx.store
         .write(|tx| task_ops::move_to(tx, id, "blocked", actor, Some(comment), None, None))
         .unwrap();
 }
 
-fn rows(fx: &Fx, id: &str) -> Vec<HistoryRow> {
+pub(super) fn rows(fx: &Fx, id: &str) -> Vec<HistoryRow> {
     fx.store.read(|c| history::for_task(c, id, None)).unwrap()
 }
 
 /// `mins` minutes after the card's latest block.
-fn after_block(fx: &Fx, id: &str, mins: i64) -> DateTime<Utc> {
+pub(super) fn after_block(fx: &Fx, id: &str, mins: i64) -> DateTime<Utc> {
     let r = rows(fx, id);
     let b = r.iter().rev().find(|r| is_move(r, "blocked")).unwrap();
     parse_iso(&b.ts).unwrap() + Duration::minutes(mins)
 }
 
-fn status(fx: &Fx, id: &str) -> String {
+pub(super) fn status(fx: &Fx, id: &str) -> String {
     fx.store
         .read(|c| tasks::get_required(c, &fx.svc.att_dir, id, Some(0)))
         .unwrap()
@@ -88,7 +88,7 @@ fn the_checkout_failure_reason_keeps_its_detail() {
     assert_eq!(
         retry_comments(&fx, &id),
         [
-            "review: retrying after a transient failure (could not check out the PR branch: git fetch failed), attempt 1 of 5"
+            "review: retrying after a transient failure (could not check out the PR branch: git fetch failed), attempt 1"
         ]
     );
 }
@@ -175,7 +175,7 @@ fn a_runner_outage_block_is_retried_too() {
     assert_eq!(
         retry_comments(&fx, &id),
         [
-            "review: retrying after a transient failure (CI never got a GitHub runner (runner outage) after 2 re-runs: memory), attempt 1 of 5"
+            "review: retrying after a transient failure (CI never got a GitHub runner (runner outage) after 2 re-runs: memory), attempt 1"
         ]
     );
     assert_eq!(status(&fx, &id), "testing");
@@ -200,7 +200,7 @@ fn a_github_network_error_block_is_retried_too() {
     assert_eq!(
         retry_comments(&fx, &id),
         [
-            "review: retrying after a transient failure (network error: gh pr view failed: net/http: TLS handshake timeout), attempt 1 of 5"
+            "review: retrying after a transient failure (network error: gh pr view failed: net/http: TLS handshake timeout), attempt 1"
         ]
     );
     assert_eq!(status(&fx, &id), "testing");

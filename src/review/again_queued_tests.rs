@@ -1,6 +1,7 @@
 use chrono::{DateTime, Duration, Utc};
 
 use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::retry::retry_delay_secs;
 use crate::review::Mode;
 use crate::review::again::{AGAIN_DUE_KEY, AGAIN_HEAD_KEY, AGAIN_KEY, again_delay_secs};
 use crate::review::fixture::{Fx, Github};
@@ -53,7 +54,7 @@ fn queued_retry_whose_spawn_fails(fx: &Fx) -> (String, Github) {
     assert_eq!(again(fx, 10 * 60 + 5), std::slice::from_ref(&id));
     assert_eq!(
         review_comments(fx, &id),
-        [format!("review: trying again (1 of 3) after: {LATER}")]
+        [format!("review: trying again (1) after: {LATER}")]
     );
     assert!(fx.jobs().iter().any(|(j, running, _)| *j == id && !running));
     fx.fake.missing_once("/opt/kanbot");
@@ -76,20 +77,20 @@ fn a_queued_retry_whose_spawn_fails_stays_scheduled() {
         ["aaa"],
         "the head is kept"
     );
-    assert_eq!(anchors(&fx, AGAIN_KEY, &id), [format!("{stay}#1")]);
-    // Retry 2 waits its own delay, counted from the failure.
-    assert!(again(&fx, again_delay_secs(2) - 60).is_empty());
+    assert_eq!(anchors(&fx, AGAIN_KEY, &id), [format!("{stay}#u1")]);
+    // Retry 2 of the uncapped stay waits its own back-off, counted from the failure.
+    assert!(again(&fx, retry_delay_secs(2) - 60).is_empty());
     assert_eq!(autos(&fx, &id), 2);
     assert_eq!(
-        again(&fx, again_delay_secs(2) + 5),
+        again(&fx, retry_delay_secs(2) + 5),
         std::slice::from_ref(&id)
     );
     assert_eq!(autos(&fx, &id), 3);
     assert_eq!(
         review_comments(&fx, &id),
         [
-            format!("review: trying again (1 of 3) after: {LATER}"),
-            format!("review: trying again (2 of 3) after: {SPAWN}")
+            format!("review: trying again (1) after: {LATER}"),
+            format!("review: trying again (2) after: {SPAWN}")
         ]
     );
 }
