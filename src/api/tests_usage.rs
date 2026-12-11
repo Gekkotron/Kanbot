@@ -127,3 +127,44 @@ async fn the_agents_show_the_usage_without_reading_it() {
         1
     );
 }
+
+#[tokio::test]
+async fn settings_auto_agents_roundtrip() {
+    let h = Harness::new();
+    let (_, s) = h.get("/api/settings").await;
+    assert_eq!(
+        (&s["auto_agents"], &s["auto_agents_max"]),
+        (&json!(false), &json!(8))
+    );
+    let mut rx = h.state.hub.subscribe();
+    let (code, s) = patch(&h, json!({"auto_agents": true, "auto_agents_max": 12})).await;
+    assert_eq!(code, StatusCode::OK, "{s}");
+    assert_eq!(
+        (&s["auto_agents"], &s["auto_agents_max"]),
+        (&json!(true), &json!(12))
+    );
+    assert_eq!(rx.try_recv().unwrap(), json!({"type": "autopilot"}));
+    let (_, got) = h.get("/api/settings").await;
+    assert_eq!(got, s);
+    patch(&h, json!({"auto_agents_max": 12})).await;
+    assert!(rx.try_recv().is_err(), "the same value is no change");
+    patch(&h, json!({"auto_agents_max": 6})).await;
+    assert_eq!(rx.try_recv().unwrap(), json!({"type": "autopilot"}));
+}
+
+#[tokio::test]
+async fn settings_auto_agents_max_range() {
+    let h = Harness::new();
+    for bad in [
+        json!({"auto_agents_max": 0}),
+        json!({"auto_agents_max": 51}),
+        json!({"auto_agents_max": "8"}),
+        json!({"auto_agents": 1}),
+    ] {
+        let (code, _) = patch(&h, bad.clone()).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let (code, s) = patch(&h, json!({"auto_agents_max": 50})).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(s["auto_agents_max"], 50);
+}

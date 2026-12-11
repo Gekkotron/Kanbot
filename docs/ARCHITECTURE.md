@@ -490,8 +490,10 @@ one is active, it runs once more after it.
    The usage gate also keeps its readings in memory and forecasts the burn rate
    (`domain/usage_forecast.rs`): the agent cap it derives (workers + reviews that fit in the
    budget left before the reset, one step per read) lowers the total cap of the run, and the
-   review queue waits while it is full. Otherwise skip the rest of that project, or stop at
-   the total cap.
+   review queue waits while it is full. With the optional auto agents (`auto_agents`,
+   `Settings::agent_ceiling` / `agent_start` / `project_default_cap`) the same cap may also
+   rise, up to `auto_agents_max`, and the board's per-project default no longer limits it.
+   Otherwise skip the rest of that project, or stop at the total cap.
    Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
    first and skip the caps, the hold rule and the back-off; the requests live in memory in
    `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).

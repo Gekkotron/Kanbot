@@ -88,7 +88,9 @@ Kanbot-specific behavior in one place:
   0..100, default 90, 0 = off), `usage_hold_week` (Kanbot, 0..100, default 98, 0 = off),
   `usage_pace` (Kanbot, 0/1, default 1; the usage gate of A.1.6), `autopilot_enabled` (0/1),
   `automation_paused` (0/1, set only through `POST /api/automation/pause`), `auto_update`
-  (Kanbot, 0/1, default 0; the update tick of B.2.3, `GET /api/system/update`). Per-project:
+  (Kanbot, 0/1, default 0; the update tick of B.2.3, `GET /api/system/update`), `auto_agents`
+  (Kanbot, 0/1, default 0; the usage forecast sets the number of agents, A.1.6) and
+  `auto_agents_max` (Kanbot, 1..50, default 8; its ceiling). Per-project:
   `projects.max_workers` (nullable int override), `projects.priority` (high|normal|low; anything
   else = normal), `projects.auto_merge` (0/1), `projects.path`, `description`, `goal`.
 - Turning `autopilot_enabled` off->on triggers a dispatcher run and publishes live
@@ -354,7 +356,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
 ### A.1.6 Worker caps, priority, hold rule
 - running = `workers` rows with `state=="running"`. Count total, and per `project_id`.
 - Caps: settings (`max_workers_total`, `max_workers_per_project`) + per-project `max_workers`
-  (non-null); fallback 4/2 if settings cannot be read.
+  (non-null); fallback 4/2 if settings cannot be read. (Kanbot, T-623) While `auto_agents` is on
+  the total is the start value `min(max_workers_total, auto_agents_max)` until the agent cap
+  below takes over, and a project without its own `max_workers` may run up to
+  `auto_agents_max` (its own `max_workers` still wins).
 - Board projects considered: not `archived`, id not in the exclude set.
 - Approved cards: each project's Approved column (fields `id,title,priority,moved_at`).
 - Pick order: project priority (high=0, normal=1, low=2) then card priority (critical 0, high 1,
@@ -425,7 +430,16 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     whole agent more fits (allowed >= cap + 1), down once the cap overshoots by more than a
     quarter agent (allowed < cap - 0.25); the first estimate, and the first read of a new
     5-hour window, set it straight. Without a per-agent rate (no agent ran yet) there is no
-    cap. The cap counts workers and reviews: while it is below `max_workers_total` the
+    cap.
+    (Kanbot, T-623) Auto agents (`auto_agents` 1, whatever `usage_pace` says): the ceiling is
+    `auto_agents_max` instead of `max_workers_total`, so the cap may rise above the manual total;
+    it starts at `min(max_workers_total, auto_agents_max)` (also the cap while no per-agent
+    rate exists, and after a read error or a stale reading the dispatcher's total), the first
+    estimate may lower that start at once but raises it one step per read, and the cap applies
+    even at the ceiling (`at most 8 of 8 agents`). Turned off, a cap above `max_workers_total`
+    is clamped to it at the next forecast. Running agents are never stopped, and the holds
+    still apply.
+    The cap counts workers and reviews: while it is below the ceiling (or auto agents are on) the
     dispatcher's total cap for the run is `cap - running reviews - startable queued reviews`
     (at least 0), and the review queue starts no review while running workers + reviews >= cap.
     (Kanbot, T-603) Queued reviews come before new workers because a review finishes a card
@@ -1627,16 +1641,20 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
   the board as looking): `{"five_hour":{"pct","resets_at"}|null,"week":{"pct","resets_at"}|null,
   "hold":text|null,"cap":{"cap","of","projected","text"}|null,"forecast":{...}|null,"error":text|null,
-  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace"}}`; `pct` and `projected` have one
+  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace","auto"}}`; `pct` and `projected` have one
   decimal, `pct` is 0 once `resets_at` passed. `cap` is set only while the agent cap is below
-  `max_workers_total`; `projected` is the forecast at the reset of the window that sets it.
+  the ceiling (`max_workers_total`, or `auto_agents_max` while auto agents are on, when `cap` is
+  always set and `of` is that ceiling); `projected` is the forecast at the reset of the window
+  that sets it. `limits.pace` is true while auto agents are on; `limits.auto` (T-623) is
+  `auto_agents`.
   `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
-  "estimated":bool,"readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
+  "estimated":bool,"auto":bool,"readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
   `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
   target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
-  agent cap (null while `usage_pace` is off), `bound` the window whose budget is below
-  `max_workers_total` agents (the tighter one), `estimated` true once a per-agent rate exists
-  (T-596; until then `cap` is `of` by default, not an estimate), `readings` the kept readings of the current
+  agent cap (null while `usage_pace` is off), `of` the ceiling, `bound` the window whose budget is below
+  the ceiling (the tighter one), `estimated` true once a per-agent rate exists
+  (T-596; until then `cap` is `of` by default, not an estimate, or the start value with auto
+  agents), `auto` (T-623) true while auto agents are on, `readings` the kept readings of the current
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
   good read) stay.
@@ -1944,7 +1962,8 @@ counter is global across projects.
 - SETTINGS_KEYS and defaults: max_workers_total=4, max_workers_per_project=2, max_reviewers=env
   KANBAN_REVIEW_MAX_CONCURRENT (junk→1, clamped 1..20, default 1), max_load=twice the CPU count
   (Kanbot), usage_hold_5h=90, usage_hold_week=98, usage_pace=1 (Kanbot), autopilot_enabled=0, plus
-  `automation_paused`=0 (A.1.1) and `auto_update`=0 (Kanbot). Stored as text ints; rows not in the table fall back to the
+  `automation_paused`=0 (A.1.1), `auto_update`=0, `auto_agents`=0 and `auto_agents_max`=8
+  (Kanbot). Stored as text ints; rows not in the table fall back to the
   defaults; update is an upsert.
 - MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
   `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
@@ -2187,8 +2206,8 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/projects/{id}/source/plan-new | none | 201 `{ok,plan_md,claude_md,source}` | 404; 400 no path; 400 dir missing. Creates `PLAN.md` (template, not overwritten if it exists) in the project dir; writes the CLAUDE.md block (plan_files ["PLAN.md"]; alias = detected or "agent-kanban"); source=plan_md `{file:"PLAN.md",absolute}` |
 | POST /api/projects/{id}/source/plan-local | `{files:[rel...], file?:rel}` | 201 `{ok,imported:{created,skipped},per_file:[{file,created,skipped}],source}` | 404; 400 no path; 400 "specify at least one file in `files`"; 400 file name is claude.md/agents.md (case-insens) `{rel} holds agent instructions, not a plan — pick a plan/backlog file`; 400 outside the project dir `file must be inside project directory: {rel}`; 400 not exists `plan file does not exist: {rel}`. Leading `/` stripped. Imports tasks with actor `plan-import` (quiet actor), updates the CLAUDE.md block listing files, source=plan_md `{files,absolute:[...]}`, sets last_sync_at |
 | POST /api/projects/{id}/connect | `{alias?,actor?}` | connect result (B.3.5): `{mcp_json,alias,db,project_id,dry_run:false,claude_md:[paths]}` | 404; 400 no path; 400 on a bad value or bad JSON (e.g. not a directory, unknown project) |
-| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,usage_hold_5h,usage_hold_week,usage_pace(bool),autopilot_enabled(bool),auto_update(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored; the `usage_*` keys (Kanbot) are the usage gate of A.1.6; `auto_update` (Kanbot) turns on the update tick's automatic update (GET /api/system/update) | |
-| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off; `usage_hold_5h` and `usage_hold_week` 0..100, 0 = off), autopilot_enabled, usage_pace and auto_update strict bool | same as GET; 403 `only a person can update kanbot from the board` when the body has `auto_update` and the actor is not `KANBAN_ACTOR` (as POST /api/system/update), nothing saved | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap, `max_load` or a `usage_*` key changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle or a `usage_*` change publishes `autopilot` |
+| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,usage_hold_5h,usage_hold_week,usage_pace(bool),autopilot_enabled(bool),auto_update(bool),auto_agents(bool),auto_agents_max}`; `max_load` (Kanbot) is the limit in force, the default when none is stored; the `usage_*` keys (Kanbot) are the usage gate of A.1.6; `auto_update` (Kanbot) turns on the update tick's automatic update (GET /api/system/update); `auto_agents` and `auto_agents_max` (Kanbot, T-623) are the auto agents of A.1.6 | |
+| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off; `usage_hold_5h` and `usage_hold_week` 0..100, 0 = off; `auto_agents_max` 1..50), autopilot_enabled, usage_pace, auto_update and auto_agents strict bool | same as GET; 403 `only a person can update kanbot from the board` when the body has `auto_update` and the actor is not `KANBAN_ACTOR` (as POST /api/system/update), nothing saved | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap, `max_load`, a `usage_*` or an `auto_agents*` key changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle, a `usage_*` or an `auto_agents*` change publishes `autopilot` |
 | GET /api/settings/review, PATCH /api/settings/review | (Kanbot) see A.2.11 | | 400 texts in A.2.11 |
 | GET /api/usage | | the usage gate (A.1.6) as `GET /api/agents` shows it in `usage` | Kanbot only; reads the usage first when the last read is 5 min old or more |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
