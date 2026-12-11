@@ -24,13 +24,15 @@ pub(super) struct Board {
 /// A card in `status` whose worker finished and was released, its worktree still on disk,
 /// and a project `demo` super.engineering knows. The intake has set its cursor.
 pub(super) fn board(status: &str) -> Board {
+    board_with(status, |repo| se_list(&[(repo, "se-demo")]))
+}
+
+/// [`board`], with `se workspace list` answering `list(repo)`.
+pub(super) fn board_with(status: &str, list: impl FnOnce(&str) -> CmdOutput) -> Board {
     let f = Fixture::new();
     enabled(&f);
     let repo = f.project("demo", "normal");
-    f.fake.on(
-        "/fake/bin/se workspace list",
-        se_list(&[(&repo, "se-demo")]),
-    );
+    f.fake.on("/fake/bin/se workspace list", list(&repo));
     let card = f.card_in("demo", "a card", status, "normal");
     let wt_path = f.dir.path().join("kb-t-001-a-card");
     std::fs::create_dir_all(&wt_path).unwrap();

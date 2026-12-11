@@ -103,6 +103,35 @@ pub fn put(conn: &Connection, m: &SyncMemo) -> Result<()> {
     upsert(conn, m, true)
 }
 
+/// Save `mine`, a change of `base`, a memo read in an earlier transaction. The comment ids
+/// another writer added to or removed from `waiting` and `relayed` since `base` (the intake
+/// queues comments, a comment wake hands them over) are kept, and so is its `waiting_note`
+/// unless `mine` changed it: only this writer's own changes to them apply (T-612).
+pub fn put_merged(conn: &Connection, base: &SyncMemo, mine: &SyncMemo) -> Result<()> {
+    let Some(now) = get(conn, &mine.task_id)? else {
+        return put(conn, mine);
+    };
+    let mut m = mine.clone();
+    m.waiting = merge_ids(&base.waiting, &mine.waiting, &now.waiting);
+    m.relayed = merge_ids(&base.relayed, &mine.relayed, &now.relayed);
+    if mine.waiting_note == base.waiting_note {
+        m.waiting_note = now.waiting_note;
+    }
+    put(conn, &m)
+}
+
+/// `now` without the ids `mine` dropped from `base`, then the ids `mine` added to it.
+fn merge_ids(base: &[i64], mine: &[i64], now: &[i64]) -> Vec<i64> {
+    let dropped = |id: &i64| base.contains(id) && !mine.contains(id);
+    let mut out: Vec<i64> = now.iter().copied().filter(|id| !dropped(id)).collect();
+    for id in mine {
+        if !base.contains(id) && !out.contains(id) {
+            out.push(*id);
+        }
+    }
+    out
+}
+
 /// Insert a memo unless the card already has one; returns whether it was inserted.
 pub fn insert_if_absent(conn: &Connection, m: &SyncMemo) -> Result<bool> {
     let before = conn.total_changes();
@@ -200,6 +229,59 @@ mod tests {
         assert_eq!(store.read(|c| get(c, "T-001")).unwrap(), Some(changed));
         store.write(|tx| delete(tx, "T-001")).unwrap();
         assert_eq!(store.read(|c| get(c, "T-001")).unwrap(), None);
+    }
+
+    #[test]
+    fn put_merged_keeps_what_another_writer_changed_meanwhile() {
+        let (_dir, store) = temp_store();
+        add_task(&store, "T-001");
+        let base = memo(); // waiting [11, 12], relayed [3, 9]
+        store.write(|tx| put(tx, &base)).unwrap();
+        // the sync relays 11 and saves later
+        let mut mine = base.clone();
+        mine.waiting = vec![12];
+        mine.relayed = vec![3, 9, 11];
+        mine.pushed = Some("new".into());
+        // meanwhile a comment wake hands 12 over and the intake queues 15
+        store
+            .write(|tx| {
+                update(tx, "T-001", |m| {
+                    m.waiting = vec![11, 15];
+                    m.relayed.push(12);
+                    m.waiting_note = None;
+                })
+            })
+            .unwrap();
+
+        store.write(|tx| put_merged(tx, &base, &mine)).unwrap();
+
+        let got = store.read(|c| get(c, "T-001")).unwrap().unwrap();
+        assert_eq!(got.waiting, [15], "12 is not handed over twice, 15 is kept");
+        assert_eq!(got.relayed, [3, 9, 12, 11]);
+        assert_eq!(got.waiting_note, None, "the wake's note is kept");
+        assert_eq!(got.pushed.as_deref(), Some("new"), "the rest is the sync's");
+    }
+
+    #[test]
+    fn put_merged_without_a_change_meanwhile_is_put() {
+        let (_dir, store) = temp_store();
+        add_task(&store, "T-001");
+        let base = SyncMemo {
+            task_id: "T-001".into(),
+            ..Default::default()
+        };
+        let mut mine = memo();
+        mine.waiting = vec![12, 11];
+        // no memo stored yet
+        store.write(|tx| put_merged(tx, &base, &mine)).unwrap();
+        assert_eq!(store.read(|c| get(c, "T-001")).unwrap(), Some(mine.clone()));
+        // stored and unchanged since base
+        let base = mine.clone();
+        mine.waiting = vec![11];
+        mine.relayed = vec![3, 9, 12];
+        mine.waiting_note = None;
+        store.write(|tx| put_merged(tx, &base, &mine)).unwrap();
+        assert_eq!(store.read(|c| get(c, "T-001")).unwrap(), Some(mine));
     }
 
     #[test]

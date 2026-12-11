@@ -2,7 +2,7 @@
 //! worker on, and with which target branch.
 
 use super::tests::answer_creates;
-use super::wake_tests::{autopilot_comments, board, calls, say, waiting};
+use super::wake_tests::{autopilot_comments, board, board_with, calls, say, waiting};
 use super::*;
 use crate::autopilot::intake::run_intake;
 use crate::domain::comment_route::{Autopilot, STARTED};
@@ -108,4 +108,35 @@ fn a_comment_queued_before_the_worker_row_went_away_is_noted_by_the_dispatcher()
         .unwrap();
     run_intake(&b.f.ctx, Autopilot::On).unwrap();
     assert!(waiting(&b).is_empty());
+}
+
+#[test]
+fn a_project_without_a_workspace_queues_the_comment_once() {
+    // se knows the repo but no workspace holds it: a new worker cannot start (T-612)
+    let b = board_with("testing", |repo| {
+        CmdOutput::ok(
+            serde_json::json!({"workspaces": [{"project_id": "se-demo",
+                "path": crate::autopilot::real_path(repo), "is_primary": true}]})
+            .to_string(),
+        )
+    });
+    std::fs::remove_dir_all(&b.wt).unwrap();
+    answer_creates(&b.f);
+    say(&b, "please also cover the empty list");
+
+    let r = run_dispatch(&b.f.ctx);
+    assert_eq!(r.result, format!("comments: queued {}", b.card));
+    run_dispatch(&b.f.ctx);
+
+    assert!(calls(&b, "worktree create").is_empty());
+    assert_eq!(
+        autopilot_comments(&b),
+        [
+            "⏳ queued: its project cannot start workers: no super.engineering project or \
+          workspace; your comment goes to a worker once one can run"
+        ],
+        "said once"
+    );
+    assert_eq!(waiting(&b).len(), 1, "never dropped");
+    assert_eq!(b.f.status(&b.card), "testing");
 }

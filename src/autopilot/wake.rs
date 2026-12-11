@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::caps::{Candidate, Caps};
 use super::discover::{ProjectInfo, with_target};
-use super::start::{Start, refusal, start_for_comment};
+use super::start::{NO_SE_WORKSPACE, Start, refusal, start_for_comment};
 use super::wake_deliver::{Delivered, deliver};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
@@ -348,6 +348,12 @@ fn start_new(
     pending: &[HistoryRow],
     noted_before: bool,
 ) -> Result<Outcome, String> {
+    // The start would be skipped, run after run: say once that the comment waits, as for
+    // any project problem (T-612).
+    if project.se_project.is_none() || project.se_workspace.is_none() {
+        let reason = format!("its project cannot start workers: {NO_SE_WORKSPACE}");
+        return wait(ctx, &card.id, noted_before, &reason);
+    }
     let cand = Candidate {
         project_id: project.id.clone(),
         project_priority: project.priority.clone(),
@@ -374,6 +380,8 @@ fn start_new(
             let reason = format!("worker caps full ({})", r.text());
             wait(ctx, &card.id, noted_before, &reason)
         }
+        // A worker runs now (the relay's), or a person moved the card meanwhile (the next
+        // run routes the comments from its new column): nothing to say yet.
         Start::Skipped(why) => {
             tracing::info!("dispatch: {}: comment start skipped ({why})", card.id);
             Ok(Outcome::Nothing)

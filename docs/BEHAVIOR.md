@@ -701,8 +701,9 @@ id order. Writes use the actor `autopilot`.
   forgotten; a card now in Approved forgets them (its brief
   carries them).
 - Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load or
-  usage hold (its text without `held: `), or the caps and the hold rule (`worker caps full
-  (<refusal>)`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
+  usage hold (its text without `held: `), the caps and the hold rule (`worker caps full
+  (<refusal>)`), or, for a new worker, a project no super.engineering workspace holds (`its
+  project cannot start workers: no super.engineering project or workspace`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
   once one can run` and memo `waiting_note=<why>`; later runs say nothing until the comments go
   out. A card in back-off after a failed start (step 4) is skipped quietly.
 - **Wake** (the newest row's worktree is still a directory on disk, whatever its
