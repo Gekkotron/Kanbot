@@ -305,7 +305,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (`Network`, `ApiOutage` or `UsageLimit`) is resumed on the shared back-off, every time the
   worker stops again, not once per kind of error:
   - The wait is the card's `recovery` row on path `worker_stop` (B.1.2), so a restart keeps it.
-    Its `episode` is the card's `moved_at`; `tries` counts the resumes.
+    Its `episode` is the card's `moved_at`; `tries` counts the resumes. A worker that ran and
+    stops 2 h or more after the row's last resume (the newest `↻ resumed after` comment of the
+    sync since the row's `started_at`; `started_at` when it made none) starts a new episode,
+    as a worker block does (A.1.8), so a long turn that ends on an unrelated error is tried at
+    once with a new `↻ waiting` note.
   - A failure is fresh when the card has no waiting row, the row is of another episode, the row's
     `next_at` is empty (its try was just sent), or the worker really ran since the last pass
     (the memo's `last_state` is `working`, `approval` or `question`; a `gone` or unknown state
@@ -319,7 +323,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   - A usage-limit stop waits for the reset plus 2 minutes: the board's 5-hour reset when it
     falls within 5 hours after the stop, else the epoch in the line (`usage limit
     reached|<epoch>`), never less than the back-off. It is also held back while the usage hold
-    is on (`UsageGate::hold`), and sent once it lifts.
+    is on (`UsageGate::hold`), and sent once it lifts. A rate limit (kind `rate_limit`: an
+    `API Error: 429 ... rate_limit_error`, a per-minute limit) keeps the usage-limit class but
+    waits only the back-off (its first try 5 minutes after the stop, or the epoch in the
+    line): neither the board's 5-hour reset nor the usage hold applies to it.
   - When `next_at` has passed (and a usage limit is not held), the sync sends `"Your last turn
     ended on a transient API error. Continue from where you stopped: check git status first,
     then carry on with the task."`, sets `resumed=<kind>`, sets `tries+1` and `next_at` to
@@ -1975,9 +1982,11 @@ HTTP 503 ...` and `Error: API Error: 529 overloaded` count). A markdown prefix, 
 and a tool's error code (`(6) `, `[6] `) may come before the marker (`curl: (6) Could not
 resolve host: x`), and `could not resolve host` also counts right after a `(`. A line that
 is just `429` counts, and so does one holding `could not configure socket` or `usage limit
-reached`. The same words inside
-a sentence (`Blocked: repeated API errors from the staging DB; needs a human`, `staging
-answered HTTP 503; needs a human`) are prose and never count.
+reached`. The same words in the middle of a clause (`Blocked: repeated API errors from the
+staging DB; needs a human`, `staging answered HTTP 503; needs a human`) are prose and do not
+count. A known limit: prose that opens a clause with a marker right after a `: ` or `; `
+(`Root cause: HTTP 503 from the staging DB; needs a human`, `Tried twice; API error from
+staging (connection refused), ...`) has the shape of `error: RPC failed; HTTP 503` and counts.
 
 ## A.5 Logs
 

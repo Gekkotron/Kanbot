@@ -244,8 +244,9 @@ fn markers() -> &'static Regex {
 /// worker writing "tests failed after a timeout" is not taken for a failure. A marker that
 /// opens an error line (`API Error`, an HTTP status, `error connecting to`, `fatal: unable
 /// to access`) counts only at the start of the line or right after a `: ` / `; ` separator
-/// (`error: RPC failed; HTTP 503`, `Error: API Error: 529`), so the same words inside a
-/// sentence do not. A tool's error code may sit in between (`curl: (6) Could not resolve
+/// (`error: RPC failed; HTTP 503`, `Error: API Error: 529`), so the same words in the middle
+/// of a clause do not. Prose that opens a clause after a `: ` / `; ` with a marker
+/// (`Root cause: HTTP 503 from ...`) has the same shape and counts: a known limit. A tool's error code may sit in between (`curl: (6) Could not resolve
 /// host: x`), and a DNS failure also counts right after a `(`.
 pub fn classify_strict(text: &str) -> Failure {
     let kept: Vec<&str> = text.lines().filter(|l| markers().is_match(l)).collect();

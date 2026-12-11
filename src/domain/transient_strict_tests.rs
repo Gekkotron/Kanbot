@@ -87,3 +87,14 @@ fn strict_keeps_prefixed_machine_lines() {
         Class::ApiOutage
     );
 }
+
+#[test]
+fn strict_keeps_a_marker_that_opens_a_clause_after_a_separator() {
+    // Known limit: the `: ` / `; ` anchor cannot tell `error: RPC failed; HTTP 503` from prose
+    // that opens a clause with the same marker, so these lines count (docs/BEHAVIOR.md, A.4).
+    let root_cause = "Root cause: HTTP 503 from the staging DB; needs a human";
+    assert_eq!(classify_strict(root_cause).class, Class::ApiOutage);
+    assert_eq!(classify_strict(root_cause).kind, "server");
+    let tried = "Tried twice; API error from staging (connection refused), needs a human";
+    assert_eq!(classify_strict(tried).class, Class::Network);
+}
