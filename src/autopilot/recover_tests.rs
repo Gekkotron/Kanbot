@@ -9,7 +9,7 @@ use super::*;
 use crate::autopilot::dispatch::run_dispatch_at;
 use crate::autopilot::testutil::Fixture;
 use crate::ext::cmd::CmdOutput;
-use crate::store::{recovery, task_ops, workers};
+use crate::store::{recovery, task_ops, worker_ops, workers};
 
 const SOCKET: &str = "could not configure socket: Invalid argument (os error 22)";
 
@@ -264,6 +264,7 @@ fn a_permanent_start_block_stays() {
     assert!(recover_start_blocks(&b.f.ctx, Utc::now() + TimeDelta::days(1)).is_empty());
     assert_eq!(b.f.status(&b.card), "blocked");
     assert!(b.row().is_none());
+    assert!(!is_recoverable_start_block(&b.f.ctx, &b.card), "cleaned up");
 }
 
 #[test]
@@ -276,6 +277,10 @@ fn a_person_moved_card_is_left_alone() {
     assert!(recover_start_blocks(&b.f.ctx, Utc::now() + TimeDelta::days(1)).is_empty());
     assert_eq!(b.f.status(&b.card), "blocked");
     assert!(b.row().is_none());
+    assert!(
+        !is_recoverable_start_block(&b.f.ctx, &b.card),
+        "a person's block"
+    );
 }
 
 #[test]
@@ -362,6 +367,33 @@ fn the_restarted_card_reuses_its_worktree() {
     assert_eq!(rows[0].worktree.as_deref(), Some(b.wt.as_str()));
     assert!(!b.name.lock().unwrap().is_empty());
     assert!(b.row().is_none(), "the worker started: the episode ends");
+}
+
+#[test]
+fn the_sync_cleanup_keeps_the_half_started_worktree() {
+    let b = board();
+    b.half_started();
+    let now = crate::domain::time::now_iso();
+    let out =
+        crate::autopilot::cleanup_run::cleanup_released(&b.f.ctx, &b.f.ctx.gh(), &now).unwrap();
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        !b.texts().iter().any(|t| t.starts_with("worktree ")),
+        "{:?}",
+        b.texts()
+    );
+    let rows =
+        b.f.ctx
+            .store
+            .read(|c| worker_ops::pending_cleanup(c, &now))
+            .unwrap();
+    assert_eq!(rows.len(), 1, "the row keeps its worktree");
+    assert_eq!(rows[0].worktree_cleanup, None);
+    // the retry then reuses it
+    b.exists.store(true, Ordering::SeqCst);
+    b.launch.store(true, Ordering::SeqCst);
+    run_dispatch_at(&b.f.ctx, b.at(5));
+    assert_eq!(b.f.status(&b.card), "analyst");
 }
 
 #[test]

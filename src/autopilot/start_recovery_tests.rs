@@ -190,6 +190,59 @@ fn a_person_move_ends_the_wait() {
 }
 
 #[test]
+fn a_person_move_after_the_wait_ends_the_episode() {
+    let b = board();
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.count("↻ waiting"), 1);
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "backlog", "user", None, None, None))
+        .unwrap();
+    // days later, long past `next_at`
+    let later = b.at(3 * 24 * 60);
+    run_dispatch_at(&b.f.ctx, later);
+    assert!(
+        b.row().is_none(),
+        "the card left Approved: the episode ends"
+    );
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "approved", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, later);
+    let row = b.row().expect("a fresh episode");
+    assert_eq!(row.tries, 0);
+    assert!(
+        parse_iso(&row.started_at).unwrap() > b.at(60),
+        "a new start date"
+    );
+    assert_eq!(b.count("↻ waiting"), 2, "a fresh waiting comment");
+    let wait = b.next_at() - later;
+    assert!(
+        wait <= TimeDelta::minutes(5),
+        "the first back-off step: {wait}"
+    );
+}
+
+#[test]
+fn a_person_move_ends_a_due_wait_too() {
+    let b = board();
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    b.f.ctx
+        .store
+        .write(|tx| {
+            task_ops::move_to(tx, &b.card, "backlog", "user", None, None, None)?;
+            task_ops::move_to(tx, &b.card, "approved", "user", None, None, None)
+        })
+        .unwrap();
+    let later = b.at(3 * 24 * 60);
+    run_dispatch_at(&b.f.ctx, later);
+    let row = b.row().expect("a fresh episode");
+    assert_eq!(row.tries, 0, "the old tries do not carry over");
+    assert_eq!(b.count("↻ waiting"), 2);
+}
+
+#[test]
 fn a_45_minute_se_outage_never_blocks() {
     let b = board();
     let mut tries = Vec::new();

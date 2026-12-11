@@ -120,8 +120,11 @@ pub fn cleanup_released(
                 continue;
             }
         };
-        // A card a worker blocked on a transient error keeps its worktree: it comes back to it.
-        if card.status == "blocked" && super::recover_worker::is_recoverable_block(ctx, &w.task_id)
+        // A card a worker, or a half-started start, blocked on a transient error keeps its
+        // worktree: it comes back to it.
+        if card.status == "blocked"
+            && (super::recover_worker::is_recoverable_block(ctx, &w.task_id)
+                || super::recover::is_recoverable_start_block(ctx, &w.task_id))
         {
             continue;
         }

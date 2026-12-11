@@ -30,6 +30,9 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
         return Vec::new();
     }
     let usage_held = ctx.usage.hold(&settings).is_some();
+    if let Err(e) = ctx.store.write(|tx| end_stale(tx)) {
+        tracing::warn!("recover: cannot end the stale start waits: {e}");
+    }
     let ids = match ctx.store.read(blocked_ids) {
         Ok(ids) => ids,
         Err(e) => {
@@ -54,6 +57,42 @@ pub(super) fn blocked_ids(c: &Connection) -> Result<Vec<String>> {
         "SELECT id FROM tasks WHERE status='blocked' AND archived_at IS NULL ORDER BY id",
     )?;
     Ok(st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+}
+
+/// End the start episodes of cards that left `approved | analyst | blocked` (or were
+/// archived), or that a person moved since the episode began, whether or not their `next_at`
+/// has passed: a card a person sends back later starts a fresh episode.
+fn end_stale(tx: &Connection) -> Result<()> {
+    for e in recovery::list(tx, PATH_START)? {
+        let status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM tasks WHERE id=?1 AND archived_at IS NULL",
+                [&e.task_id],
+                |r| r.get(0),
+            )
+            .ok();
+        let open = matches!(status.as_deref(), Some("approved" | "analyst" | "blocked"));
+        if !open || recovery::person_moved_since(tx, &e.task_id, &e.started_at)? {
+            recovery::end(tx, &e.task_id, PATH_START)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the card's latest block is an autopilot start block on a recoverable error: the
+/// card goes back to Approved and its start reuses a half-started worktree, so the worktree
+/// cleanup leaves it alone (A.1.7).
+pub fn is_recoverable_start_block(ctx: &Ctx, id: &str) -> bool {
+    matches!(ctx.store.read(|c| latest_block(c, id)), Ok(Some(b)) if recoverable_start(&b))
+}
+
+fn recoverable_start(block: &HistoryRow) -> bool {
+    block.actor == AUTOPILOT_ACTOR
+        && block
+            .comment
+            .as_deref()
+            .and_then(start_block_error)
+            .is_some_and(|e| classify(e).class.is_recoverable())
 }
 
 /// The latest move of a card into Blocked.

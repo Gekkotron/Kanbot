@@ -426,6 +426,10 @@ missing, OR in {closed, failed} and `cleanup_checked` missing/older than RECHECK
 Per entry:
 - Load the card; 404 => card None (deleted: result `failed` "card no longer on the board", no
   comment); other error => skip, no stamp.
+- Kanbot: a blocked card that will come back to its worktree is skipped (no stamp, no
+  comment): one the worker-block recovery of A.1.8 brings back, or one whose latest move into
+  `blocked` is an `autopilot` start block on a recoverable error (A.1.8, step 4), so the retry
+  reuses the half-started worktree.
 - Card not final (final = done, blocked, cancelled) or (seen==closed and status != done): if
   seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
 - Project path map from the project list (id->path). `se workspace list --json` once per pass
@@ -603,8 +607,12 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      already moved by someone else ends the episode (the row is deleted). A start block on a
      permanent error, a block made by a person, and any block while `automation_paused` is set
      are left alone (a permanent one also deletes a leftover row). The run's result lists
-     the cards as `tried again <ids> (transient start failure)`. The episode ends when the
-     worker starts (the row is deleted).
+     the cards as `tried again <ids> (transient start failure)`. The episode ends (the row is
+     deleted) when the worker starts, on a permanent error, or, checked at the start of each
+     run whether or not `next_at` has passed, when the card is no longer `approved`,
+     `analyst` or `blocked` (or is archived) or a person moved it since the episode began; a
+     later failure then starts a fresh episode. The worktree of a half-started card waiting
+     here is not cleaned up (A.1.7).
    - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
      looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
      the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
