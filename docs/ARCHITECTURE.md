@@ -91,7 +91,8 @@ are out of scope and will not be added:
   update once nothing runs and automation is not paused (`selfupdate/behind.rs`,
   `selfupdate/auto.rs`); a failed update waits for the checkout to change or a click
   (`selfupdate/hold.rs`, shown in Settings), unless the network failed: that one is
-  tried again. The hold reads the checkout only once every cheaper check passes.
+  tried again. The tick notes the checkout once per failure, at its first pass after
+  it; the hold reads it again only once every cheaper check passes.
   A release install checks nothing.
 
 ## Layout

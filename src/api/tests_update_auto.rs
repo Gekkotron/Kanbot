@@ -161,11 +161,14 @@ async fn fail_by_hand(h: &super::Harness, fake: &crate::ext::FakeCmd, output: &s
     h.state.updater.wait();
 }
 
-/// Whether the source checkout's branch or commit was read (the hold's git calls).
-fn read_checkout(fake: &crate::ext::FakeCmd, repo: &str) -> bool {
+/// How many times the source checkout's branch was read (the hold's git calls).
+fn checkout_reads(fake: &crate::ext::FakeCmd, repo: &str) -> usize {
     let branch = format!("git -C {repo} rev-parse --abbrev-ref HEAD");
-    let head = format!("git -C {repo} rev-parse HEAD");
-    fake.calls().iter().any(|c| *c == branch || *c == head)
+    fake.calls().iter().filter(|c| **c == branch).count()
+}
+
+fn read_checkout(fake: &crate::ext::FakeCmd, repo: &str) -> bool {
+    checkout_reads(fake, repo) > 0
 }
 
 #[tokio::test]
@@ -201,21 +204,23 @@ async fn a_build_failure_holds_and_the_route_says_so() {
         "error[E0308]: mismatched types\nerror: could not compile `kanbot` due to 1 previous error\n",
     )
     .await;
-    // Automatic updates off: nothing is held, and neither the route nor the tick reads the
-    // checkout.
+    // Automatic updates off: nothing is held and the route does not read the checkout; the
+    // tick reads it once, to note it as the failure left it, and not at the next ticks.
     let (_, status) = h.get("/api/system/update").await;
     assert_eq!(status["held"], false);
+    assert!(!read_checkout(&fake, &repo));
     assert_eq!(
         auto_tick(&h.state, later()).unwrap_err(),
         "automatic updates are off"
     );
+    assert_eq!(checkout_reads(&fake, &repo), 1);
     auto_update_on(&h).await;
     // Within 30 min of the click: the cheaper refusal answers first.
     assert_eq!(
         auto_tick(&h.state, Instant::now()).unwrap_err(),
         "the last update was less than 30 min ago"
     );
-    assert!(!read_checkout(&fake, &repo));
+    assert_eq!(checkout_reads(&fake, &repo), 1);
 
     let held = "the last update failed and the checkout has not changed since";
     let (_, status) = h.get("/api/system/update").await;
@@ -224,4 +229,38 @@ async fn a_build_failure_holds_and_the_route_says_so() {
     assert_eq!(status["held_reason"], held);
     assert_eq!(auto_tick(&h.state, later()).unwrap_err(), held);
     assert_eq!(updates(&fake, &repo), 1);
+}
+
+#[tokio::test]
+async fn a_checkout_fixed_within_the_gap_is_not_held() {
+    let (h, fake, repo, branch) = checkout_board();
+    auto_update_on(&h).await;
+    *branch.lock().unwrap() = "feature".into();
+    fail_by_hand(&h, &fake, "update: on branch feature, not main\n").await;
+    // The first tick after the failure notes the checkout, though it refuses for the gap.
+    assert_eq!(
+        auto_tick(&h.state, Instant::now()).unwrap_err(),
+        "the last update was less than 30 min ago"
+    );
+    // The person switches back to main within the 30 min: the tick then tries again.
+    *branch.lock().unwrap() = "main".into();
+    auto_tick(&h.state, later()).unwrap();
+    assert_eq!(updates(&fake, &repo), 2);
+}
+
+#[tokio::test]
+async fn a_checkout_fixed_while_automatic_updates_were_off_is_not_held() {
+    let (h, fake, repo, branch) = checkout_board();
+    *branch.lock().unwrap() = "feature".into();
+    fail_by_hand(&h, &fake, "update: on branch feature, not main\n").await;
+    assert_eq!(
+        auto_tick(&h.state, later()).unwrap_err(),
+        "automatic updates are off"
+    );
+    *branch.lock().unwrap() = "main".into();
+    auto_update_on(&h).await;
+    let (_, status) = h.get("/api/system/update").await;
+    assert_eq!(status["held"], false);
+    auto_tick(&h.state, later()).unwrap();
+    assert_eq!(updates(&fake, &repo), 2);
 }

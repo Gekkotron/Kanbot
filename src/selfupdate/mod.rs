@@ -249,19 +249,40 @@ impl Updater {
         now.saturating_duration_since(*self.last.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The automatic update is held ([`hold::HELD`]): the last update (automatic or by
-    /// hand) failed for another reason than the network ([`hold::is_transient`] on the end
-    /// of its `log`), and the source checkout is still as it was when the failure was first
-    /// seen. `here` reads the checkout's state now; it runs only after such a failure, and
-    /// the first call after one records it. An unreadable state (`None`) counts as
-    /// unchanged; an update a signal stopped holds whatever its log says.
-    pub fn held(&self, log: &Path, here: impl FnOnce() -> Option<String>) -> bool {
+    /// The last update (automatic or by hand) failed for another reason than the network
+    /// ([`hold::is_transient`] on the end of its `log`); an update a signal stopped counts
+    /// whatever its log says.
+    fn failed_for_good(&self, log: &Path) -> bool {
         match self.state() {
-            RunState::Failed(Some(_)) if hold::is_transient(&hold::last_run(log)) => {
-                return false;
-            }
-            RunState::Failed(_) => {}
-            _ => return false,
+            RunState::Failed(Some(_)) => !hold::is_transient(&hold::last_run(log)),
+            RunState::Failed(None) => true,
+            _ => false,
+        }
+    }
+
+    /// Record the source checkout's state (`here`) as the last failure left it, so
+    /// [`held`](Self::held) compares with it however late it is first asked. The update
+    /// tick calls this on every pass, before any refusal: `here` runs once per failure
+    /// (again only while it returns `None`), never when nothing failed or the network did.
+    pub fn note_failure(&self, log: &Path, here: impl FnOnce() -> Option<String>) {
+        let seen = || self.failed_in.lock().unwrap_or_else(|e| e.into_inner());
+        // Two statements: no `failed_in` guard is held while `state` locks `running`.
+        let noted = seen().is_some();
+        if noted || !self.failed_for_good(log) {
+            return;
+        }
+        if let Some(now) = here() {
+            seen().get_or_insert(now);
+        }
+    }
+
+    /// The automatic update is held ([`hold::HELD`]): the last update failed for another
+    /// reason than the network, and the source checkout is still as it was when the failure
+    /// was first seen ([`note_failure`](Self::note_failure), else this first call). `here`
+    /// reads the checkout's state now, only after such a failure; `None` counts as unchanged.
+    pub fn held(&self, log: &Path, here: impl FnOnce() -> Option<String>) -> bool {
+        if !self.failed_for_good(log) {
+            return false;
         }
         let Some(now) = here() else {
             return true;

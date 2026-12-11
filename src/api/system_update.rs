@@ -74,12 +74,16 @@ fn checkout_state(st: &AppState, dir: &std::path::Path) -> Option<String> {
 /// One pass of the update tick (`kanbot serve`, every minute): fetch `origin/main` when
 /// due, count, and start the update when `auto_update` is on, automation is not paused
 /// and the board is idle ([`refusal`]), then when no failed update holds it (checked last:
-/// it reads the checkout). The pid of the update it started, else why it did not.
+/// it reads the checkout). The checkout as a failure left it is recorded first, on the
+/// first pass after the failure, whatever the refusal. The pid of the update it started,
+/// else why it did not.
 pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
     let env = &st.cfg.update;
     let Source::Checkout(dir) = env.source() else {
         return Err("updates come from GitHub Releases".into());
     };
+    let log = log_path(st);
+    st.updater.note_failure(&log, || checkout_state(st, &dir));
     st.updater
         .behind
         .fetch_if_due(&*st.cmd, &env.tool_path(), &dir, now);
@@ -105,7 +109,6 @@ pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
     if let Some(why) = refusal(&moment) {
         return Err(why.into());
     }
-    let log = log_path(st);
     if st.updater.held(&log, || checkout_state(st, &dir)) {
         return Err(HELD.into());
     }
