@@ -1,19 +1,20 @@
 use super::*;
 
 /// The 5-hour window opens at T0 and resets 5 h later; the week resets a day later.
-const T0: i64 = 1_800_000_000;
-const MIN: i64 = 60;
-const HOUR: i64 = 3600;
+pub(super) const T0: i64 = 1_800_000_000;
+pub(super) const MIN: i64 = 60;
+pub(super) const HOUR: i64 = 3600;
 
-fn lim(h5: i64, hw: i64) -> Limits {
+pub(super) fn lim(h5: i64, hw: i64) -> Limits {
     Limits {
         hold_5h: h5,
         hold_week: hw,
         pace: true,
+        start: None,
     }
 }
 
-fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
+pub(super) fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
     Sample {
         at,
         reading: Reading {
@@ -32,7 +33,7 @@ fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
 
 /// Feed reads every 5 min from `from` to `to` (seconds after T0), `p5(t)` percent, a quiet
 /// week, `agents(t)` running; the cap after each read.
-fn run(
+pub(super) fn run(
     f: &mut Forecaster,
     l: &Limits,
     total: i64,
@@ -51,7 +52,7 @@ fn run(
     caps
 }
 
-fn hours(t: i64) -> f64 {
+pub(super) fn hours(t: i64) -> f64 {
     t as f64 / HOUR as f64
 }
 

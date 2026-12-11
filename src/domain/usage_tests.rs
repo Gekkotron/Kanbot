@@ -14,6 +14,7 @@ fn limits(h5: i64, hw: i64, pace: bool) -> Limits {
         hold_5h: h5,
         hold_week: hw,
         pace,
+        start: None,
     }
 }
 
@@ -156,6 +157,7 @@ fn fc(cap: Option<i64>, of: i64, bound: Option<Kind>) -> Forecast {
         of,
         bound,
         estimated: true,
+        auto: false,
         readings: Vec::new(),
     }
 }
@@ -193,4 +195,18 @@ fn pace_cap_none_cases() {
     let mut week_only = fc(Some(1), 4, None);
     week_only.five_hour = None;
     assert!(pace_cap(&week_only).unwrap().text.starts_with("weekly"));
+}
+
+#[test]
+fn pace_cap_at_ceiling_when_auto() {
+    let mut f = fc(Some(8), 8, None);
+    f.auto = true;
+    let c = pace_cap(&f).expect("auto agents report the cap at the ceiling too");
+    assert_eq!((c.cap, c.of), (8, 8));
+    assert!(c.text.ends_with("at most 8 of 8 agents"), "{}", c.text);
+}
+
+#[test]
+fn pace_cap_at_ceiling_without_auto_is_none() {
+    assert_eq!(pace_cap(&fc(Some(8), 8, None)), None);
 }
