@@ -81,9 +81,34 @@ enum Claim {
 /// What a claim must respect: the caps and the high-priority projects the hold rule keeps
 /// slots for. A forced start has none.
 #[derive(Clone, Copy)]
-struct Gate<'a> {
-    caps: &'a Caps,
-    high: &'a [String],
+pub(super) struct Gate<'a> {
+    pub caps: &'a Caps,
+    pub high: &'a [String],
+}
+
+/// The cap check of a claim, on the `running` workers: the board cap, the project's cap
+/// (`max_workers` overrides the default) and the slots held for high-priority projects.
+pub(super) fn check_slot(
+    running: &[workers::Worker],
+    gate: Gate,
+    project_id: &str,
+    max_workers: Option<i64>,
+) -> Result<(), Refusal> {
+    let Gate { caps, high } = gate;
+    let mut by_project: HashMap<String, i64> = HashMap::new();
+    for w in running {
+        *by_project.entry(w.project_id.clone()).or_default() += 1;
+    }
+    let held = held_slots(project_id, &by_project, high);
+    let here = by_project.get(project_id).copied().unwrap_or(0);
+    check_claim(
+        caps,
+        project_id,
+        caps.for_project(max_workers),
+        running.len() as i64,
+        here,
+        &held,
+    )
 }
 
 /// The claim: the cap check and the insert of the `running` row in one transaction.
@@ -97,24 +122,11 @@ fn claim_row(
     if running.iter().any(|w| w.task_id == card_id) {
         return Ok(Claim::AlreadyRunning);
     }
-    let Some(Gate { caps, high }) = gate else {
+    let Some(gate) = gate else {
         let row = NewWorker::claim(card_id, &project.id, &now_iso());
         return Ok(Claim::Row(workers::insert(conn, &row)?));
     };
-    let mut by_project: HashMap<String, i64> = HashMap::new();
-    for w in &running {
-        *by_project.entry(w.project_id.clone()).or_default() += 1;
-    }
-    let held = held_slots(&project.id, &by_project, high);
-    let here = by_project.get(&project.id).copied().unwrap_or(0);
-    if let Err(refusal) = check_claim(
-        caps,
-        &project.id,
-        caps.for_project(project.max_workers),
-        running.len() as i64,
-        here,
-        &held,
-    ) {
+    if let Err(refusal) = check_slot(&running, gate, &project.id, project.max_workers) {
         return Ok(Claim::Refused(refusal));
     }
     let row = NewWorker::claim(card_id, &project.id, &now_iso());

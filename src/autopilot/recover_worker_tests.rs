@@ -3,6 +3,7 @@
 use chrono::{TimeDelta, Utc};
 
 use super::*;
+use crate::autopilot::caps::Caps;
 use crate::autopilot::sync::{checkpoint, run_sync};
 use crate::autopilot::sync_fixture::*;
 use crate::domain::question::MESSAGE_PREFIX;
@@ -29,7 +30,18 @@ fn block(s: &Setup, comment: &str) {
 }
 
 fn sweep(s: &Setup, minutes: i64) -> Vec<String> {
-    recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(minutes))
+    sweep_in(s, minutes, &Caps::default(), false)
+}
+
+/// A sweep under `caps` (no project override, no high-priority project), held or not.
+fn sweep_in(s: &Setup, minutes: i64, caps: &Caps, held: bool) -> Vec<String> {
+    let room = Room {
+        caps,
+        high: &[],
+        projects: &[],
+        held,
+    };
+    recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(minutes), &room)
 }
 
 fn row(s: &Setup) -> Option<recovery::Episode> {
@@ -308,4 +320,41 @@ fn a_worker_released_by_someone_else_is_left_alone() {
         "UPDATE workers SET state='done', released_by='autopilot'",
     );
     assert_left_alone(&s);
+}
+
+#[test]
+fn a_due_worker_block_waits_for_a_free_slot() {
+    let s = setup();
+    block(&s, &format!("Blocked: {ERR}"));
+    sweep(&s, 0);
+    let before = row(&s).unwrap();
+    // Another card's worker fills the project's only slot.
+    let other = s.f.card_in("demo", "other", "in_progress", "normal");
+    s.f.worker(&other, "demo", WorkerState::Running, Some("/work/wt-2"));
+    let full = Caps {
+        total: 4,
+        per_project: 1,
+    };
+    assert!(sweep_in(&s, 6, &full, false).is_empty());
+    assert_eq!(s.f.status(&s.card), "blocked");
+    assert_eq!(row(&s).unwrap(), before, "no try counted, next_at kept");
+    assert_eq!(count(&s, "↻ trying again"), 0);
+    // The board cap and a hold stop it too.
+    let board = Caps {
+        total: 1,
+        per_project: 4,
+    };
+    assert!(sweep_in(&s, 6, &board, false).is_empty());
+    assert!(sweep_in(&s, 6, &Caps::default(), true).is_empty());
+    assert_eq!(s.f.status(&s.card), "blocked");
+    // A slot frees up: the next pass moves it.
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE workers SET state='done' WHERE task_id=?1", [&other])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(sweep_in(&s, 7, &full, false), vec![s.card.clone()]);
+    assert_eq!(s.f.status(&s.card), "in_progress");
 }

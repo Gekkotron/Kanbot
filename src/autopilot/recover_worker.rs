@@ -6,8 +6,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::Connection;
 
 use super::Ctx;
+use super::caps::Caps;
+use super::discover::ProjectInfo;
 use super::recover::{blocked_ids, is_due, latest_block};
 use super::reopen::released_for_reopen;
+use super::start::{Gate, check_slot};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::retry::{EPISODE_GAP_SECS, try_comment};
 use crate::domain::time::parse_iso;
@@ -17,11 +20,49 @@ use crate::store::history::{self, HistoryRow};
 use crate::store::recovery::{self, Episode, PATH_WORKER_BLOCK};
 use crate::store::settings as store_settings;
 use crate::store::worker_ops;
+use crate::store::workers;
 use crate::store::{Result, StoreError, task_ops};
 
+/// What the dispatcher knows about free worker slots, so a card goes back to a worker only
+/// when a start would be allowed: its caps (the usage forecast included), the slots held for
+/// high-priority projects, the projects (their own cap) and whether the load or the usage
+/// holds every start.
+pub struct Room<'a> {
+    pub caps: &'a Caps,
+    pub high: &'a [String],
+    pub projects: &'a [ProjectInfo],
+    pub held: bool,
+}
+
+/// Whether the card's worker may run now: nothing holds the starts and the caps (the
+/// dispatcher's own check) leave a slot in its project.
+fn has_room(ctx: &Ctx, id: &str, room: &Room) -> Result<bool> {
+    if room.held {
+        return Ok(false);
+    }
+    ctx.store.read(|c| {
+        let Some(w) = workers::current(c, id)? else {
+            return Ok(false);
+        };
+        let max = room
+            .projects
+            .iter()
+            .find(|p| p.id == w.project_id)
+            .and_then(|p| p.max_workers);
+        let gate = Gate {
+            caps: room.caps,
+            high: room.high,
+        };
+        // The card's own worker, if still running, already has its slot.
+        let mut running = workers::running(c)?;
+        running.retain(|r| r.task_id != id);
+        Ok(check_slot(&running, gate, &w.project_id, max).is_ok())
+    })
+}
+
 /// The cards a worker left Blocked on a recoverable error, moved back to the column they came
-/// from once their try is due. Never fails.
-pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
+/// from once their try is due and a worker slot is free. Never fails.
+pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<String> {
     let settings = match ctx.store.read(store_settings::current) {
         Ok(s) => s,
         Err(e) => {
@@ -45,7 +86,7 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
         }
     };
     for id in ids {
-        match recover_one(ctx, &id, now, usage_held) {
+        match recover_one(ctx, &id, now, usage_held, room) {
             Ok(true) => moved.push(id),
             Ok(false) => {}
             Err(e) => tracing::warn!("recover worker blocks: {id}: {e}"),
@@ -160,7 +201,13 @@ fn last_try(c: &Connection, id: &str, row: &Episode) -> Result<Option<DateTime<U
 
 /// One blocked card: move it back when it is a worker block on a recoverable error whose try
 /// is due; whether it moved.
-fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Result<bool, String> {
+fn recover_one(
+    ctx: &Ctx,
+    id: &str,
+    now: DateTime<Utc>,
+    usage_held: bool,
+    room: &Room,
+) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
     let found = ctx.store.read(|c| recoverable(c, id)).map_err(es)?;
     let Some((block, from, failure)) = found else {
@@ -211,6 +258,10 @@ fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Res
         }
     };
     if !is_due(&row, now, usage_held) {
+        return Ok(false);
+    }
+    // No free slot: the row is left as it is (no try counted) and a later pass asks again.
+    if !has_room(ctx, id, room).map_err(es)? {
         return Ok(false);
     }
     let comment = try_comment(row.tries + 1, &row.error);

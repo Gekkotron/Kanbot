@@ -145,6 +145,31 @@ fn with_refills(refilled: Option<String>, rest: String) -> String {
     }
 }
 
+/// Why starts wait, if they do (the machine overloaded: crate::load; the Claude usage:
+/// crate::usage), and the usage forecast's lower worker total, which `caps` takes. Only forced
+/// starts go while a hold lasts.
+fn hold_and_pace(
+    ctx: &Ctx,
+    settings: &Settings,
+    caps: &mut Caps,
+) -> (Option<String>, Option<String>) {
+    let hold = ctx
+        .load
+        .check(settings)
+        .map(|h| h.text())
+        .or_else(|| ctx.usage.hold(settings));
+    // A hold starts nothing, so a lower cap would only add noise to its line.
+    let pace = ctx
+        .usage
+        .cap(settings, caps.total)
+        .filter(|_| hold.is_none());
+    if let Some(p) = &pace {
+        // The cap counts workers and reviews: the running reviews take their share.
+        caps.total = (p.cap - running_reviews(ctx)).max(0);
+    }
+    (hold, pace.map(|p| p.text))
+}
+
 /// One dispatcher run. Never fails: problems become the result text, and the first start
 /// that failed becomes the `error`.
 pub fn run_dispatch(ctx: &Ctx) -> PassResult {
@@ -196,8 +221,16 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         tracing::warn!("dispatch: reconcile failed: {e}");
         Vec::new()
     });
+    let high = high_candidates(&projects);
+    let (hold, pace) = hold_and_pace(ctx, &settings, &mut caps);
     let recovered = recover::recover_start_blocks(ctx, now);
-    let worker_blocks = recover_worker::recover_worker_blocks(ctx, now);
+    let room = recover_worker::Room {
+        caps: &caps,
+        high: &high,
+        projects: &projects,
+        held: hold.is_some(),
+    };
+    let worker_blocks = recover_worker::recover_worker_blocks(ctx, now, &room);
     let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
@@ -215,22 +248,6 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         }
     };
     let high = high_candidates(&projects);
-    // While the machine is overloaded only forced starts go (crate::load).
-    // The same for the Claude usage (crate::usage), whose forecast also caps the agents.
-    let hold = ctx
-        .load
-        .check(&settings)
-        .map(|h| h.text())
-        .or_else(|| ctx.usage.hold(&settings));
-    // A hold starts nothing, so a lower cap would only add noise to its line.
-    let pace = ctx
-        .usage
-        .cap(&settings, caps.total)
-        .filter(|_| hold.is_none());
-    if let Some(p) = &pace {
-        // The cap counts workers and reviews: the running reviews take their share.
-        caps.total = (p.cap - running_reviews(ctx)).max(0);
-    }
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let waits: HashMap<String, Episode> = ctx
@@ -319,7 +336,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         &blocked,
         skipped,
         hold.map(|h| (h, held)),
-        pace.as_ref().map(|p| p.text.as_str()),
+        pace.as_deref(),
     );
     PassResult {
         result: with_refills(
