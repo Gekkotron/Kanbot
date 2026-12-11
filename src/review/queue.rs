@@ -37,6 +37,9 @@ const PS_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Submitted {
     Started,
+    /// Its start was due but the process could not be spawned: the job ended at once,
+    /// without counting the run.
+    SpawnFailed,
     Queued,
     AlreadyRunning,
     AlreadyQueued,
@@ -187,8 +190,11 @@ interactive session must move the card out of Blocked, or a person must click Re
                 Ok(Submitted::Started)
             }
         })?;
+        let outcome = match outcome {
+            Submitted::Started if !self.spawn(task_id, mode, reviewer) => Submitted::SpawnFailed,
+            other => other,
+        };
         match &outcome {
-            Submitted::Started => self.spawn(task_id, mode, reviewer),
             Submitted::Queued => tracing::info!("review: {task_id}: queued ({})", mode.as_str()),
             Submitted::MaxRuns(runs) => {
                 tracing::warn!("review: {task_id}: not started, already ran {runs} times; blocked")
@@ -200,8 +206,8 @@ interactive session must move the card out of Blocked, or a person must click Re
     }
 
     /// Start `kanbot review <card> <mode>` in its own session and record its process. A
-    /// spawn failure finishes the job without counting the run.
-    fn spawn(&self, task_id: &str, mode: Mode, reviewer: Option<Provider>) {
+    /// spawn failure finishes the job without counting the run; `false` then.
+    fn spawn(&self, task_id: &str, mode: Mode, reviewer: Option<Provider>) -> bool {
         let log = self.cfg.log_dir.join("review.log");
         let mut spec = CmdSpec::new(&self.cfg.exe)
             .args(["review", task_id, mode.as_str()])
@@ -228,10 +234,12 @@ interactive session must move the card out of Blocked, or a person must click Re
                 }
                 tracing::info!("review: {task_id}: started ({}, pid {pid})", mode.as_str());
                 lock(&self.live).insert(task_id.to_string(), Arc::new(handle));
+                true
             }
             Err(e) => {
                 tracing::warn!("review: could not start the job for {task_id}: {e}");
                 self.finish(task_id, None, true);
+                false
             }
         }
     }
@@ -336,7 +344,9 @@ interactive session must move the card out of Blocked, or a person must click Re
                 }
             };
             match mode_of(&job) {
-                Some(mode) => self.spawn(&job.task_id, mode, reviewer_of(&job)),
+                Some(mode) => {
+                    self.spawn(&job.task_id, mode, reviewer_of(&job));
+                }
                 None => {
                     tracing::warn!("review: dropping the job of {}: no mode", job.task_id);
                     self.finish(&job.task_id, None, true);

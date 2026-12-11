@@ -172,7 +172,8 @@ fn answer(st: &AppState, id: &str, submitted: Submitted, started: &str) -> ApiRe
     let mut result = started.to_string();
     let mut queued = Value::Null;
     match submitted {
-        Submitted::Started => {}
+        // The route answered "started" for a spawn failure before it was told apart: kept.
+        Submitted::Started | Submitted::SpawnFailed => {}
         Submitted::AlreadyRunning | Submitted::AlreadyQueued => {
             return Err(ApiError::status(StatusCode::CONFLICT, ALREADY));
         }

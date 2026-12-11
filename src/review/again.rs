@@ -74,6 +74,28 @@ fn forget(tx: &Connection, id: &str) -> Result<()> {
     command_ops::clear_firings(tx, AGAIN_HEAD_KEY, id, None)
 }
 
+/// The rows of the card's ended run (`(key, anchor, fired_at)`), to put back with
+/// [`restore`].
+type Kept = Vec<(&'static str, String, String)>;
+
+fn keep(tx: &Connection, id: &str) -> Result<Kept> {
+    let mut kept = Vec::new();
+    for key in [AGAIN_DUE_KEY, AGAIN_HEAD_KEY] {
+        for (_, anchor, at) in command_ops::firings(tx, key, Some(id))? {
+            kept.push((key, anchor, at));
+        }
+    }
+    Ok(kept)
+}
+
+fn restore(tx: &Connection, id: &str, kept: &Kept) -> Result<()> {
+    forget(tx, id)?;
+    for (key, anchor, at) in kept {
+        command_ops::record_firing_at(tx, key, id, anchor, at)?;
+    }
+    Ok(())
+}
+
 /// The first retry of the stay `stay` not done yet, `None` when they are spent.
 fn next_retry(c: &Connection, id: &str, stay: &str) -> Result<Option<u32>> {
     for k in 1..=AGAIN_MAX {
@@ -264,7 +286,8 @@ impl ReviewService {
 
     /// Retry `k` of stay `stay`: forget the run and submit an `auto` review with the
     /// reviewer of the run that ended. The retry is recorded and announced only when the
-    /// review was queued or started ([`Self::announce_retry`]).
+    /// review was queued or started ([`Self::announce_retry`]); when its process could not
+    /// be spawned the run is put back as it was, still due.
     fn queue_again(&self, id: &str, stay: &str, k: u32, reason: &str) -> Result<bool> {
         let claimed = self.store.write(|tx| {
             let anchor = format!("{stay}#{k}");
@@ -280,11 +303,16 @@ impl ReviewService {
             if task.status != "testing" || task.moved_at != stay {
                 return Ok(None);
             }
+            let kept = keep(tx, id)?;
             forget(tx, id)?;
             let reviewer = command_ops::last_reviewer(tx, REVIEW_KEY, id)?;
-            Ok(Some((task, reviewer.as_deref().and_then(Provider::parse))))
+            Ok(Some((
+                task,
+                reviewer.as_deref().and_then(Provider::parse),
+                kept,
+            )))
         })?;
-        let Some((task, reviewer)) = claimed else {
+        let Some((task, reviewer, kept)) = claimed else {
             return Ok(false);
         };
         let outcome = self.submit_with_reviewer(
@@ -295,12 +323,17 @@ impl ReviewService {
             false,
             reviewer,
         )?;
+        if outcome == Submitted::SpawnFailed {
+            // Nothing ran: the run that ended stays due, for the next sweep.
+            self.store.write(|tx| restore(tx, id, &kept))?;
+        }
         self.announce_retry(id, stay, k, reason, outcome)
     }
 
     /// After the submit of retry `k`: a review queued or started records the retry and
     /// says so on the card; `true` then. Any other outcome (a job queued meanwhile, a run
-    /// budget spent and the card Blocked) leaves no trace of the retry.
+    /// budget spent and the card Blocked, a process that could not be spawned) leaves no
+    /// trace of the retry.
     pub(super) fn announce_retry(
         &self,
         id: &str,

@@ -1191,6 +1191,10 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
     keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
     retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
+    A retry whose process cannot be spawned (T-577; the job finishes at once, not counted) is
+    not recorded or announced either, and its `builtin:review-again-due` and
+    `builtin:review-again-head` rows are put back as they were (same anchors and fired_at),
+    so the next sweep tries it again.
   - With the 3 retries of the stay spent: comment once per stay (`builtin:review-again-gave-up`,
     anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
     click Review & merge to try again`, and drop the row.

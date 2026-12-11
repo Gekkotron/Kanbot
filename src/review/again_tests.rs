@@ -320,3 +320,33 @@ fn only_a_submitted_retry_is_announced_and_uses_its_slot() {
         [format!("{stay}#1"), format!("{stay}#2")]
     );
 }
+
+#[test]
+fn a_retry_whose_spawn_fails_is_not_announced_and_is_tried_at_the_next_sweep() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    let stay = fx.task(&id).moved_at;
+    end(&fx, 4000, 75);
+    assert!(again(&fx, 0).is_empty(), "reads the PR head");
+    let runs = fx.runs(&id);
+    fx.fake.missing_once("/opt/kanbot");
+    assert!(again(&fx, 10 * 60 + 5).is_empty());
+    assert_eq!(autos(&fx, &id), 2, "the retry tried to start");
+    assert!(review_comments(&fx, &id).is_empty());
+    assert!(retries_recorded(&fx, &id).is_empty());
+    assert_eq!(fx.runs(&id), runs);
+    assert!(fx.jobs().is_empty());
+    let due = fx
+        .store
+        .read(|c| command_ops::firings(c, AGAIN_DUE_KEY, Some(&id)))
+        .unwrap();
+    assert_eq!(due.len(), 1, "the retry stays due");
+    // The next sweep starts it.
+    assert_eq!(again(&fx, 11 * 60), std::slice::from_ref(&id));
+    assert_eq!(autos(&fx, &id), 3);
+    assert_eq!(
+        review_comments(&fx, &id),
+        [format!("review: trying again (1 of 3) after: {LATER}")]
+    );
+    assert_eq!(retries_recorded(&fx, &id), [format!("{stay}#1")]);
+}
