@@ -10,7 +10,7 @@ use crate::domain::question::{
     sha1_hex,
 };
 use crate::domain::stopped::transient_kind;
-pub use crate::domain::stopped::{RESUME_PROMPT, api_error};
+pub use crate::domain::stopped::{RESUME_PROMPT, api_error, block_resume_prompt};
 use crate::domain::time::parse_iso;
 use crate::ext::se::SeAgent;
 use crate::store::history::HistoryRow;
@@ -59,6 +59,9 @@ pub struct Snapshot {
     /// The worker row is still `running` (not released): only then is it resumed or sent
     /// comments while idle.
     pub running: bool,
+    /// The error line, when the card's worker-block recovery row is pending: Kanbot moved the
+    /// card back from Blocked and the worker has not been told yet.
+    pub block_resume: Option<String>,
 }
 
 /// The agent status to push to the board.
@@ -98,6 +101,8 @@ pub struct Send {
     pub message: bool,
     /// It resumes a worker stopped on this error line: `↻ resumed after: <line>` once sent.
     pub resumed: Option<String>,
+    /// It resumes a worker after a block recovery: the sync clears `pending` once sent.
+    pub block_resume: bool,
 }
 
 fn cap_detail(text: &str) -> String {
@@ -215,6 +220,15 @@ pub fn record_push(m: &mut SyncMemo, put: &StatusPut, now: &str) {
     m.pushed_at = Some(now.to_string());
 }
 
+/// The column's name in the block resume prompt.
+fn status_label(status: &str) -> &str {
+    match status {
+        "in_progress" => "In progress",
+        "analyst" => "Analyst",
+        other => other,
+    }
+}
+
 /// A worker that waits: on a question, or idle (finished, or stopped on an error). One
 /// episode per last message: a question is commented once, the human's comments since the
 /// episode began are sent once, and a worker stopped by a transient error is resumed once
@@ -258,8 +272,26 @@ fn plan_waiting(
     }
     let resume =
         error.filter(|e| transient_kind(e).is_some_and(|kind| m.resumed.as_deref() != Some(kind)));
-    if let Some(kind) = resume.and_then(transient_kind) {
+    let block = snap
+        .block_resume
+        .as_deref()
+        .filter(|_| question.is_none())
+        .map(|line| block_resume_prompt(status_label(&snap.card_status), line));
+    if block.is_none()
+        && let Some(kind) = resume.and_then(transient_kind)
+    {
         m.resumed = Some(kind.to_string());
+    }
+    if let Some(prompt) = &block {
+        return Some(Send {
+            text: match &message {
+                Some(text) => format!("{prompt}\n\n{MESSAGE_PREFIX}{text}"),
+                None => prompt.clone(),
+            },
+            message: message.is_some(),
+            resumed: None,
+            block_resume: true,
+        });
     }
     let text = match (question, resume, &message) {
         (Some(_), _, Some(text)) => format!("{RELAY_PREFIX}{text}"),
@@ -272,6 +304,7 @@ fn plan_waiting(
         text,
         message: message.is_some(),
         resumed: resume.map(str::to_string),
+        block_resume: false,
     })
 }
 

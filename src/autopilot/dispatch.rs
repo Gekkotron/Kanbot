@@ -6,14 +6,18 @@
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, Utc};
+
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
-use super::start::{Start, start_card, start_forced};
-use super::{Ctx, PassResult, reconcile, refill, resume};
+use super::start::{Start, start_card_at, start_forced_at};
+use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume};
 use crate::domain::settings::Settings;
+use crate::domain::time::parse_iso;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
 use crate::store::command_ops;
+use crate::store::recovery::{self, Episode, PATH_START};
 use crate::store::settings as store_settings;
 use crate::store::tasks;
 
@@ -116,6 +120,22 @@ fn summary(
     }
 }
 
+/// The status line with the cards taken back from a start block first (A.1.8, step 4).
+fn with_recovered(recovered: &[String], rest: String) -> String {
+    if recovered.is_empty() {
+        return rest;
+    }
+    let part = format!(
+        "tried again {} (transient start failure)",
+        recovered.join(", ")
+    );
+    if rest == "nothing to start" {
+        part
+    } else {
+        format!("{part}; {rest}")
+    }
+}
+
 /// The run's status line with the auto-refill part first: `refilled 3 (demo 3); started …`.
 fn with_refills(refilled: Option<String>, rest: String) -> String {
     match refilled {
@@ -128,6 +148,28 @@ fn with_refills(refilled: Option<String>, rest: String) -> String {
 /// One dispatcher run. Never fails: problems become the result text, and the first start
 /// that failed becomes the `error`.
 pub fn run_dispatch(ctx: &Ctx) -> PassResult {
+    run_dispatch_at(ctx, Utc::now())
+}
+
+/// Whether a card waits on a recoverable start failure at `now` (docs/BEHAVIOR.md, A.1.8,
+/// step 4). A person's move since the failure ends the wait instead.
+fn waiting(ctx: &Ctx, card_id: &str, row: &Episode, now: DateTime<Utc>) -> bool {
+    let due = row.next_at.as_deref().and_then(parse_iso);
+    if due.is_none_or(|due| due <= now) {
+        return false;
+    }
+    let moved = ctx
+        .store
+        .read(|c| recovery::person_moved_since(c, card_id, &row.started_at))
+        .unwrap_or(false);
+    if moved && let Err(e) = ctx.store.write(|tx| recovery::end(tx, card_id, PATH_START)) {
+        tracing::warn!("dispatch: {card_id}: cannot end the wait: {e}");
+    }
+    !moved
+}
+
+/// [`run_dispatch`] at a given time, which the waits of recoverable start failures read.
+pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     let (settings, mut caps) = read_settings(ctx);
     if !settings.autopilot_enabled {
         return PassResult::ok("skip: the autopilot is off");
@@ -154,6 +196,8 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         tracing::warn!("dispatch: reconcile failed: {e}");
         Vec::new()
     });
+    let recovered = recover::recover_start_blocks(ctx, now);
+    let worker_blocks = recover_worker::recover_worker_blocks(ctx, now);
     let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
@@ -162,7 +206,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     // Auto-refill before the queue: a machine move into Approved wakes no dispatcher, so
     // this run must read the Approved lists again to start the promoted cards.
     let refilled = refill::refill(ctx, &projects);
-    let projects = if refilled.is_empty() {
+    let projects = if refilled.is_empty() && recovered.is_empty() {
         projects
     } else {
         match discover(ctx, &se_map, &meta) {
@@ -189,6 +233,13 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     }
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
+    let waits: HashMap<String, Episode> = ctx
+        .store
+        .read(|c| recovery::list(c, PATH_START))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| (e.task_id.clone(), e))
+        .collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
     let (mut started, mut skipped, mut error) = (Vec::new(), 0, None);
     for (cand, forced) in ordered(ctx, queue(&projects)) {
@@ -206,13 +257,22 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
             );
             continue;
         }
+        if let Some(row) = waits.get(&cand.card_id).filter(|_| !forced)
+            && waiting(ctx, &cand.card_id, row, now)
+        {
+            tracing::debug!(
+                "dispatch: {}: waiting after a recoverable start failure",
+                cand.card_id
+            );
+            continue;
+        }
         let project = by_id[cand.project_id.as_str()];
         let outcome = if forced {
             ctx.forced.take(&cand.card_id);
             tracing::info!("dispatch: {}: forced start", cand.card_id);
-            start_forced(ctx, project, &cand)
+            start_forced_at(ctx, project, &cand, now)
         } else {
-            start_card(ctx, &caps, &high, project, &cand)
+            start_card_at(ctx, &caps, &high, project, &cand, now)
         };
         match outcome {
             Start::Started(_) => started.push(cand.card_id.clone()),
@@ -262,7 +322,10 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         pace.as_ref().map(|p| p.text.as_str()),
     );
     PassResult {
-        result: with_refills(refill::summary(&refilled), rest),
+        result: with_refills(
+            refill::summary(&refilled),
+            recover_worker::with_worker_blocks(&worker_blocks, with_recovered(&recovered, rest)),
+        ),
         error,
     }
 }
@@ -276,6 +339,9 @@ mod forced_tests;
 #[cfg(test)]
 #[path = "dispatch_load_tests.rs"]
 mod load_tests;
+#[cfg(test)]
+#[path = "start_recovery_tests.rs"]
+mod recovery_tests;
 #[cfg(test)]
 #[path = "dispatch_refill_tests.rs"]
 mod refill_tests;

@@ -120,6 +120,14 @@ pub fn cleanup_released(
                 continue;
             }
         };
+        // A card a worker, or a half-started start, blocked on a transient error keeps its
+        // worktree: it comes back to it.
+        if card.status == "blocked"
+            && (super::recover_worker::is_recoverable_block(ctx, &w.task_id)
+                || super::recover::is_recoverable_start_block(ctx, &w.task_id))
+        {
+            continue;
+        }
         let not_final = !FINAL.contains(&card.status.as_str())
             || (seen.as_deref() == Some("closed") && card.status != "done");
         if not_final {

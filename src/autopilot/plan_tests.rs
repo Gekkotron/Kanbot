@@ -25,6 +25,7 @@ fn snap(state: &'static str) -> Snapshot {
         history: Vec::new(),
         last_text: None,
         running: true,
+        block_resume: None,
     }
 }
 
@@ -367,3 +368,6 @@ fn a_comment_and_a_resume_go_out_together() {
     assert!(send.message);
     assert_eq!(send.resumed.as_deref(), Some(SLEEP));
 }
+
+#[path = "plan_block_tests.rs"]
+mod block;

@@ -4,6 +4,8 @@
 
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::relay::{self, Answer};
+use super::sync_recovery::{after_send, pending_error};
+use super::sync_util::{clip, notify};
 use super::{Ctx, cleanup_run, es, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::question::extract_question;
@@ -20,15 +22,6 @@ use crate::store::{StoreError, history, projects, task_ops, tasks, worker_ops};
 const HISTORY_ROWS: usize = 100;
 /// Characters of the first card error kept in the pass message.
 const FIRST_ERROR_CHARS: usize = 200;
-
-/// `text` on one line, cut to `max` characters (with `…` when cut).
-fn clip(text: &str, max: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line,
-    }
-}
 
 /// Post a comment as the sync.
 pub(super) fn post_comment(ctx: &Ctx, task_id: &str, text: &str) -> Result<(), String> {
@@ -68,18 +61,6 @@ fn put_status(ctx: &Ctx, task_id: &str, put: &StatusPut) -> Result<(), String> {
     ctx.publish_agent(task_id);
     ctx.hooks.maybe_auto_review(task_id);
     Ok(())
-}
-
-/// A best-effort desktop notification.
-fn notify(ctx: &Ctx, msg: &str) {
-    let script = format!("display notification \"{msg}\" with title \"Kanban\"");
-    let spec = crate::ext::CmdSpec::new("osascript")
-        .args(["-e", &script])
-        .env("PATH", ctx.cfg.tool_path())
-        .timeout(crate::ext::se::AGENT_TIMEOUT);
-    if let Err(e) = ctx.cmd.run(&spec) {
-        tracing::debug!("sync: notify failed: {e}");
-    }
 }
 
 /// What one tracked card's sync did.
@@ -138,6 +119,7 @@ fn process_card(
         history: Vec::new(),
         last_text: None,
         running: w.state == WorkerState::Running,
+        block_resume: None,
     };
     if closed {
         let acts = plan_card(&snap, &memo, now);
@@ -181,6 +163,7 @@ fn process_card(
     let found = pr_lookup::lookup(ctx, gh, w, &card, &memo, now)?;
     let (pr_url, pr_number, ci) = (found.url, found.number, found.ci);
     snap.state = state;
+    snap.block_resume = pending_error(ctx, &w.task_id)?;
     snap.question = question.clone();
     snap.pr_url = pr_url.clone();
     snap.pr_number = pr_number;
@@ -277,6 +260,7 @@ fn execute(
                 memo: &acts.memo,
             },
         )?;
+        after_send(ctx, &w.task_id, send, delivered)?;
         if delivered && let Some(put) = &acts.sent {
             put_status(ctx, &w.task_id, put)?;
             record_push(&mut memo, put, now);

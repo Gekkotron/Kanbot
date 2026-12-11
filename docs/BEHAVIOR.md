@@ -264,6 +264,14 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   normally (idle without an error, or a question) clears `resumed`; working, approval, gone,
   unknown and a non-transient error keep it. Other errors (content filter, bad request, usage
   limit...) are never resent: the worker shows stopped until a person acts.
+- Resume after a worker block (Kanbot, A.1.8): when the card's `worker_block` row is `pending`
+  (the autopilot moved the card back from Blocked after a transient error), the sync reads
+  it into the plan. A `running` worker that is idle with no question gets `"Your card was
+  blocked on a transient error (<error line>) and is back in <In progress|Analyst>. Check git
+  status first, then carry on with the task."`, with the human's messages after it as in the
+  rule below (blank line, then `Message from the human (via the board): ...`). Once sent, the
+  row's `pending` is cleared, so it goes once; if the send is not delivered it is planned
+  again next pass. This resume leaves `resumed` and the `↻ resumed after` comment alone.
 - When a resume and comments are due in the same pass, one text goes: the resume text, a blank
   line, then the message text.
 - Nothing but the card's owner answers a question; there is no automatic answering.
@@ -282,6 +290,14 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   table later, idempotently and without a version bump, so a v14 file from an older kanbot
   gains it on open), `pr_denied` (when the board's GitHub account was last found unable to see
   the card's repository, A.1.3 step 5; added the same way).
+- `recovery` (schema v14; created if missing on every open, so a v14 file from an older kanbot
+  gains it), one row per card and recovery path while a card waits after a transient failure
+  (the state survives a restart): `task_id` (FK, cascade), `path` (`start`, `worker_block` or
+  `worker_stop`; with `task_id` the primary key), `episode` (identifies the failure run),
+  `class` (`network`, `api_outage` or `usage_limit`), `tries` (tries made so far), `error`
+  (last error line), `started_at` (iso, when the episode began), `next_at` (iso of the next
+  try, NULL while a try is running), `noted_at` (iso of the last comment left, for the 6 h
+  "still failing" note), `pending` (0/1, a try is awaiting its outcome).
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
@@ -410,6 +426,10 @@ missing, OR in {closed, failed} and `cleanup_checked` missing/older than RECHECK
 Per entry:
 - Load the card; 404 => card None (deleted: result `failed` "card no longer on the board", no
   comment); other error => skip, no stamp.
+- Kanbot: a blocked card that will come back to its worktree is skipped (no stamp, no
+  comment): one the worker-block recovery of A.1.8 brings back, or one whose latest move into
+  `blocked` is an `autopilot` start block on a recoverable error (A.1.8, step 4), so the retry
+  reuses the half-started worktree.
 - Card not final (final = done, blocked, cancelled) or (seen==closed and status != done): if
   seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
 - Project path map from the project list (id->path). `se workspace list --json` once per pass
@@ -518,7 +538,24 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
      and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
      model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
-   - On failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
+   - On a recoverable failure of step one (the classifier of A.1.7: a network blip, an API
+     outage, a usage limit, so `could not configure socket` and the other transient `se` texts):
+     the card moves `analyst -> approved` and the row is deleted, with no `could not start a
+     worker` comment and no strike. The card waits on a persistent back-off kept in the
+     `recovery` table (path `start`, episode `start`, B.1.1): `next_at` is 5, 10, 20, 40, then 60
+     min after each failure (a usage limit waits for its reset when known); the first failure
+     leaves `↻ waiting: <class> — <error>; next try <time>`, and a still-failing note follows at
+     most every 6 h. A pass skips the card while `next_at` is in the future, however many passes
+     run, unless a person moved the card since the episode began (then the wait ends and the card
+     starts at once). A forced start (below) ignores the wait; one made during it counts as a try. The wait is
+     written in the same transaction as the move back to Approved, and only when that move
+     happened (a card a person moved meanwhile gets no row and no waiting comment). A pass that finds `next_at` past
+     tries the start again: that counts a try, and a new failure moves `next_at` on. The wait
+     survives a restart, and such errors never block the card, however long `se` is down. It
+     ends (the row is deleted) when the worker starts, or on a failure that is not recoverable.
+     A half-started worktree (step two) that fails on a recoverable error is still blocked as
+     below, and also records the wait.
+   - On any other failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
@@ -552,7 +589,63 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      worktree and is released `blocked`. A card a person moved meanwhile stays where it was
      put (the move expects `analyst`), gets the same text as a plain comment, and its row is
      released `blocked` all the same. It is
-     never retried automatically after that.
+     never retried by this step.
+   - Recovery of start blocks (Kanbot): each dispatcher run, just before step 5, looks at the
+     cards in Blocked (not archived) whose latest move into `blocked` was made by `autopilot`
+     with a start-block comment: `autopilot: could not start a worker: <error>`, `autopilot:
+     could not start a worker 3 times in a row: <error>` or the `was created but the worker did
+     not start: <error>` form above. When the classifier (A.1.7) calls `<error>` recoverable, the
+     card waits on the `start` row of the `recovery` table (B.1.1); a block that has no row yet
+     (made before this existed, or by a 3rd strike) gets one at the block's time, with the first
+     `next_at` 5 min after it. When `next_at` has passed (or is empty), and for a usage limit
+     only while the usage hold of A.1.6 is lifted, the card moves `blocked -> approved` (it must
+     still be `blocked`) as `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
+     try (`tries` + 1, `next_at` empty), in one transaction. The same run's queue then starts
+     it like any Approved card; a worktree the half-started try left is reused (step 4, launch),
+     so there is no second one. A new failure of that start goes on in the same episode: it
+     is not counted twice and moves `next_at` on the back-off. A card whose move finds it
+     already moved by someone else ends the episode (the row is deleted). A start block on a
+     permanent error, a block made by a person, and any block while `automation_paused` is set
+     are left alone (a permanent one also deletes a leftover row). The run's result lists
+     the cards as `tried again <ids> (transient start failure)`. The episode ends (the row is
+     deleted) when the worker starts, on a permanent error, or, checked at the start of each
+     run whether or not `next_at` has passed, when the card is no longer `approved`,
+     `analyst` or `blocked` (or is archived) or a person moved it since the episode began; a
+     later failure then starts a fresh episode. The worktree of a half-started card waiting
+     here is not cleaned up (A.1.7).
+   - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
+     looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
+     the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
+     `in_progress`.
+     The classifier's strict form (A.1.7, `classify_strict`: only the lines in a machine
+     format, so worker prose like `tests failed after a timeout` is never taken for an
+     error) must call the block's comment recoverable; a leading `Blocked:` is dropped from
+     each line, so the error line is `API Error: Connection error.`. The card waits on the
+     `worker_block` row of `recovery` (B.1.1); the episode id is the block's history row id.
+     The row is created when the run first sees the block (the first `next_at` is 5 min after
+     the block's time, comment `↻ waiting: ...`). A new block of the same card, with an
+     earlier row whose last try (the newest `↻ trying again` comment of `autopilot`, or
+     `started_at` when it made none) is less than 2 h before the block, continues that
+     episode: the id changes, `tries` is kept and `next_at` follows the longer back-off (10
+     min after a first try), with no second waiting comment. With a longer gap it starts a
+     new episode. When `next_at` has passed, and for a usage limit only while the usage hold
+     is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
+     `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
+     try and sets `pending`, in one transaction. The sync then re-opens the worker (A.1.6,
+     "Re-open") and resumes it with the block resume prompt (A.1.4). The worktree of a card
+     that the test below brings back is not cleaned up (A.1.7).
+     A card comes back only when its own worker can be re-opened: the newest `workers` row is
+     still `running`, or is `done|blocked` released by the sync (`kanban-sync`) with no
+     worktree cleanup recorded and a worktree set (A.1.6). Any other block (an old one whose
+     worktree was already closed, one with no worker row, one by another card's worker) is
+     left alone: no row, no comment, the card stays Blocked. The same test, applied to a
+     card that is not archived, decides whether the cleanup keeps the worktree.
+     The episode ends (the row is deleted) when the card is in a status other than
+     `blocked | analyst | in_progress` (or archived or gone), when a person moved it after
+     `started_at`, or when its latest block is no longer a recoverable worker block. Prose
+     blocks, blocks made by a person, blocks from other columns (a block from Testing is
+     left alone) and every block while `automation_paused` is set are left alone. The
+     run's result lists the moved cards as `tried again <ids> (worker block)`.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`
@@ -1775,7 +1868,7 @@ runs (A.2.8).
 (A.2.2).
 `task_agent_status`(task_id PK FK CASCADE, state, detail, worktree, pr_url, pr_number INT, ci,
 source, updated_at). Ephemeral worker status; never written to history.
-`workers`, `worker_sync` (v14; see A.1.5).
+`workers`, `worker_sync`, `recovery` (v14; see A.1.5).
 `review_usage` (Kanbot, v14, additive): one row per review-runner claude call (A.2.4): id
 INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, input_tokens,
 output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
@@ -1807,7 +1900,8 @@ num_turns NULL; indexes (task_id), (ts).
   way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0),
   `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
   defaulted columns only: an older server ignores them. Also created on every open, version
-  unchanged (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
+  unchanged: the `recovery` table (A.1.5; created if missing, so a v14 file from an older
+  kanbot gains it) and (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
   `task_history(action, id)` and the partial `idx_history_merged` on `task_history(id) WHERE
   comment LIKE '✅ merged #%'`. An older server or agent-kanban simply maintains them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
