@@ -251,7 +251,7 @@ fn public_has_the_documented_shape() {
                               "resets_at": "2027-01-15T11:00:00+00:00", "hold": 90, "hold_at": null},
                 "week": {"pct": 18.3, "burn": 0.13, "at_reset": 21.3,
                          "resets_at": "2027-01-16T08:00:00+00:00", "hold": 98, "hold_at": null},
-                "cap": 2, "of": 4, "bound": "5-hour",
+                "cap": 2, "of": 4, "bound": "5-hour", "estimated": true,
                 "readings": [{"at": "2027-01-15T08:00:00+00:00", "pct": 20.0}],
             },
             "error": null,

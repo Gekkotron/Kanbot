@@ -1,5 +1,6 @@
 /* The Claude subscription usage gate (GET /api/usage, `usage` of GET /api/agents).
-   Pure text helpers for the Agents panel, the Agents button and the Settings modal. */
+   Pure text and HTML helpers for the Agents panel (meters, pacing, hold notice) and the
+   Settings modal (one line). */
 
 const DAY_MS = 24 * 3600 * 1000;
 const pad = (n) => String(n).padStart(2, "0");
@@ -28,8 +29,7 @@ export function usageLine(u, now = new Date()) {
 
 export function usageNotice(u) {
   if (!u) return "";
-  if (u.hold) return `${u.hold}. New workers and queued reviews start after the reset; running ones go on.`;
-  return (u.cap && u.cap.text) || "";
+  return u.hold ? `${u.hold}. New workers and queued reviews start after the reset; running ones go on.` : "";
 }
 
 // "12" from 12.4, "0.4" from 0.43: whole numbers once the burn is 10 %/h or more.
@@ -37,41 +37,72 @@ function burnText(b) {
   return b >= 10 ? String(Math.round(b)) : String(Math.round(b * 10) / 10);
 }
 
-function outlookText(o, now) {
-  const at = o.hold_at ? `, hit at ${resetText(o.hold_at, now)}` : "";
-  return `${Math.round(o.at_reset)}% at reset ${resetText(o.resets_at, now)} (hold ${o.hold}%${at})`;
+const n1 = (x) => Math.round(x * 10) / 10;
+const clamp = (x) => Math.min(Math.max(x, 0), 100);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+// One usage window as a meter: `win` from `usage.five_hour|week`, `o` its forecast outlook or
+// null, `hold` the hold setting (0 = off). Null without the window.
+export function meterModel(label, win, o, hold, now = new Date()) {
+  if (!win) return null;
+  const reset = win.resets_at ? resetText(win.resets_at, now) : "";
+  const usedPct = n1(clamp(win.pct));
+  const on = hold > 0;
+  let state = null;
+  if (on && win.pct >= hold) state = "held";
+  else if (o && o.hold_at) state = "warn";
+  else if (o && on) state = "ok";
+  const status = state === "held" ? `held until ${reset}`
+    : state === "warn" ? `hits the hold at ${resetText(o.hold_at, now)}`
+    : state === "ok" ? "stays under the hold" : "";
+  return {
+    label, reset, used: Math.round(win.pct), at: o ? Math.round(o.at_reset) : null,
+    hold: on ? hold : null, state, status, usedPct,
+    projPct: o ? n1(Math.max(clamp(o.at_reset) - usedPct, 0)) : 0, holdPct: on ? hold : null,
+  };
 }
 
-// "forecast: 78% at reset 20:30 (hold 90%) · burn 14%/h · cap 3 of 4", plus the week when
-// its budget sets the cap.
-export function forecastLine(u, now = new Date()) {
-  const f = u && u.forecast;
-  const o = f && f.five_hour;
-  if (!o) return "";
-  const parts = [`forecast: ${outlookText(o, now)}`, `burn ${burnText(o.burn)}%/h`];
-  if (f.cap != null) parts.push(`cap ${f.cap} of ${f.of}`);
-  if (f.bound === "weekly" && f.week) parts.push(`week ${outlookText(f.week, now)}`);
-  return parts.join(" · ");
+function meterHTML(m) {
+  const mod = m.state ? ` usage-meter--${m.state}` : "";
+  const aria = `${m.label}: ${m.used}% now` + (m.at != null ? `, ${m.at}% at reset` : "") +
+    (m.hold != null ? `, hold ${m.hold}%` : "");
+  const proj = m.projPct > 0 ? `<span class="usage-meter__proj" style="left:${m.usedPct}%;width:${m.projPct}%"></span>` : "";
+  // A label near an end of the bar is aligned to that end, so it stays within the bar.
+  const edge = m.holdPct >= 88 ? " usage-meter__hold-label--end" : m.holdPct <= 12 ? " usage-meter__hold-label--start" : "";
+  const hold = m.holdPct != null ? `<span class="usage-meter__hold" style="left:${m.holdPct}%"></span>` +
+    `<span class="usage-meter__hold-label${edge}" style="left:${m.holdPct}%">hold ${m.hold}%</span>` : "";
+  const at = m.at != null ? ` \u2192 <strong>${m.at}%</strong> at reset` : "";
+  const status = m.status ? `<span class="usage-meter__status">${esc(m.status)}</span>` : "";
+  return `<div class="usage-meter${mod}"><div class="usage-meter__head">` +
+    `<span class="usage-meter__label">${esc(m.label)}</span>` +
+    (m.reset ? `<span class="usage-meter__reset">resets ${esc(m.reset)}</span>` : "") + `</div>` +
+    `<div class="usage-meter__bar" role="img" aria-label="${esc(aria)}">${proj}` +
+    `<span class="usage-meter__used" style="width:${m.usedPct}%"></span>${hold}</div>` +
+    `<div class="usage-meter__foot"><span><strong>${m.used}%</strong> now${at}</span>${status}</div></div>`;
 }
 
-const n1 = (x) => (Math.round(x * 10) / 10).toString();
+// The 5-hour and weekly meters of the Agents drawer; "" without either window.
+export function usageMeters(u, now = new Date()) {
+  if (!u) return "";
+  const f = u.forecast || {};
+  const l = u.limits || {};
+  const ms = [
+    meterModel("5-hour window", u.five_hour, f.five_hour, l.hold_5h || 0, now),
+    meterModel("Week", u.week, f.week, l.hold_week || 0, now),
+  ].filter(Boolean);
+  return ms.length ? `<div class="usage-meters">${ms.map(meterHTML).join("")}</div>` : "";
+}
 
-// An SVG sparkline of the 5-hour window: the readings, the projected line to the reset and
-// the hold. "" without a forecast of the 5-hour window.
-export function sparkline(u, width = 240, height = 40) {
+// "Pacing: 3 of 4 agents may run · 5-hour burn 14%/h"; "no estimate yet" while no agent ran.
+export function pacingLine(u) {
   const f = u && u.forecast;
-  const o = f && f.five_hour;
-  const rs = (f && f.readings) || [];
-  const end = o ? Date.parse(o.resets_at) : NaN;
-  if (!o || !rs.length || Number.isNaN(end)) return "";
-  const start = end - 5 * 3600 * 1000;
-  const top = Math.max(100, o.at_reset, ...rs.map((r) => r.pct));
-  const x = (t) => n1(Math.min(Math.max((t - start) / (end - start), 0), 1) * width);
-  const y = (p) => n1(height - (Math.max(p, 0) / top) * height);
-  const pts = rs.map((r) => `${x(Date.parse(r.at))},${y(r.pct)}`).join(" ");
-  const last = rs[rs.length - 1];
-  return `<svg class="usage-spark" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="5-hour usage: readings and forecast to the reset">` +
-    `<line class="usage-spark__hold" x1="0" y1="${y(o.hold)}" x2="${width}" y2="${y(o.hold)}"/>` +
-    `<line class="usage-spark__proj" x1="${x(Date.parse(last.at))}" y1="${y(last.pct)}" x2="${width}" y2="${y(o.at_reset)}"/>` +
-    `<polyline class="usage-spark__used" points="${pts}"/></svg>`;
+  if (!f) return "";
+  const parts = [];
+  if (f.cap != null) {
+    parts.push(f.estimated ? `Pacing: ${f.cap} of ${f.of} agents may run`
+      : "Pacing: no estimate yet (no board agent has run since Kanbot started)");
+  }
+  if (f.five_hour) parts.push(`5-hour burn ${burnText(f.five_hour.burn)}%/h`);
+  return parts.join(" \u00b7 ");
 }

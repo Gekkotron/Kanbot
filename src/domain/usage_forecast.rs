@@ -106,6 +106,8 @@ pub struct Forecast {
     pub of: i64,
     /// The window whose budget sets the cap, when one does.
     pub bound: Option<Kind>,
+    /// A per-agent rate exists, so `cap` is an estimate and not the `of` default.
+    pub estimated: bool,
     /// The readings of the current 5-hour window: (unix seconds, percent).
     pub readings: Vec<(i64, f64)>,
 }
@@ -275,10 +277,9 @@ impl Forecaster {
         let week = self.outlook(Kind::Week, l, now);
         let of = total.max(1);
         let cap = l.pace.then(|| self.cap.unwrap_or(of).clamp(1, of));
-        let bound = self
-            .allowed(l, now)
-            .filter(|(a, _)| *a < of as f64)
-            .map(|(_, k)| k);
+        let allowed = self.allowed(l, now);
+        let estimated = allowed.is_some();
+        let bound = allowed.filter(|(a, _)| *a < of as f64).map(|(_, k)| k);
         let readings = match last.reading.five_hour.as_ref() {
             Some(w) => self
                 .samples
@@ -296,6 +297,7 @@ impl Forecaster {
             cap,
             of,
             bound,
+            estimated,
             readings,
         })
     }
