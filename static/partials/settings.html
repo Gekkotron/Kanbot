@@ -24,7 +24,18 @@
         </section>
         <section class="settings-section" aria-labelledby="s-sec-agents">
           <h3 class="settings-section__title" id="s-sec-agents">Agents</h3>
+          <div class="field">
+            <label class="field__check">
+              <input type="checkbox" id="s-auto-agents" />
+              Auto agents: set the number of agents from the usage forecast
+            </label>
+            <span class="field__hint">Raises and lowers the workers and reviews so each usage window lands near its hold at the reset. Replaces the worker limits and the pacing switch while on.</span>
+          </div>
           <div class="settings-grid">
+            <div class="field" hidden>
+              <label for="s-auto-agents-max">Agents at most (auto)</label>
+              <input type="number" id="s-auto-agents-max" min="1" max="50" step="1" />
+            </div>
             <div class="field">
               <label for="s-max-total">Workers in total</label>
               <input type="number" id="s-max-total" min="1" max="20" step="1" />
@@ -113,8 +124,8 @@
               <input type="checkbox" id="s-usage-pace" />
               Pace the agents so the usage lands on the hold at the reset
             </label>
-            <span class="field__hint" id="s-usage-line"></span>
           </div>
+          <span class="field__hint" id="s-usage-line"></span>
         </section>
         <section class="settings-section" aria-labelledby="s-sec-autopilot">
           <h3 class="settings-section__title" id="s-sec-autopilot">Autopilot</h3>
