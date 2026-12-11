@@ -261,6 +261,79 @@ fn a_worker_starts_once_the_queued_reviews_fit() {
 }
 
 #[test]
+fn only_the_queued_reviews_that_can_start_hold_a_slot() {
+    let f = board();
+    f.settings(&[("max_reviewers", 1)]);
+    // Cap 2, no worker running; three reviews queued but only one may run at a time.
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("DELETE FROM workers", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let a = f.card_in("demo", "a", "approved", "normal");
+    let b = f.card_in("demo", "b", "approved", "normal");
+    for i in 0..3 {
+        let reviewed = f.card_in("demo", &format!("rev{i}"), "testing", "normal");
+        queue_review(&f, &reviewed);
+    }
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(
+        creates(&f).len(),
+        1,
+        "one slot is the review's: {}",
+        r.result
+    );
+    assert_eq!(
+        r.result,
+        format!(
+            "started {a}; waiting for 1 queued review(s) first; usage: 5-hour usage on \
+             course for 50% at the reset (hold 90%, burn 10.0%/h): at most 2 of 4 agents"
+        )
+    );
+    assert_eq!(f.status(&b), "approved");
+}
+
+#[test]
+fn a_running_review_at_max_reviewers_reserves_nothing_for_the_queued_ones() {
+    let f = board();
+    f.settings(&[("max_reviewers", 1)]);
+    // Cap 2, no worker running; one review runs (max_reviewers 1), two more wait behind it.
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("DELETE FROM workers", [])?;
+            crate::store::command_ops::insert_running(
+                tx,
+                crate::review::REVIEW_KEY,
+                &busy,
+                "review",
+                "{}",
+            )
+        })
+        .unwrap();
+    for i in 0..2 {
+        let reviewed = f.card_in("demo", &format!("rev{i}"), "testing", "normal");
+        queue_review(&f, &reviewed);
+    }
+    let a = f.card_in("demo", "a", "approved", "normal");
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 1, "{}", r.result);
+    assert!(
+        r.result.starts_with(&format!("started {a}")),
+        "{}",
+        r.result
+    );
+}
+
+#[test]
 fn without_the_pace_rule_queued_reviews_do_not_hold_workers() {
     let f = board();
     f.settings(&[("usage_pace", 0)]);

@@ -426,12 +426,14 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     quarter agent (allowed < cap - 0.25); the first estimate, and the first read of a new
     5-hour window, set it straight. Without a per-agent rate (no agent ran yet) there is no
     cap. The cap counts workers and reviews: while it is below `max_workers_total` the
-    dispatcher's total cap for the run is `cap - running reviews - queued reviews` (at least
-    0), and the review queue starts no review while running workers + reviews >= cap.
+    dispatcher's total cap for the run is `cap - running reviews - startable queued reviews`
+    (at least 0), and the review queue starts no review while running workers + reviews >= cap.
     (Kanbot, T-603) Queued reviews come before new workers because a review finishes a card
     and a worker starts one; otherwise the dispatcher, which runs right after the sync that
-    frees a slot, would always take it. A run whose cards wait for that reason says `waiting
-    for N queued review(s) first`. A result line that says
+    frees a slot, would always take it. Only the queued reviews that could start now count:
+    `min(queued, max(0, max_reviewers - running reviews))`; the ones waiting behind
+    `max_reviewers` hold no slot. A run whose cards wait for that reason says `waiting for N
+    queued review(s) first`, N being that count. A result line that says
     something else (started, held, skipped...) gets the part `usage: 5-hour usage on course for
     112% at the reset (hold 90%, burn 21.0%/h): at most 2 of 4 agents` (`weekly usage …` when
     the week sets the cap); an empty run stays `nothing to start`. While a hold is on the cap is

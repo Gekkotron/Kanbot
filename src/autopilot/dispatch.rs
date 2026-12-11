@@ -69,14 +69,17 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
     forced.chain(rest.into_iter().map(|c| (c, false))).collect()
 }
 
-/// Reviews (running, queued) now; none when the store cannot say.
-fn reviews(ctx: &Ctx) -> (i64, i64) {
+/// Reviews now: (running, queued ones that could start now); none when the store cannot
+/// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
+/// limit cannot take a slot yet and holds none.
+fn reviews(ctx: &Ctx, max_reviewers: i64) -> (i64, i64) {
     let jobs = ctx
         .store
         .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
         .unwrap_or_default();
     let running = jobs.iter().filter(|j| j.running).count() as i64;
-    (running, jobs.len() as i64 - running)
+    let queued = jobs.len() as i64 - running;
+    (running, queued.min((max_reviewers - running).max(0)))
 }
 
 /// What a run did, as the status line. `held`: why cards wait for the load to drop, and
@@ -195,10 +198,11 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         .cap(&settings, caps.total)
         .filter(|_| hold.is_none());
     // The cap counts workers and reviews: the running reviews take their share, and the
-    // queued ones come first, since a review finishes a card and a worker starts one (T-603).
+    // queued ones that can start now come first, since a review finishes a card and a
+    // worker starts one (T-603).
     let mut queued_reviews = 0;
     if let Some(p) = &pace {
-        let (running, queued) = reviews(ctx);
+        let (running, queued) = reviews(ctx, settings.max_reviewers);
         queued_reviews = queued;
         caps.total = (p.cap - running - queued).max(0);
     }
