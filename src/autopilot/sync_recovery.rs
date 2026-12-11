@@ -35,13 +35,20 @@ pub(super) fn after_send(
 }
 
 /// Fill the recovery inputs of the plan: the pending block resume, the card's stop episode,
-/// and, for an idle worker, the usage view.
+/// and, for an idle worker, the episode's last resume and the usage view.
 pub(super) fn fill(ctx: &Ctx, snap: &mut Snapshot) -> Result<(), String> {
     snap.block_resume = pending_error(ctx, &snap.card_id)?;
     snap.stop_episode = ctx
         .store
         .read(|c| recovery::get(c, &snap.card_id, PATH_WORKER_STOP))
         .map_err(es)?;
+    snap.stop_tried_at = match &snap.stop_episode {
+        Some(e) if snap.state == "idle" => ctx
+            .store
+            .read(|c| recovery::last_resume(c, &snap.card_id, &e.started_at))
+            .map_err(es)?,
+        _ => None,
+    };
     if snap.state == "idle" {
         let s = ctx.store.read(settings::current).map_err(es)?;
         snap.usage = UsageView {

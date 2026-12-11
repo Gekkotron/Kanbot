@@ -1,14 +1,16 @@
 //! The waiting worker's part of the plan (docs/BEHAVIOR.md, A.1.4): the question relay, the
 //! human's comments and the resume of a worker that stopped on an error.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use super::plan::{Actions, EpisodeChange, Send, Snapshot};
 use crate::domain::question::{MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, question_key};
-use crate::domain::retry::{next_try_at, note_due, still_failing_comment, waiting_comment};
+use crate::domain::retry::{
+    EPISODE_GAP_SECS, next_try_at, note_due, still_failing_comment, waiting_comment,
+};
 use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt, stop_error};
 use crate::domain::time::{format_iso, parse_iso};
-use crate::domain::transient::{Class, classify};
+use crate::domain::transient::{Class, Failure, classify};
 use crate::store::history::HistoryRow;
 use crate::store::recovery::{Episode, PATH_WORKER_STOP};
 use crate::store::worker_sync::SyncMemo;
@@ -102,7 +104,7 @@ pub(super) fn plan_waiting(
     let mut resume = None;
     match error.map(|line| (line, classify(line))) {
         Some((line, f)) if f.class.is_recoverable() => {
-            if plan_stop(snap, line, f.class, m.last_state.as_deref(), acts, now) {
+            if plan_stop(snap, line, f, m.last_state.as_deref(), acts, now) {
                 m.resumed = Some(f.kind.to_string());
                 resume = Some(line);
             }
@@ -141,11 +143,12 @@ pub(super) fn plan_waiting(
 /// the autopilot's notes, and says whether to resume it now. A failure is fresh when the
 /// card has no waiting episode, the episode is another one, or the worker ran since the last
 /// pass (it was working, or asked for approval or an answer); the others only wait for the
-/// stored `next_at`.
+/// stored `next_at`. A worker that ran and stops 2 h or more after its last resume (the
+/// episode's start when it had none) starts a new episode, as a worker block does (A.1.8).
 fn plan_stop(
     snap: &Snapshot,
     line: &str,
-    class: Class,
+    f: Failure,
     last_state: Option<&str>,
     acts: &mut Actions,
     now: &str,
@@ -153,17 +156,23 @@ fn plan_stop(
     let Some(at) = parse_iso(now) else {
         return false;
     };
-    let same = snap
-        .stop_episode
-        .as_ref()
-        .filter(|e| e.episode == snap.moved_at);
+    let class = f.class;
     // Fresh only when the worker really ran since the last pass: a gone or unknown state in
     // between (an agent-state glitch) is not a run.
     let ran = matches!(last_state, Some("working" | "approval" | "question"));
+    let same = snap
+        .stop_episode
+        .as_ref()
+        .filter(|e| e.episode == snap.moved_at)
+        .filter(|e| !ran || within_gap(snap.stop_tried_at.as_deref(), e, at));
     let fresh = ran || same.is_none_or(|e| e.next_at.is_none());
+    // A 429 rate limit lifts within minutes: the plain back-off, not the board's 5-hour reset
+    // (a reset named in the line still counts) nor the usage hold.
+    let rate = f.kind == "rate_limit";
+    let reset = snap.usage.resets_at.filter(|_| !rate);
     let mut ep = same.cloned().unwrap_or_else(|| new_episode(snap, now));
     let next = if fresh {
-        let next = next_try(snap, same.is_some(), &mut ep, line, class, at, acts);
+        let next = next_try(reset, same.is_some(), &mut ep, line, class, at, acts);
         ep.class = class.key().into();
         ep.error = line.into();
         ep.next_at = Some(format_iso(next));
@@ -171,7 +180,7 @@ fn plan_stop(
     } else {
         ep.next_at.as_deref().and_then(parse_iso).unwrap_or(at)
     };
-    let held = matches!(class, Class::UsageLimit { .. }) && snap.usage.held;
+    let held = matches!(class, Class::UsageLimit { .. }) && !rate && snap.usage.held;
     let due = next <= at && !held;
     if due {
         ep.tries += 1;
@@ -181,6 +190,13 @@ fn plan_stop(
         acts.episode = EpisodeChange::Put(ep);
     }
     due
+}
+
+/// Whether a stop at `at` is less than [`EPISODE_GAP_SECS`] after the episode's last resume
+/// `tried_at`, or after its start when it had none.
+fn within_gap(tried_at: Option<&str>, ep: &Episode, at: DateTime<Utc>) -> bool {
+    let last = parse_iso(tried_at.unwrap_or(&ep.started_at));
+    last.is_none_or(|t| at - t < TimeDelta::seconds(EPISODE_GAP_SECS))
 }
 
 fn new_episode(snap: &Snapshot, now: &str) -> Episode {
@@ -196,9 +212,10 @@ fn new_episode(snap: &Snapshot, now: &str) -> Episode {
 
 /// When a fresh failure is next tried; the waiting or still-failing note goes to `acts`. A
 /// new episode tries at once, except after a usage limit; a continuing one waits the
-/// back-off for its next try (try n waits `retry_delay_secs(n - 1)`).
+/// back-off for its next try (try n waits `retry_delay_secs(n - 1)`). `reset` is the board's
+/// usage reset a usage limit waits for.
 fn next_try(
-    snap: &Snapshot,
+    reset: Option<DateTime<Utc>>,
     continuing: bool,
     ep: &mut Episode,
     line: &str,
@@ -206,7 +223,6 @@ fn next_try(
     at: DateTime<Utc>,
     acts: &mut Actions,
 ) -> DateTime<Utc> {
-    let reset = snap.usage.resets_at;
     if !continuing {
         let next = match class {
             Class::UsageLimit { .. } => next_try_at(class, 1, at, reset),

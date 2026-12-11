@@ -8,8 +8,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::Result;
 use super::history;
 use super::task_ops;
-use crate::domain::actor::is_machine_actor;
+use crate::domain::actor::{SYNC_ACTOR, is_machine_actor};
 use crate::domain::retry::{next_try_at, note_due, still_failing_comment, waiting_comment};
+use crate::domain::stopped::RESUMED_PREFIX;
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::transient::Failure;
 
@@ -188,6 +189,25 @@ pub fn person_moved_since(c: &Connection, task_id: &str, since: &str) -> Result<
     Ok(history::for_task(c, task_id, None)?
         .iter()
         .any(|h| h.action == "move" && h.ts.as_str() > since && !is_machine_actor(Some(&h.actor))))
+}
+
+/// When a stopped worker was last resumed since `since`: the time of the newest
+/// `↻ resumed after` comment of the sync.
+pub fn last_resume(c: &Connection, task_id: &str, since: &str) -> Result<Option<String>> {
+    let began = parse_iso(since);
+    Ok(history::for_task(c, task_id, None)?
+        .into_iter()
+        .filter(|h| {
+            h.actor == SYNC_ACTOR
+                && h.action == "comment"
+                && h.comment
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with(RESUMED_PREFIX))
+        })
+        .filter_map(|h| parse_iso(&h.ts).map(|t| (t, h.ts)))
+        .filter(|(t, _)| began.is_none_or(|b| *t >= b))
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, ts)| ts))
 }
 
 #[cfg(test)]

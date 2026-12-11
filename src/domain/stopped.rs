@@ -35,9 +35,12 @@ pub fn stop_error(text: &str) -> Option<&str> {
     (line.starts_with("API Error") || usage).then_some(line)
 }
 
+/// How the card comment after a resume starts.
+pub const RESUMED_PREFIX: &str = "↻ resumed after: ";
+
 /// The card comment after a resume.
 pub fn resumed_comment(error: &str) -> String {
-    format!("↻ resumed after: {error}")
+    format!("{RESUMED_PREFIX}{error}")
 }
 
 #[cfg(test)]
