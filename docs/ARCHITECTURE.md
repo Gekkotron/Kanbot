@@ -85,7 +85,11 @@ are out of scope and will not be added:
   is not included. A second one: **Update Kanbot** in Settings (`src/selfupdate/`,
   `/api/system/update`, `static/js/update.js`). It runs the same steps as
   `scripts/update.sh` from a checkout (or `install.sh` from GitHub Releases), detached
-  through `Cmd`, and adds no dependency. There is no background "new version" check.
+  through `Cmd`, and adds no dependency. The only background check is for a checkout
+  install: `git fetch origin main` at most every 10 min, to say how many merged changes
+  the running build lacks and, when the `auto_update` setting is on, to run the same
+  update once nothing runs (`selfupdate/behind.rs`, `selfupdate/auto.rs`). A release
+  install checks nothing.
 
 ## Layout
 
@@ -183,7 +187,8 @@ src/
     stats.rs              `GET /api/stats`
     usage.rs              `GET /api/usage`: the usage gate
     system.rs             `/api/system/*`: claude login helpers, native pickers
-    system_update.rs      `/api/system/update`: start the self-update, report it
+    system_update.rs      `/api/system/update`: start the self-update, report it and the
+                          behind count; the update tick (`auto_tick`)
     worker_log.rs         `GET /api/tasks/{id}/worker/log`
     pages.rs              `index.html` (partials inlined) for every page path, static files
     openapi.rs            `GET /openapi.json` (utoipa)
@@ -299,6 +304,8 @@ src/
     picker.rs             osascript, zenity
     awake.rs              caffeinate, systemd-inhibit
   selfupdate/             Settings › Update: source (checkout or release), command, log tail
+    behind.rs             how far the build is behind origin/main; the fetch throttle
+    auto.rs               when the board updates by itself (idle, behind, 30 min apart)
   service/                `kanbot service install|uninstall|status`
     mod.rs                install, uninstall, status
     render.rs             launchd plist / systemd unit text

@@ -46,7 +46,13 @@
           <label>Kanbot</label>
           <div><button type="button" class="btn btn--ghost" id="btn-update">Update Kanbot</button></div>
           <span class="field__hint" id="s-update-source"></span>
+          <span class="field__hint update-behind" id="s-update-behind" hidden></span>
           <span class="field__hint" id="s-update-progress" hidden></span>
+          <label class="field__check">
+            <input type="checkbox" id="s-auto-update" />
+            Update automatically when idle
+          </label>
+          <span class="field__hint">When merged changes are not running, no worker or review runs, and the last update is over 30 min old.</span>
         </div>
         <div class="field">
           <label for="s-max-total">Workers in total</label>

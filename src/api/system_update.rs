@@ -1,5 +1,9 @@
 //! `/api/system/update`: Kanbot updating itself from Settings › Update (docs/BEHAVIOR.md,
-//! B.2.3). The update command goes through the state's [`Cmd`](crate::ext::Cmd).
+//! B.2.3), how far the running build is behind `origin/main`, and the update tick that
+//! updates by itself when idle. Every command goes through the state's
+//! [`Cmd`](crate::ext::Cmd).
+
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -10,7 +14,11 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::actor::resolve_actor;
 use super::errors::{ApiError, ApiResult};
-use crate::selfupdate::{LOG_FILE, StartError, describe, log_tail, plan};
+use crate::selfupdate::auto::{Moment, refusal};
+use crate::selfupdate::behind::{COUNT_FRESH, Drift, FETCH_EVERY};
+use crate::selfupdate::{LOG_FILE, Plan, RunState, Source, StartError, describe, log_tail, plan};
+use crate::store::settings as store_settings;
+use crate::store::workers;
 
 /// Lines of the update log the status carries.
 const TAIL_LINES: usize = 20;
@@ -25,6 +33,79 @@ fn log_path(st: &AppState) -> std::path::PathBuf {
     st.cfg.data_dir.join("logs").join(LOG_FILE)
 }
 
+/// How far the running build is behind `origin/main` of its checkout, counted again when
+/// the last count is `max_age` old; `None` for a release install. Never fetches.
+fn drift(st: &AppState, now: Instant, max_age: Duration) -> Option<Drift> {
+    let env = &st.cfg.update;
+    let Source::Checkout(dir) = env.source() else {
+        return None;
+    };
+    let path = env.tool_path();
+    let commit = env.commit.as_deref();
+    Some(
+        st.updater
+            .behind
+            .drift(&*st.cmd, &path, &dir, commit, now, max_age),
+    )
+}
+
+fn start_error(e: StartError) -> (StatusCode, String) {
+    match e {
+        StartError::Busy => (StatusCode::CONFLICT, BUSY.into()),
+        StartError::Spawn(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot start the update: {e}"),
+        ),
+    }
+}
+
+fn start_plan(st: &AppState, plan: &Plan, target: Option<String>) -> Result<u32, StartError> {
+    st.updater.start_for(&*st.cmd, plan, &log_path(st), target)
+}
+
+/// One pass of the update tick (`kanbot serve`, every minute): fetch `origin/main` when
+/// due, count, and start the update when `auto_update` is on and the board is idle
+/// ([`refusal`]). The pid of the update it started, else why it did not.
+pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
+    let env = &st.cfg.update;
+    let Source::Checkout(dir) = env.source() else {
+        return Err("updates come from GitHub Releases".into());
+    };
+    st.updater
+        .behind
+        .fetch_if_due(&*st.cmd, &env.tool_path(), &dir, now);
+    let drift = drift(st, now, FETCH_EVERY).unwrap_or_default();
+    let s = st
+        .store
+        .read(store_settings::current)
+        .map_err(|e| e.to_string())?;
+    let (workers, jobs) = st
+        .store
+        .read(workers::running_work)
+        .map_err(|e| e.to_string())?;
+    let moment = Moment {
+        enabled: s.auto_update,
+        behind: drift.behind,
+        update_running: st.updater.state() == RunState::Running,
+        installed: st.updater.state() == RunState::Done,
+        workers,
+        jobs,
+        since_last: st.updater.since_last(now),
+        failed_here: st.updater.failed_on(drift.main.as_deref()),
+    };
+    if let Some(why) = refusal(&moment) {
+        return Err(why.into());
+    }
+    let plan = plan(env)?;
+    let pid = start_plan(st, &plan, drift.main).map_err(|e| start_error(e).1)?;
+    tracing::info!(
+        pid,
+        behind = drift.behind,
+        "update: started by itself, the board being idle and behind main"
+    );
+    Ok(pid)
+}
+
 #[utoipa::path(get, path = "/api/system/update", responses((status = 200, description = "The running version, where an update comes from, and the last update started by this server")))]
 pub async fn update_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     state
@@ -32,11 +113,18 @@ pub async fn update_status(State(state): State<AppState>) -> ApiResult<Json<Valu
             let (method, source) = describe(&st.cfg.update.source());
             let run = st.updater.state();
             let log = log_path(st);
+            let drift = drift(st, Instant::now(), COUNT_FRESH).unwrap_or_default();
+            let s = st.store.read(store_settings::current)?;
             Ok(Json(json!({
                 "version": st.cfg.version,
                 "started_at": st.updater.started_at,
+                "commit": st.cfg.update.commit,
                 "method": method,
                 "source": source,
+                "behind": drift.behind,
+                "behind_checked_at": st.updater.behind.checked_at(),
+                "behind_error": drift.error,
+                "auto_update": s.auto_update,
                 "state": run.word(),
                 "exit_code": run.exit_code(),
                 "log": log.to_string_lossy(),
@@ -59,16 +147,10 @@ pub async fn start_update(
             let plan =
                 plan(&st.cfg.update).map_err(|msg| ApiError::status(StatusCode::CONFLICT, msg))?;
             let log = log_path(st);
-            let pid = st
-                .updater
-                .start(&*st.cmd, &plan, &log)
-                .map_err(|e| match e {
-                    StartError::Busy => ApiError::status(StatusCode::CONFLICT, BUSY),
-                    StartError::Spawn(e) => ApiError::status(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("cannot start the update: {e}"),
-                    ),
-                })?;
+            let pid = start_plan(st, &plan, None).map_err(|e| {
+                let (code, msg) = start_error(e);
+                ApiError::status(code, msg)
+            })?;
             tracing::info!(pid, method = plan.method, source = %plan.source, "update started");
             Ok(Json(json!({
                 "ok": true,

@@ -9,9 +9,13 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::domain::time::now_iso;
 use crate::ext::{Cmd, CmdSpec, Detached};
+
+pub mod auto;
+pub mod behind;
 
 /// The update's output, under `<data dir>/logs/`.
 pub const LOG_FILE: &str = "kanbot-update.log";
@@ -45,6 +49,8 @@ pub struct UpdateEnv {
     pub exe: Option<PathBuf>,
     pub home: Option<PathBuf>,
     pub path: String,
+    /// The commit this binary was built from (`KANBOT_BUILD_COMMIT`, set by `build.rs`).
+    pub commit: Option<String>,
 }
 
 impl UpdateEnv {
@@ -55,7 +61,15 @@ impl UpdateEnv {
             exe: std::env::current_exe().ok(),
             home: directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()),
             path: std::env::var("PATH").unwrap_or_default(),
+            commit: option_env!("KANBOT_BUILD_COMMIT")
+                .filter(|c| !c.is_empty())
+                .map(String::from),
         }
+    }
+
+    /// The `PATH` git and the update run with.
+    pub fn tool_path(&self) -> String {
+        widen_path(&self.path, self.home.as_deref())
     }
 
     /// `KANBOT_SOURCE_DIR` when set; else the build checkout while it is still a git
@@ -100,7 +114,7 @@ pub fn plan(env: &UpdateEnv) -> Result<Plan, String> {
         .ok_or("cannot find the running kanbot binary")?;
     let source = env.source();
     let (method, desc) = describe(&source);
-    let path = widen_path(&env.path, env.home.as_deref());
+    let path = env.tool_path();
     let spec = match &source {
         Source::Checkout(dir) => {
             let script = dir.join(SCRIPT);
@@ -209,6 +223,12 @@ impl PartialEq for StartError {
 pub struct Updater {
     pub started_at: String,
     running: Mutex<Option<Detached>>,
+    /// How far this build is behind `origin/main`.
+    pub behind: behind::Behind,
+    /// When this server started, or last started an update.
+    last: Mutex<Instant>,
+    /// The `origin/main` the last update aimed at, when known (automatic updates).
+    target: Mutex<Option<String>>,
 }
 
 impl Updater {
@@ -216,7 +236,21 @@ impl Updater {
         Updater {
             started_at,
             running: Mutex::new(None),
+            behind: behind::Behind::default(),
+            last: Mutex::new(Instant::now()),
+            target: Mutex::new(None),
         }
+    }
+
+    /// Time since this server started or last started an update, whichever is later.
+    pub fn since_last(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(*self.last.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The last update failed and aimed at `main`.
+    pub fn failed_on(&self, main: Option<&str>) -> bool {
+        let target = self.target.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(self.state(), RunState::Failed(_)) && main.is_some() && target.as_deref() == main
     }
 
     pub fn state(&self) -> RunState {
@@ -231,6 +265,17 @@ impl Updater {
 
     /// Start `plan`, its output going to a fresh `log`; the pid.
     pub fn start(&self, cmd: &dyn Cmd, plan: &Plan, log: &Path) -> Result<u32, StartError> {
+        self.start_for(cmd, plan, log, None)
+    }
+
+    /// [`Updater::start`], remembering the `origin/main` it aims at (`target`).
+    pub fn start_for(
+        &self,
+        cmd: &dyn Cmd,
+        plan: &Plan,
+        log: &Path,
+        target: Option<String>,
+    ) -> Result<u32, StartError> {
         let mut slot = self.running.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|d| d.poll().is_none()) {
             return Err(StartError::Busy);
@@ -241,6 +286,8 @@ impl Updater {
             .map_err(StartError::Spawn)?;
         let pid = handle.pid;
         *slot = Some(handle);
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = target;
         Ok(pid)
     }
 

@@ -197,6 +197,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         reason: USAGE,
     },
     Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.auto_update",
+        reason: "Kanbot can update itself when idle and behind main",
+    },
+    Allow {
         fixture: "rest/agents.json",
         path: "$.body.main",
         reason: "Kanbot has no main agent: it dispatches workers directly",

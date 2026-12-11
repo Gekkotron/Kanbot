@@ -135,6 +135,17 @@ pub fn running_agents(conn: &Connection, rule_key: &str) -> Result<i64> {
     )?)
 }
 
+/// Workers and command jobs (reviews, and the merge inside them) in state `running`:
+/// the automatic update waits until both are 0 (`crate::selfupdate::auto`).
+pub fn running_work(conn: &Connection) -> Result<(i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM workers WHERE state = 'running'), \
+                (SELECT COUNT(*) FROM command_jobs WHERE state = 'running')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
 /// Number of rows.
 pub fn count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM workers", [], |r| r.get(0))?)

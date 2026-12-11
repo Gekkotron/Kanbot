@@ -139,6 +139,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let review_task = tokio::spawn(crate::review::serve::run(review));
     let rotate_task = tokio::spawn(crate::logging::rotate::run(log_dir));
     let usage_task = tokio::spawn(usage_tick(state.usage.clone(), store.clone()));
+    let update_task = tokio::spawn(update_tick(state.clone()));
     tracing::info!(
         "kanbot: board at http://{addr} (database {})",
         config.db_path.display()
@@ -154,6 +155,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     tail_task.abort();
     rotate_task.abort();
     usage_task.abort();
+    update_task.abort();
     served.map_err(|e| e.to_string())
 }
 
@@ -178,6 +180,33 @@ async fn usage_tick(gate: Arc<UsageGate>, store: Store) {
             Err(e) => tracing::warn!("usage: settings unavailable: {e}"),
         })
         .await;
+    }
+}
+
+/// How often the update tick runs: it fetches `origin/main` at most every 10 min and
+/// starts an update only when `auto_update` is on and the board is idle.
+const UPDATE_TICK: Duration = Duration::from_secs(60);
+
+/// Keep the behind count fresh and update by itself when idle
+/// (`crate::api::auto_tick`). The first tick comes after [`UPDATE_TICK`].
+async fn update_tick(state: AppState) {
+    let mut every =
+        tokio::time::interval_at(tokio::time::Instant::now() + UPDATE_TICK, UPDATE_TICK);
+    let mut last_why = String::new();
+    loop {
+        every.tick().await;
+        let st = state.clone();
+        let ran = tokio::task::spawn_blocking(move || {
+            crate::api::auto_tick(&st, std::time::Instant::now())
+        })
+        .await;
+        // A refusal is logged once per reason, not every minute.
+        if let Ok(Err(why)) = ran
+            && why != last_why
+        {
+            tracing::debug!("update: not updating by itself: {why}");
+            last_why = why;
+        }
     }
 }
 

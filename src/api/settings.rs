@@ -33,6 +33,7 @@ pub fn settings_public(s: &Settings, load: &LoadGate) -> Value {
         "usage_hold_week": s.usage_hold_week,
         "usage_pace": s.usage_pace,
         "autopilot_enabled": s.autopilot_enabled,
+        "auto_update": s.auto_update,
     })
 }
 
@@ -57,6 +58,7 @@ struct SettingsUpdate {
     usage_hold_week: Option<i64>,
     usage_pace: Option<bool>,
     autopilot_enabled: Option<bool>,
+    auto_update: Option<bool>,
 }
 
 #[utoipa::path(patch, path = "/api/settings", responses((status = 200, description = "The new settings")))]
@@ -108,6 +110,9 @@ pub async fn patch_settings(
             }
             if let Some(on) = req.usage_pace {
                 values.push(("usage_pace", i64::from(on)));
+            }
+            if let Some(on) = req.auto_update {
+                values.push(("auto_update", i64::from(on)));
             }
             let after = st.store.write(|tx| {
                 store_settings::update_settings(tx, &values)?;
