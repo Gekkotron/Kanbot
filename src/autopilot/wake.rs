@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::caps::{Candidate, Caps};
-use super::discover::ProjectInfo;
+use super::discover::{ProjectInfo, with_target};
 use super::start::{Start, refusal, start_for_comment};
 use super::wake_deliver::{Delivered, deliver};
 use super::{Ctx, basename, es};
@@ -182,6 +182,7 @@ fn wake_card(
         excluded: project.is_none(),
         autopilot: Autopilot::On,
         running_worker: false,
+        worked_by_autopilot: current.is_some(),
         for_a_person: for_a_person(card.assignee.as_deref()),
     };
     match route(facts) {
@@ -356,7 +357,8 @@ fn start_new(
         moved_at: card.moved_at.clone(),
     };
     let ids: Vec<i64> = pending.iter().map(|r| r.id).collect();
-    let start = start_for_comment(ctx, gates.caps, gates.high, project, &cand, &card.status);
+    let project = with_target(ctx, project);
+    let start = start_for_comment(ctx, gates.caps, gates.high, &project, &cand, &card.status);
     match start {
         Start::Started(_) => {
             ctx.store

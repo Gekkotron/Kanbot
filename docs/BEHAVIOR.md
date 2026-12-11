@@ -255,6 +255,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     autopilot is off (it goes out once the sync runs again);
   - card assigned to `user` (any case; a step only a person does, as for the auto-refill):
     note `the card is assigned to a person`;
+  - the card has no `workers` row (the autopilot never worked on it; an interactive session
+    does, and a comment is for that session): note `the autopilot has not worked on the
+    card`. The dispatcher's comment wake (A.1.8) applies the same rule;
   - autopilot off or paused: note `the autopilot is off` / `automation is paused`;
   - otherwise (Analyst, In progress, Testing, UAT, Blocked): queued for a comment wake (A.1.8).
   Queued = the ids are appended to the card's memo `waiting`. A note is one comment per card
@@ -363,7 +366,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   and `path` and `project_id` => map realpath(path)->project_id. (`se_project` is what
   `--project` gets.)
 - Target branch: `git -C <repo> symbolic-ref --short refs/remotes/origin/HEAD`, take after the
-  first `/`; fallback `main`.
+  first `/`; fallback `main`. The dispatcher asks git for it only for projects with Approved
+  cards; a worker started for a comment (A.1.8 step 3) asks before its start.
 - Claim algorithm (in one transaction): if the card already has a running row -> ok
   (idempotent). total >= total_cap -> refuse; project running >= project cap (`proj_caps.get(project,
   default)`) -> refuse; HOLD RULE: `held = high-priority projects that have Approved cards, a
@@ -626,7 +630,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer (the `user` comments after it, as in A.1.4, with the relay prefix) or a line
      saying there is no answer yet and to ask again with `QUESTION FOR HUMAN:` if it still
      needs one. After an answer, the card also gets `↪ sent to the resumed worker (in its
-     resume prompt)` (actor `autopilot`). A later resume hands the answer over again, since
+     resume prompt)` (actor `autopilot`), and in the same transaction the answer's ids leave
+     the memo's `waiting` and join `relayed`, so the relay (A.1.4) does not send it again at
+     the resumed agent's first idle. A later resume hands the answer over again, since
      each resumed agent starts from scratch.
    - **Schedule.** At most 5 resumes per worker row, counted from those comments (actor
      `autopilot`, since the row's `started`). Resume N happens once the worker has been gone
@@ -669,8 +675,10 @@ the auto-refill and before the queue, every card whose memo has `waiting` commen
 whose newest `workers` row is not `running` (a running one is the relay's) is handled, in card
 id order. Writes use the actor `autopilot`.
 - The card is read again and routed as by the intake: a card now archived, closed, in Backlog or
-  of a project the run does not know (excluded or archived) gets the `💬 noted, no worker woken:
-  <why>` note and its comments are forgotten; a card now in Approved forgets them (its brief
+  of a project the run does not know (excluded or archived), or a card with no `workers` row
+  (`the autopilot has not worked on the card`: an interactive session works it, and no worker
+  takes it over) gets the `💬 noted, no worker woken: <why>` note and its comments are
+  forgotten; a card now in Approved forgets them (its brief
   carries them).
 - Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load or
   usage hold (its text without `held: `), or the caps and the hold rule (`worker caps full
@@ -701,8 +709,8 @@ id order. Writes use the actor `autopilot`.
   gets its release back: a refusal stops the run's comment wakes (its `last_error` says
   `super.engineering refused a comment wake: <error>`); an unreachable `se` leaves the comments
   for the next run; any other error starts a new worker instead (below).
-- **New worker** (no worktree on disk: never started, deleted, or the wake failed): a start as
-  in step 4 within the caps, claiming the card from its column (`expected_from` that column,
+- **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
+  within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a
   start that fails puts it back in that column (not Approved) with the usual comment and
   back-off. Its brief carries the card's human comments. Once it runs, the card gets `▶ new

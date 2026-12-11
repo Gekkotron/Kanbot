@@ -7,6 +7,7 @@ fn facts(status: &str) -> CardFacts<'_> {
         excluded: false,
         autopilot: Autopilot::On,
         running_worker: false,
+        worked_by_autopilot: true,
         for_a_person: false,
     }
 }
@@ -62,6 +63,22 @@ fn autopilot_off_or_paused_wakes_nothing_but_still_relays() {
     assert_eq!(route(f), Route::Note("automation is paused".into()));
     f.running_worker = true;
     assert_eq!(route(f), Route::Queue, "a running worker gets it later");
+}
+
+#[test]
+fn cards_the_autopilot_never_worked_on_only_note() {
+    for s in ["analyst", "in_progress", "testing", "uat", "blocked"] {
+        let mut f = facts(s);
+        f.worked_by_autopilot = false;
+        assert_eq!(route(f), Route::Note(NOT_WORKED.into()), "{s}");
+    }
+    let mut approved = facts("approved");
+    approved.worked_by_autopilot = false;
+    assert_eq!(
+        route(approved),
+        Route::Brief,
+        "the queue starts its first worker"
+    );
 }
 
 #[test]

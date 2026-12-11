@@ -45,6 +45,7 @@ fn the_first_run_starts_at_the_newest_row() {
 fn human_comments_on_open_cards_are_queued_once() {
     let f = board();
     let card = f.card("c", "testing");
+    f.worker(&card, "default", WorkerState::Done, Some("/wt/c"));
     say(&f, &card, "user", "first");
     say(&f, &card, "claude:T-001", "an agent never wakes anything");
     say(&f, &card, "user", "second");
@@ -120,6 +121,7 @@ fn while_off_only_a_running_worker_keeps_the_comment() {
     let f = board();
     let idle = f.card("idle", "testing");
     let busy = f.card("busy", "in_progress");
+    f.worker(&idle, "default", WorkerState::Done, Some("/wt/idle"));
     f.worker(&busy, "default", WorkerState::Running, Some("/wt/busy"));
     say(&f, &idle, "user", "a");
     say(&f, &busy, "user", "b");
@@ -153,5 +155,20 @@ fn a_card_assigned_to_a_person_gets_a_note() {
     assert_eq!(
         f.comments(&card).last().unwrap().1,
         "💬 noted, no worker woken: the card is assigned to a person"
+    );
+}
+
+#[test]
+fn a_card_the_autopilot_never_worked_on_gets_a_note() {
+    // an interactive session works it: a comment is guidance for that session
+    let f = board();
+    let card = f.card("c", "testing");
+    say(&f, &card, "user", "LGTM");
+    let out = run_intake(&f.ctx, Autopilot::On).unwrap();
+    assert_eq!(out.noted, std::slice::from_ref(&card));
+    assert!(waiting(&f, &card).is_empty());
+    assert_eq!(
+        f.comments(&card).last().unwrap().1,
+        "💬 noted, no worker woken: the autopilot has not worked on the card"
     );
 }

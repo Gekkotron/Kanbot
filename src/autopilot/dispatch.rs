@@ -298,5 +298,8 @@ mod tests;
 #[path = "dispatch_usage_tests.rs"]
 mod usage_tests;
 #[cfg(test)]
+#[path = "dispatch_wake_route_tests.rs"]
+mod wake_route_tests;
+#[cfg(test)]
 #[path = "dispatch_wake_tests.rs"]
 mod wake_tests;

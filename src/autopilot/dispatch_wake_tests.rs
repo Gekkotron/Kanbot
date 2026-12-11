@@ -12,18 +12,18 @@ use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdOutput;
 use crate::store::{task_ops, worker_ops, worker_sync, workers};
 
-struct Board {
-    f: Fixture,
-    card: String,
+pub(super) struct Board {
+    pub(super) f: Fixture,
+    pub(super) card: String,
     /// The released worker's row.
-    worker: i64,
+    pub(super) worker: i64,
     /// Its worktree (a directory on disk).
-    wt: String,
+    pub(super) wt: String,
 }
 
 /// A card in `status` whose worker finished and was released, its worktree still on disk,
 /// and a project `demo` super.engineering knows. The intake has set its cursor.
-fn board(status: &str) -> Board {
+pub(super) fn board(status: &str) -> Board {
     let f = Fixture::new();
     enabled(&f);
     let repo = f.project("demo", "normal");
@@ -57,7 +57,7 @@ fn board(status: &str) -> Board {
 }
 
 /// A person comments; the sync's intake queues it.
-fn say(b: &Board, text: &str) {
+pub(super) fn say(b: &Board, text: &str) {
     b.f.ctx
         .store
         .write(|tx| task_ops::comment(tx, &b.card, text, "user"))
@@ -72,7 +72,7 @@ fn agents_answer(b: &Board, answer: CmdOutput) {
     );
 }
 
-fn calls(b: &Board, what: &str) -> Vec<String> {
+pub(super) fn calls(b: &Board, what: &str) -> Vec<String> {
     b.f.fake
         .calls()
         .into_iter()
@@ -80,7 +80,7 @@ fn calls(b: &Board, what: &str) -> Vec<String> {
         .collect()
 }
 
-fn autopilot_comments(b: &Board) -> Vec<String> {
+pub(super) fn autopilot_comments(b: &Board) -> Vec<String> {
     b.f.comments(&b.card)
         .into_iter()
         .filter(|(a, _)| a == AUTOPILOT_ACTOR)
@@ -88,7 +88,7 @@ fn autopilot_comments(b: &Board) -> Vec<String> {
         .collect()
 }
 
-fn waiting(b: &Board) -> Vec<i64> {
+pub(super) fn waiting(b: &Board) -> Vec<i64> {
     b.f.ctx
         .store
         .read(|c| worker_sync::get(c, &b.card))

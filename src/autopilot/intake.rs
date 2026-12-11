@@ -65,8 +65,10 @@ fn route_card(
     let Some(card) = tasks::get(tx, &ctx.att_dir, card_id, Some(0))? else {
         return Ok(());
     };
-    let running_worker =
-        workers::current(tx, card_id)?.is_some_and(|w| w.state == WorkerState::Running);
+    let current = workers::current(tx, card_id)?;
+    let running_worker = current
+        .as_ref()
+        .is_some_and(|w| w.state == WorkerState::Running);
     let project_archived = projects::get(tx, &card.project_id)?.is_none_or(|p| p.archived);
     let facts = CardFacts {
         status: &card.status,
@@ -74,6 +76,7 @@ fn route_card(
         excluded: ctx.cfg.excluded(&card.project_id) || project_archived,
         autopilot,
         running_worker,
+        worked_by_autopilot: current.is_some(),
         for_a_person: for_a_person(card.assignee.as_deref()),
     };
     match route(facts) {

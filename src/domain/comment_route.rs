@@ -22,6 +22,9 @@ pub struct CardFacts<'a> {
     pub autopilot: Autopilot,
     /// Its newest `workers` row is `running`.
     pub running_worker: bool,
+    /// It has a `workers` row: the autopilot has worked on it. A card without one is
+    /// worked outside the autopilot (an interactive session), which no comment takes over.
+    pub worked_by_autopilot: bool,
     /// It is assigned to `user` (any case): a step only a person does, which no worker is
     /// started for (as the auto-refill, A.1.8).
     pub for_a_person: bool,
@@ -67,12 +70,18 @@ pub fn route(f: CardFacts) -> Route {
     if f.for_a_person {
         return Route::Note("the card is assigned to a person".into());
     }
+    if !f.worked_by_autopilot {
+        return Route::Note(NOT_WORKED.into());
+    }
     match f.autopilot {
         Autopilot::On => Route::Queue,
         Autopilot::Off => Route::Note("the autopilot is off".into()),
         Autopilot::Paused => Route::Note("automation is paused".into()),
     }
 }
+
+/// Why a comment on a card the autopilot never had a worker on wakes nothing.
+pub const NOT_WORKED: &str = "the autopilot has not worked on the card";
 
 /// Whether an assignee marks a step only a person does.
 pub fn for_a_person(assignee: Option<&str>) -> bool {
