@@ -183,17 +183,24 @@ fn without_prefix(comment: &str) -> String {
     comment.lines().map(strip).collect::<Vec<_>>().join("\n")
 }
 
-/// When the last try of the episode `row` was made: the newest `↻ trying again` comment of
-/// the autopilot, or the start of the episode when it made none.
+/// When the last try of the episode `row` was made: the newest `↻ trying again` move of the
+/// autopilot out of Blocked into Analyst or In progress (a worker block's try; a start block's
+/// try moves to Approved) made since the episode began, or the start of the episode when it
+/// made none.
 fn last_try(c: &Connection, id: &str, row: &Episode) -> Result<Option<DateTime<Utc>>> {
+    let began = parse_iso(&row.started_at);
     let newest = history::for_task(c, id, None)?
         .into_iter()
         .rev()
         .find(|h| {
             h.actor == AUTOPILOT_ACTOR
+                && h.action == "move"
+                && h.from_status.as_deref() == Some("blocked")
+                && matches!(h.to_status.as_deref(), Some("analyst" | "in_progress"))
                 && h.comment
                     .as_deref()
                     .is_some_and(|t| t.starts_with("↻ trying again"))
+                && parse_iso(&h.ts).zip(began).is_none_or(|(ts, b)| ts >= b)
         })
         .map(|h| h.ts);
     Ok(parse_iso(newest.as_deref().unwrap_or(&row.started_at)))
