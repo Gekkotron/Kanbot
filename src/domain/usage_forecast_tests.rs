@@ -353,5 +353,9 @@ fn the_estimate_survives_a_five_hour_reset() {
     let fc = f.forecast(&l, 4, at).unwrap();
     assert_eq!((fc.five_hour.as_ref(), fc.week.as_ref()), (None, None));
     assert!(fc.estimated, "a per-agent rate exists: agents have run");
-    assert_eq!(fc.cap, Some(4));
+    assert_eq!(
+        fc.cap,
+        Some(4),
+        "right after a reset the cap is the `of` default, still estimated"
+    );
 }

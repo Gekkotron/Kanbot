@@ -1815,9 +1815,11 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
   target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
   agent cap (null while `usage_pace` is off), `of` the ceiling, `bound` the window whose budget is below
-  the ceiling (the tighter one), `estimated` true once a per-agent rate exists
-  (T-596; until then `cap` is `of` by default, not an estimate, or the start value with auto
-  agents), `auto` (T-623) true while auto agents are on, `readings` the kept readings of the current
+  the ceiling (the tighter one), `estimated` true once a per-agent rate is known, that is once a
+  board agent has run (T-596; until then `cap` is `of` by default, not an estimate, or the start
+  value with auto agents; `cap` also falls back to that default right after a 5-hour reset, with
+  `estimated` still true, until the new window has readings enough for an estimate, T-622),
+  `auto` (T-623) true while auto agents are on, `readings` the kept readings of the current
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
   good read) stay.
