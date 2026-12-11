@@ -72,6 +72,12 @@ Kanbot-specific behavior in one place:
   Entries with an unknown size, whitespace in the model or a model starting with `-` are
   ignored with a warning. `KANBAN_WORKER_MODEL`: the model of a card not sized yet; unset, the
   provider's default. See A.1.8, Launch.
+  Before a launch with a model (start or resume), Kanbot reads `se chat providers --json`,
+  because `se` accepts only an id of the Claude catalog: an id it lists is used as is; an alias
+  (`haiku`) becomes the newest `claude-<alias>-<version>` id (`claude-haiku-5-5`), never a
+  bracketed variant; a model it does not list is dropped (no `--model`, the provider's
+  default) with a warning in `kanbot.log`. When the catalog cannot be read, the model is
+  passed as configured. The stored and commented model stays the configured one.
 - `FALLBACK_TOTAL=4`, `FALLBACK_PER_PROJECT=2` (used when settings cannot be read).
 - Subprocess env: copy of the environment with `PATH = "<dir of se bin>:/opt/homebrew/bin:/usr/bin:/bin"`.
 - Board URL: `http://${KANBAN_HOST:-127.0.0.1}:${KANBAN_PORT:-7777}`.

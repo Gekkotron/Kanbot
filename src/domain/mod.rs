@@ -8,6 +8,7 @@ pub mod followup;
 pub mod glob;
 pub mod ids;
 pub mod links;
+pub mod model_id;
 pub mod policy;
 pub mod priority;
 pub mod provider;

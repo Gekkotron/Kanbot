@@ -282,7 +282,12 @@ fn start_sized(size: &str) -> (String, Option<String>, String) {
     );
     c.f.fake.on("git -C", CmdOutput::ok("feat/t-001\n"));
     assert!(matches!(start(&c), Start::Started(_)));
-    let launch = c.f.fake.calls()[1].clone();
+    let calls = c.f.fake.calls();
+    let launch = calls
+        .iter()
+        .rfind(|l| l.contains(" layout run "))
+        .unwrap()
+        .clone();
     let model = rows(&c)[0].model.clone();
     let comment = c.f.comments(&c.cand.card_id).pop().unwrap().1;
     (launch, model, comment)
