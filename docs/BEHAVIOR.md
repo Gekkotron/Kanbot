@@ -692,7 +692,7 @@ parts come from variables, not constants:
   agent-kanban never reviewed a PR without green CI, so a conflicting PR, on which GitHub runs no
   checks, or a repo without CI sat in Testing silently). On state `none`, `pending` or `failure`
   the sweep reads the PR head (`gh pr view --json headRefOid,mergeable`; an error or no head
-  says nothing):
+  says nothing; Kanbot T-573: `--json headRefOid,mergeable,baseRefName`):
   - `mergeable == CONFLICTING` -> the auto review is submitted at once, on the conditions of
     `maybe_auto_review` but CI (same `builtin:review-auto` dedupe): the run's conflict step
     merges the base on its merge budget (A.2.3).
@@ -708,6 +708,19 @@ parts come from variables, not constants:
     fix, or click Review & merge to let the review try one)` and record key
     `builtin:review-ci-red-comment` with anchor = head sha: once per head, so a push that stays
     red gets its own comment after its own 600 s.
+  - Red CI and a moved base (T-573): a base-branch fix (a push to `main`) can turn a red PR
+    green, but re-running its checks would test the old base again. On every sweep where the
+    head has been `failure` for 600 s, the sweep reads the base branch's commit (`gh api
+    repos/<o/r>/git/ref/heads/<baseRefName>`, `object.sha`; no base name, an error or no sha
+    -> nothing). Key `builtin:review-ci-red-base`, anchor = that sha: the first one seen is only
+    recorded. Each later sha not seen yet is recorded and the PR branch is updated once
+    (`gh pr update-branch <url>`, a merge commit, never a rebase). Then the card gets the comment
+    `review: CI is failing and <base> moved to <sha7>: merged it into the PR branch, so CI
+    runs again on the new base`, or, when the update fails, `review: CI is failing and <base>
+    moved to <sha7>, but the PR branch could not be updated: <gh error>`. The new head's CI
+    is watched as usual and a green head starts the auto review. Any state other than
+    `failure` (and an unread one aside) drops the card's `builtin:review-ci-red-base` rows:
+    the next red wait compares with the base it sees then.
   - `pending` for 1800 s on the same head -> comment `review: waiting, CI still pending after 30
     min: <names of the checks in bucket pending, ", " joined> (re-run it on GitHub, or click
     Review & merge)`, key `builtin:review-ci-pending-comment`, once per head.
@@ -780,7 +793,8 @@ parts come from variables, not constants:
   with pid and `proc_start` (`ps -o lstart=`).
 - Finish: exit code 75 (EX_TEMPFAIL) or spawn failure => `runs -= 1` (not counted); store
   `last_rc`; delete the job row; keep the last 20 in `history`; drain the queue; publish live
-  `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`.
+  `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`. (Kanbot) The same
+  transaction notes an `auto` run that ended with exit 75 or a crash for its retry (A.2.8).
 - Restart (`restore`): running rows are re-attached only if the pid is alive AND proc_start
   matches; the watcher polls `kill(pid,0)` every 2 s. A running row whose process is gone is
   queued again once when its card is still in `testing` and not archived: the row becomes
@@ -1112,7 +1126,8 @@ if no checks ever seen; Kanbot: mode `auto` too, see `_merge`).
   blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
   plus the `automation` actor move to blocked on max_runs, and the server's CI watch comments
   `review: waiting, CI is failing: ...` and `review: waiting, CI still pending after 30 min: ...`
-  (A.2.1).
+  (A.2.1), `review: CI is failing and <base> moved to ...` (A.2.1) and `review: trying again
+  (k of 3) after: ...` / `review: tried again 3 times, ...` (A.2.8).
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
   Modes `review` and `fix` never move the card (A.2.10).
 
@@ -1142,6 +1157,35 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - After 5 retries the card stays blocked, and the comment `review: still failing after
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
+- (Kanbot, T-573) An auto run that ends in Testing. Exit 75 (try again later) is not counted
+  as a run and leaves the card in Testing, and so does a crash that Blocks nothing. The
+  retries above only look at Blocked cards, so such a card would wait for a click.
+  - When a job finishes (A.2.2) in mode `auto` with exit 75 or another nonzero code, and its
+    card is still in `testing` and not archived, the same transaction records `rule_firings`
+    key `builtin:review-again-due`, anchor `<moved_at>|<exit code>`, fired_at = the end. Any
+    other finish of the card's job (exit 0, no code, a spawn failure, another mode) forgets
+    it, along with the head below.
+  - The 60 s sweep (after the A.2.8 retry above; nothing while `automation_paused` is set, and
+    the rows are kept for later) takes each such row. The row is dropped (logged, no comment)
+    when the card is gone, archived, out of `testing`, or moved since (`moved_at` differs: a new
+    stay), when its project's Auto-merge is off, when it has no PR, or when there is no
+    `KANBAN_GH_USER`. While a review job of the card is queued or running, it waits.
+  - Retry k of the stay is the first k in 1..3 with no row `builtin:review-again`, anchor
+    `<moved_at>#<k>`. It is due once the run ended 10, 20, then 40 minutes ago (k = 1, 2, 3).
+    The sweep reads the PR head (`gh pr view --json headRefOid,mergeable,baseRefName`; a `gh`
+    error waits) the first time it sees the row, records it (`builtin:review-again-head`,
+    anchor = head sha), and reads it again when the retry is due. A different head drops the
+    row: the run that failed was for another commit.
+  - Due: in one transaction, record `builtin:review-again` `<moved_at>#<k>` (an existing row
+    means another sweep did it: nothing), comment (actor `agent:review`) `review: trying again
+    (k of 3) after: <reason>`, drop the row, and read `command_runs.last_reviewer`. Then an
+    `auto` review is submitted with that reviewer (no run-budget reset, no
+    `builtin:review-auto` change). The reason is `the run asked to try again later (exit 75)`
+    or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
+    keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual.
+  - With the 3 retries of the stay spent: comment once per stay (`builtin:review-again-gave-up`,
+    anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
+    click Review & merge to try again`, and drop the row.
 
 ### A.2.9 Recheck of blocked cards (on request: `POST /api/projects/{id}/recheck-blocked`)
 A person asks for it with the Recheck button of the Blocked column. Needs the review queue (503
@@ -1591,7 +1635,8 @@ to_status, comment); index (task_id, ts).
 `project_sources`(project_id PK FK CASCADE, type 'plan_md', config TEXT JSON, last_sync_at NULL,
 created_at). Rows of another type left by an existing database are ignored.
 `rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
-by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1).
+by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1) and the retry of ended auto
+runs (A.2.8).
 `command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id));
 (Kanbot) `last_reviewer` TEXT NULL (A.2.2).
 `command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
