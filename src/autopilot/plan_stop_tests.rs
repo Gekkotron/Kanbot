@@ -119,6 +119,18 @@ fn a_finished_turn_ends_the_episode() {
 }
 
 #[test]
+fn an_empty_or_blank_read_keeps_the_episode() {
+    for glitch in ["", "  \n\t "] {
+        let (mut s, mut m) = (stopped(CONN), memo());
+        pass(&mut s, &mut m, T0);
+        s.last_text = Some(glitch.into());
+        let a = pass(&mut s, &mut m, &at(60));
+        assert_eq!(a.episode, EpisodeChange::Keep, "{glitch:?}");
+        assert!(s.stop_episode.is_some());
+    }
+}
+
+#[test]
 fn a_continuing_episode_says_it_is_still_failing_every_six_hours() {
     let (mut s, mut m) = (stopped(CONN), memo());
     pass(&mut s, &mut m, T0);

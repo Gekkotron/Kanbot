@@ -79,25 +79,41 @@ enum Claim {
 }
 
 /// What a claim must respect: the caps and the high-priority projects the hold rule keeps
-/// slots for. A forced start has none.
+/// slots for. A forced start has none. `reserved` are workers that count as running although
+/// their row is not yet: the cards moved back from a worker block this pass, whose rows the
+/// sync re-opens later (A.1.8, "Recovery of worker blocks").
 #[derive(Clone, Copy)]
 pub(super) struct Gate<'a> {
     pub caps: &'a Caps,
     pub high: &'a [String],
+    pub reserved: &'a [workers::Worker],
 }
 
 /// The cap check of a claim, on the `running` workers: the board cap, the project's cap
-/// (`max_workers` overrides the default) and the slots held for high-priority projects.
+/// (`max_workers` overrides the default) and the slots held for high-priority projects. The
+/// gate's reserved workers count as running.
 pub(super) fn check_slot(
     running: &[workers::Worker],
     gate: Gate,
     project_id: &str,
     max_workers: Option<i64>,
 ) -> Result<(), Refusal> {
-    let Gate { caps, high } = gate;
+    let Gate {
+        caps,
+        high,
+        reserved,
+    } = gate;
+    let reserved: Vec<&workers::Worker> = reserved
+        .iter()
+        .filter(|r| running.iter().all(|w| w.task_id != r.task_id))
+        .collect();
     let mut by_project: HashMap<String, i64> = HashMap::new();
-    for w in running {
-        *by_project.entry(w.project_id.clone()).or_default() += 1;
+    for project in running
+        .iter()
+        .map(|w| &w.project_id)
+        .chain(reserved.iter().map(|w| &w.project_id))
+    {
+        *by_project.entry(project.clone()).or_default() += 1;
     }
     let held = held_slots(project_id, &by_project, high);
     let here = by_project.get(project_id).copied().unwrap_or(0);
@@ -105,7 +121,7 @@ pub(super) fn check_slot(
         caps,
         project_id,
         caps.for_project(max_workers),
-        running.len() as i64,
+        (running.len() + reserved.len()) as i64,
         here,
         &held,
     )
@@ -171,19 +187,31 @@ pub fn start_card(
     project: &ProjectInfo,
     cand: &Candidate,
 ) -> Start {
-    start_card_at(ctx, caps, high, project, cand, Utc::now())
+    start_card_at(ctx, caps, high, &[], project, cand, Utc::now())
 }
 
-/// [`start_card`] with the time of the pass, which dates a recoverable failure's wait.
+/// [`start_card`] with the time of the pass, which dates a recoverable failure's wait, and the
+/// `reserved` workers that count as running (see [`Gate`]).
 pub fn start_card_at(
     ctx: &Ctx,
     caps: &Caps,
     high: &[String],
+    reserved: &[workers::Worker],
     project: &ProjectInfo,
     cand: &Candidate,
     now: DateTime<Utc>,
 ) -> Start {
-    start(ctx, Some(Gate { caps, high }), project, cand, now)
+    start(
+        ctx,
+        Some(Gate {
+            caps,
+            high,
+            reserved,
+        }),
+        project,
+        cand,
+        now,
+    )
 }
 
 /// A start a person asked for (`POST /api/tasks/{id}/start`): the same as [`start_card`]

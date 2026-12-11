@@ -280,7 +280,7 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     leaves the row as it was, so the next pass plans it again.
   - A turn that ends normally (a question, or idle with a last message that is not a stop line)
     clears `resumed` and ends the row, and so does a permanent stop line. Nothing else ends it:
-    working, approval, gone, unknown and idle with no last message (a glitch) keep the row, so
+    working, approval, gone, unknown and idle with no last message, or an empty or blank one (a glitch), keep the row, so
     the next pass is the same episode (no second `↻ waiting`, the back-off is kept).
   - A usage-limit stop counts toward neither the gone-worker cap (A.1.8, which counts its own
     comments) nor the start back-off.
@@ -449,8 +449,8 @@ Per entry:
 - A blocked card that will come back is skipped before anything else (no stamp, no se call,
   the worktree stays): a worker block that A.1.8 ("Recovery of worker blocks") brings back,
   and a half-started start block (`autopilot: worktree <path> was created but the worker did
-  not start: <error>`, or any start block) whose latest block A.1.8 ("Recovery of start
-  blocks") calls recoverable. Both need the card not archived; a permanent or archived one is
+  not start: <error>`) whose latest block A.1.8 ("Recovery of start blocks") calls
+  recoverable; any other start block is cleaned up as below. Both need the card not archived; a permanent or archived one is
   closed as below.
 - Card not final (final = done, blocked, cancelled) or (seen==closed and status != done): if
   seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
@@ -638,9 +638,12 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
      `in_progress`.
      The classifier's strict form (A.4, `classify_strict`: only the lines in a machine
-     format, so worker prose like `tests failed after a timeout` is never taken for an
-     error) must call the block's comment recoverable; a leading `Blocked:` is dropped from
-     each line, so the error line is `API Error: Connection error.`. The card waits on the
+     format, so worker prose like `tests failed after a timeout` or `the build could not
+     resolve host x; needs a human` is never taken for an error) must call the block's comment
+     recoverable. An error marker counts at the start of a line, behind a markdown prefix
+     (`- `, `> `, a backtick) and a timestamp (`2026-12-11T10:00:00Z `), or right after a
+     `: ` / `; `. A leading `Blocked:` (any case) is dropped from each line, so the error line
+     is `API Error: Connection error.`. The card waits on the
      `worker_block` row of `recovery` (B.1.1); the episode id is the block's history row id.
      The row is created when the run first sees the block (the first `next_at` is 5 min after
      the block's time, comment `↻ waiting: ...`). A new block of the same card, with an
@@ -652,7 +655,11 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      new episode. When `next_at` has passed, and for a usage limit only while the usage hold
      is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
      `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
-     try and sets `pending`, in one transaction. The sync then re-opens the worker (A.1.6,
+     try and sets `pending`, in one transaction. A card moves only when a start would be
+     allowed (the caps, the held slots and the load or usage hold of A.1.6), and the cards
+     moved back earlier in the same sweep count as running, so N due blocks with one free slot
+     give one move. Their worker rows are re-opened only later, so the run's queue counts the
+     moved cards as running too and gives their slots to no Approved card. The sync then re-opens the worker (A.1.6,
      "Re-open") and resumes it with the block resume prompt (A.1.4). The worktree of a card
      that the test below brings back is not cleaned up (A.1.7).
      A card comes back only when its own worker can be re-opened: the newest `workers` row is

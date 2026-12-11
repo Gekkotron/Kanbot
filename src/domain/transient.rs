@@ -220,10 +220,14 @@ pub fn classify(text: &str) -> Failure {
     UNKNOWN
 }
 
+/// Where an error line may start: the line start behind a markdown prefix (`- `, `> `, a
+/// backtick) and a timestamp (`2026-12-11T10:00:00Z `), or right after a `: ` / `; `.
+const ANCHOR: &str = "^\\s*(?:[-*>`]+\\s*)*(?:\\d{4}-\\d\\d-\\d\\d[T ]\\S*\\s+)?|[:;]\\s";
+
 fn markers() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        re(&format!("(?:^|[:;]\\s)\\s*(?:api error\\b|error connecting to|fatal: unable to access|http 5\\d\\d\\b|{STATUS}429\\b|429 too many requests)|could not resolve host|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
+        re(&format!("(?:{ANCHOR})\\s*(?:api error\\b|error connecting to|fatal: unable to access|could not resolve host|http 5\\d\\d\\b|{STATUS}429\\b|429 too many requests)|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
     })
 }
 

@@ -338,6 +338,8 @@ fn strict_ignores_prose() {
         "staging answered HTTP 503; needs a human",
         "the proxy said error connecting to the db; needs a human",
         "it returned 429 Too Many Requests twice, so I stopped",
+        "Blocked: the build could not resolve host registry.example; needs a human",
+        "- the build could not resolve host registry.example, so I stopped",
     ] {
         assert_eq!(classify_strict(prose).class, Class::Permanent, "{prose}");
     }
@@ -347,6 +349,14 @@ fn strict_ignores_prose() {
         "429 Too Many Requests",
         "Claude usage limit reached",
         "error connecting to api.github.com",
+        "could not resolve host: github.com",
+        "fatal: unable to access 'x': Could not resolve host: github.com",
+        // a markdown prefix and a timestamp do not hide a real error line
+        "- API Error: Connection error.",
+        "> HTTP 503",
+        "`API Error: 529 overloaded",
+        "2026-12-11T10:00:00Z API Error: Connection error.",
+        "- 2026-12-11T10:00:00Z could not resolve host: github.com",
     ] {
         assert!(classify_strict(line).class.is_recoverable(), "{line}");
     }
