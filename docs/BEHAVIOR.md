@@ -1834,6 +1834,8 @@ kept as is) and returns the path.
   cards finished and PR counts are unchanged; workers started and agent hours lose those
   workers. The output then gains `pruned: {cards, history, workers, worker_sync}` (row counts;
   `cards` = cards past the cutoff). Without the option the output is unchanged.
+  An N that reaches back past the earliest representable date (about 96 million days) is an
+  error naming N, exit 1, before the database is opened.
 - Output is JSON, indent 2, non-ASCII kept as is.
 
 ## B.2 HTTP API (default 127.0.0.1:7777)

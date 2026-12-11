@@ -2,6 +2,8 @@
 //! inlined, the embedded static files served unchanged, and `/favicon.ico`
 //! (docs/BEHAVIOR.md, B.2.2).
 
+use std::sync::OnceLock;
+
 use axum::Router;
 use axum::extract::Path as UrlPath;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -25,17 +27,30 @@ pub fn routes() -> Router<AppState> {
         .route("/favicon.ico", get(favicon))
 }
 
+/// The assembled page, or the status and message of why it can't be built.
+type Page = Result<String, (StatusCode, String)>;
+
 async fn index() -> Response {
-    let Some(file) = Assets::get("index.html") else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let page = String::from_utf8_lossy(&file.data).into_owned();
-    match assemble(&page, |path| {
-        Assets::get(path).map(|f| String::from_utf8_lossy(&f.data).into_owned())
-    }) {
-        Ok(html) => Html(html).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    match index_page() {
+        Ok(html) => Html(html.as_str()).into_response(),
+        Err((code, e)) => (*code, e.clone()).into_response(),
     }
+}
+
+/// The embedded files can't change while the server runs, so the page is assembled on the
+/// first request and every later one is served from memory.
+fn index_page() -> &'static Page {
+    static PAGE: OnceLock<Page> = OnceLock::new();
+    PAGE.get_or_init(|| {
+        build_index(|path| Assets::get(path).map(|f| String::from_utf8_lossy(&f.data).into_owned()))
+    })
+}
+
+/// `index.html` with its includes inlined: a 404 without the page, a 500 naming a missing
+/// partial.
+fn build_index(read: impl Fn(&str) -> Option<String>) -> Page {
+    let page = read("index.html").ok_or((StatusCode::NOT_FOUND, String::new()))?;
+    assemble(&page, read).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
 }
 
 /// The page with each line `<!-- include PATH -->` (spaces around it allowed) replaced by the
@@ -147,6 +162,30 @@ mod tests {
     fn assemble_names_a_missing_partial() {
         let err = assemble("x\n  <!-- include partials/gone.html -->\n", files).unwrap_err();
         assert!(err.contains("partials/gone.html"), "{err}");
+    }
+
+    #[test]
+    fn the_index_page_is_built_once() {
+        let first = index_page().as_ref().unwrap();
+        let second = index_page().as_ref().unwrap();
+        assert!(std::ptr::eq(first, second), "the page was built twice");
+        assert!(!first.contains("<!-- include "), "an include line was left");
+    }
+
+    #[test]
+    fn build_index_reports_a_missing_page_as_not_found() {
+        let (code, _) = build_index(|_| None).unwrap_err();
+        assert_eq!(code, StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn build_index_reports_a_missing_partial_as_a_server_error() {
+        let read = |path: &str| {
+            (path == "index.html").then(|| "<!-- include partials/gone.html -->\n".to_string())
+        };
+        let (code, msg) = build_index(read).unwrap_err();
+        assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(msg.contains("partials/gone.html"), "{msg}");
     }
 
     #[test]
