@@ -362,6 +362,30 @@ fn strict_ignores_prose() {
 }
 
 #[test]
+fn strict_keeps_prefixed_machine_lines() {
+    // a marker right after a `: ` or `; ` separator still opens a machine line
+    let git_rpc = "error: RPC failed; HTTP 503 curl 22 The requested URL returned error: 503";
+    assert_eq!(classify_strict(git_rpc).class, Class::ApiOutage);
+    assert_eq!(classify_strict(git_rpc).kind, "server");
+    let push = "git push: fatal: unable to access 'https://example.com/r.git/': \
+                The requested URL returned error: 502";
+    assert!(classify_strict(push).class.is_recoverable());
+    assert_eq!(
+        classify_strict("Error: API Error: 529 overloaded").class,
+        Class::ApiOutage
+    );
+    assert!(
+        classify_strict("Blocked: error connecting to api.github.com")
+            .class
+            .is_recoverable()
+    );
+    assert_eq!(
+        classify_strict("worker stopped.\nerror: RPC failed; HTTP 502 curl 22").class,
+        Class::ApiOutage
+    );
+}
+
+#[test]
 fn reset_times_are_read() {
     assert_eq!(
         parse_reset("Claude AI usage limit reached|1765450800"),

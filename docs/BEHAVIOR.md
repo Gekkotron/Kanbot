@@ -1795,11 +1795,13 @@ permanent) and a kind. Permanent, never retried: authentication (401/403 without
 bad credentials), a missing remote ref, a repository that is not found or denied, a bad request
 (400, prompt too long), a content filter, a merge conflict, a failed build or test.
 The strict form (`classify_strict`, for a worker's own words in a block comment) keeps only
-the lines in a machine format: a line that starts (blanks aside) with `API Error`, `error
-connecting to`, `fatal: unable to access`, an HTTP 5xx or 429 status or `429 Too Many
-Requests`, a line that is just `429`, or one holding `could not resolve host`, `could not
-configure socket` or `usage limit reached`. The same words inside a sentence (`Blocked:
-repeated API errors from the staging DB; needs a human`) are prose and never count.
+the lines in a machine format: a line that starts (blanks aside), or has right after a `: `
+or `; ` separator, `API Error`, `error connecting to`, `fatal: unable to access`, an HTTP 5xx
+or 429 status or `429 Too Many Requests` (so `error: RPC failed; HTTP 503 ...` and `Error:
+API Error: 529 overloaded` count), a line that is just `429`, or one holding `could not
+resolve host`, `could not configure socket` or `usage limit reached`. The same words inside
+a sentence (`Blocked: repeated API errors from the staging DB; needs a human`, `staging
+answered HTTP 503; needs a human`) are prose and never count.
 
 ## A.5 Logs
 
