@@ -147,7 +147,7 @@ async fn pair_sets_the_cookie_and_redirects_home() {
     assert_eq!(res.headers()["location"], "/");
     assert_eq!(
         res.headers()["set-cookie"],
-        format!("kb_phone={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000")
+        format!("kb_phone={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000")
     );
     assert_eq!(res.headers()["cache-control"], "no-store");
     assert_eq!(res.headers()["referrer-policy"], "no-referrer");
