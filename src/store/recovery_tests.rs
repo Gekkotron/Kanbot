@@ -189,3 +189,27 @@ fn person_moved_since_ignores_machines() {
     ins("user", "2026-12-11T10:07:00+00:00");
     assert!(s.read(|c| person_moved_since(c, T, since)).unwrap());
 }
+
+#[test]
+fn clear_pending_resets_only_the_flag() {
+    let (_d, s) = setup();
+    s.write(|tx| {
+        fail(tx, "e1", false, t0())?;
+        tried(tx, T, PATH_START, true)
+    })
+    .unwrap();
+    let before = s.read(|c| get(c, T, PATH_START)).unwrap().unwrap();
+    assert!(before.pending);
+    s.write(|tx| clear_pending(tx, T, PATH_START)).unwrap();
+    let after = s.read(|c| get(c, T, PATH_START)).unwrap().unwrap();
+    assert_eq!(
+        after,
+        Episode {
+            pending: false,
+            ..before
+        }
+    );
+    // no row, no error
+    s.write(|tx| clear_pending(tx, T, PATH_WORKER_BLOCK))
+        .unwrap();
+}

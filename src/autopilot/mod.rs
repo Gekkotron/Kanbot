@@ -21,6 +21,7 @@ pub mod pr;
 pub mod pr_lookup;
 pub mod reconcile;
 mod recover;
+mod recover_worker;
 pub mod refill;
 pub mod relay;
 pub mod release;
@@ -30,6 +31,8 @@ pub mod runner;
 pub mod start;
 pub mod start_end;
 pub mod sync;
+mod sync_recovery;
+mod sync_util;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -8,6 +8,15 @@ use super::transient::{Class, classify};
 pub const RESUME_PROMPT: &str = "Your last turn ended on a transient API error. Continue from \
 where you stopped: check git status first, then carry on with the task.";
 
+/// What the sync sends to a worker whose card it blocked on a transient error and Kanbot
+/// moved back to `status` (a label: `In progress` or `Analyst`).
+pub fn block_resume_prompt(status: &str, error_line: &str) -> String {
+    format!(
+        "Your card was blocked on a transient error ({error_line}) and is back in {status}. \
+Check git status first, then carry on with the task."
+    )
+}
+
 /// The error line of a worker whose turn ended on an API error: its first non-empty line,
 /// when it starts with `API Error`.
 pub fn api_error(text: &str) -> Option<&str> {
@@ -87,6 +96,15 @@ mod tests {
         ] {
             assert_eq!(transient_kind(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn the_block_resume_prompt_names_the_error_and_the_column() {
+        assert_eq!(
+            block_resume_prompt("In progress", "API Error: Connection error."),
+            "Your card was blocked on a transient error (API Error: Connection error.) and is \
+back in In progress. Check git status first, then carry on with the task."
+        );
     }
 
     #[test]

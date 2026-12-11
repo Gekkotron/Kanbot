@@ -16,6 +16,15 @@ pub fn reopened_comment(status: &str, worktree: &str) -> String {
     format!("↺ the card is back in {status}: its worker in {worktree} gets your comments again")
 }
 
+/// Whether a released row can be re-opened at all: the sync released it (`done` or
+/// `blocked`), its worktree was never cleaned up and it has a worktree.
+pub fn released_for_reopen(w: &Worker) -> bool {
+    matches!(w.state, WorkerState::Done | WorkerState::Blocked)
+        && w.released_by.as_deref() == Some(SYNC_RELEASER)
+        && w.worktree_cleanup.is_none()
+        && w.worktree.as_deref().is_some_and(|p| !p.is_empty())
+}
+
 /// Whether a card's newest worker row comes back: the sync released it (`done` or
 /// `blocked`), its worktree was never cleaned up, and the card is in `analyst` or
 /// `in_progress`, moved there (`moved_at`) no earlier than the release.
@@ -24,12 +33,7 @@ pub fn should_reopen(w: &Worker, card_status: &str, moved_at: &str) -> bool {
         (Some(ended), Some(moved)) => moved >= ended,
         _ => false,
     };
-    matches!(card_status, "analyst" | "in_progress")
-        && matches!(w.state, WorkerState::Done | WorkerState::Blocked)
-        && w.released_by.as_deref() == Some(SYNC_RELEASER)
-        && w.worktree_cleanup.is_none()
-        && w.worktree.as_deref().is_some_and(|p| !p.is_empty())
-        && after_release
+    matches!(card_status, "analyst" | "in_progress") && released_for_reopen(w) && after_release
 }
 
 /// Re-open every worker whose card came back to work, each in one transaction with its

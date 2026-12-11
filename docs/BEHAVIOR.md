@@ -264,6 +264,14 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   normally (idle without an error, or a question) clears `resumed`; working, approval, gone,
   unknown and a non-transient error keep it. Other errors (content filter, bad request, usage
   limit...) are never resent: the worker shows stopped until a person acts.
+- Resume after a worker block (Kanbot, A.1.8): when the card's `worker_block` row is `pending`
+  (the autopilot moved the card back from Blocked after a transient error), the sync reads
+  it into the plan. A `running` worker that is idle with no question gets `"Your card was
+  blocked on a transient error (<error line>) and is back in <In progress|Analyst>. Check git
+  status first, then carry on with the task."`, with the human's messages after it as in the
+  rule below (blank line, then `Message from the human (via the board): ...`). Once sent, the
+  row's `pending` is cleared, so it goes once; if the send is not delivered it is planned
+  again next pass. This resume leaves `resumed` and the `↻ resumed after` comment alone.
 - When a resume and comments are due in the same pass, one text goes: the resume text, a blank
   line, then the message text.
 - Nothing but the card's owner answers a question; there is no automatic answering.
@@ -597,6 +605,39 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      are left alone (a permanent one also deletes a leftover row). The run's result lists
      the cards as `tried again <ids> (transient start failure)`. The episode ends when the
      worker starts (the row is deleted).
+   - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
+     looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
+     the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
+     `in_progress`.
+     The classifier's strict form (A.1.7, `classify_strict`: only the lines in a machine
+     format, so worker prose like `tests failed after a timeout` is never taken for an
+     error) must call the block's comment recoverable; a leading `Blocked:` is dropped from
+     each line, so the error line is `API Error: Connection error.`. The card waits on the
+     `worker_block` row of `recovery` (B.1.1); the episode id is the block's history row id.
+     The row is created when the run first sees the block (the first `next_at` is 5 min after
+     the block's time, comment `↻ waiting: ...`). A new block of the same card, with an
+     earlier row whose last try (the newest `↻ trying again` comment of `autopilot`, or
+     `started_at` when it made none) is less than 2 h before the block, continues that
+     episode: the id changes, `tries` is kept and `next_at` follows the longer back-off (10
+     min after a first try), with no second waiting comment. With a longer gap it starts a
+     new episode. When `next_at` has passed, and for a usage limit only while the usage hold
+     is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
+     `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
+     try and sets `pending`, in one transaction. The sync then re-opens the worker (A.1.6,
+     "Re-open") and resumes it with the block resume prompt (A.1.4). The worktree of a card
+     that the test below brings back is not cleaned up (A.1.7).
+     A card comes back only when its own worker can be re-opened: the newest `workers` row is
+     still `running`, or is `done|blocked` released by the sync (`kanban-sync`) with no
+     worktree cleanup recorded and a worktree set (A.1.6). Any other block (an old one whose
+     worktree was already closed, one with no worker row, one by another card's worker) is
+     left alone: no row, no comment, the card stays Blocked. The same test, applied to a
+     card that is not archived, decides whether the cleanup keeps the worktree.
+     The episode ends (the row is deleted) when the card is in a status other than
+     `blocked | analyst | in_progress` (or archived or gone), when a person moved it after
+     `started_at`, or when its latest block is no longer a recoverable worker block. Prose
+     blocks, blocks made by a person, blocks from other columns (a block from Testing is
+     left alone) and every block while `automation_paused` is set are left alone. The
+     run's result lists the moved cards as `tried again <ids> (worker block)`.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
      refused to create a worktree: <error>`, and the claimed card goes back to `approved`
