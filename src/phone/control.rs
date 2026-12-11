@@ -48,6 +48,9 @@ pub struct PhoneAccess {
     change: Mutex<()>,
     /// Bumped when the token stops being valid; LAN WebSocket clients end on it.
     epoch: watch::Sender<u64>,
+    /// A socket already bound to the LAN address and port, not listening yet: the first
+    /// start listens on it, so its port is held from the moment the owner set it up.
+    reserved: Mutex<Option<tokio::net::TcpSocket>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -63,7 +66,18 @@ impl PhoneAccess {
             inner: Mutex::default(),
             change: Mutex::default(),
             epoch: watch::Sender::new(0),
+            reserved: Mutex::default(),
         }
+    }
+
+    /// Off, as [`PhoneAccess::new`], with the LAN port already held by `socket` (bound, not
+    /// listening). The first start listens on it instead of binding the port then, so no
+    /// other socket can take the port in between. The socket must be bound to the address
+    /// the LAN listener would bind (the LAN IP and the board's port).
+    pub fn with_reserved(listen: &str, lan_ip: LanIp, socket: tokio::net::TcpSocket) -> Self {
+        let phone = Self::new(listen, lan_ip);
+        *lock(&phone.reserved) = Some(socket);
+        phone
     }
 
     pub fn status(&self) -> Status {
@@ -186,7 +200,10 @@ impl PhoneAccess {
         let started = lan_port(&self.listen).and_then(|port| {
             let ip = (self.lan_ip)()?;
             let addr = SocketAddr::from((ip, port));
-            let listener = bind(addr)?;
+            let listener = match lock(&self.reserved).take() {
+                Some(socket) => listen(socket, addr)?,
+                None => bind(addr)?,
+            };
             let app = lan_router(state.clone(), addr);
             let server = tokio::spawn(async move {
                 if let Err(e) = axum::serve(listener, app).await {
@@ -232,5 +249,15 @@ fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener, String> {
     let socket = tokio::net::TcpSocket::new_v4().map_err(fail)?;
     socket.set_reuseaddr(true).map_err(fail)?;
     socket.bind(addr).map_err(fail)?;
-    socket.listen(1024).map_err(fail)
+    listen(socket, addr)
+}
+
+/// Start accepting on a socket that is bound to `addr`.
+fn listen(
+    socket: tokio::net::TcpSocket,
+    addr: SocketAddr,
+) -> Result<tokio::net::TcpListener, String> {
+    socket
+        .listen(1024)
+        .map_err(|e| format!("cannot listen on {addr}: {e}"))
 }
