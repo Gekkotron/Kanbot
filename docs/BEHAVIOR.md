@@ -535,7 +535,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      leaves `↻ waiting: <class> — <error>; next try <time>`, and a still-failing note follows at
      most every 6 h. A pass skips the card while `next_at` is in the future, however many passes
      run, unless a person moved the card since the episode began (then the wait ends and the card
-     starts at once). A forced start (below) ignores the wait. A pass that finds `next_at` past
+     starts at once). A forced start (below) ignores the wait; one made during it counts as a try. The wait is
+     written in the same transaction as the move back to Approved, and only when that move
+     happened (a card a person moved meanwhile gets no row and no waiting comment). A pass that finds `next_at` past
      tries the start again: that counts a try, and a new failure moves `next_at` on. The wait
      survives a restart, and such errors never block the card, however long `se` is down. It
      ends (the row is deleted) when the worker starts, or on a failure that is not recoverable.

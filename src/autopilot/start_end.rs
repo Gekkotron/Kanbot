@@ -22,10 +22,18 @@ use crate::store::{Result, StoreError, task_ops, worker_ops};
 const START_EPISODE: &str = "start";
 
 /// Undo a claim: the row goes, and the card goes `analyst -> approved` (unless someone moved
-/// it meanwhile), with the reason as a comment when there is one.
-pub(super) fn abandon(ctx: &Ctx, card_id: &str, row_id: i64, comment: Option<&str>) {
+/// it meanwhile), with the reason as a comment when there is one. `also` writes in the same
+/// transaction, after the move, and only when the move happened (a card a person moved
+/// meanwhile gets nothing more).
+pub(super) fn abandon(
+    ctx: &Ctx,
+    card_id: &str,
+    row_id: i64,
+    comment: Option<&str>,
+    also: Option<&Also<'_>>,
+) {
     let done = ctx.store.write(|tx| {
-        match task_ops::move_to(
+        let moved = match task_ops::move_to(
             tx,
             card_id,
             "approved",
@@ -34,11 +42,15 @@ pub(super) fn abandon(ctx: &Ctx, card_id: &str, row_id: i64, comment: Option<&st
             None,
             Some("analyst"),
         ) {
-            Ok(()) | Err(StoreError::Conflict(_)) => {}
+            Ok(()) => true,
+            Err(StoreError::Conflict(_)) => false,
             Err(e) => return Err(e),
-        }
+        };
         worker_ops::delete(tx, row_id)?;
-        Ok(())
+        match also {
+            Some(f) if moved => f(tx),
+            _ => Ok(()),
+        }
     });
     if let Err(e) = done {
         tracing::error!("dispatch: {card_id}: cannot undo the claim: {e}");
@@ -83,7 +95,7 @@ pub(super) fn record_started(
 }
 
 /// More writes for the transaction of [`block`].
-type Also<'a> = dyn Fn(&Connection) -> Result<()> + 'a;
+pub(super) type Also<'a> = dyn Fn(&Connection) -> Result<()> + 'a;
 
 /// A recoverable failure of a start (docs/BEHAVIOR.md, A.1.8, step 4): when the dispatcher
 /// made this try after the row's `next_at`, it counts as a try; then the failure moves
@@ -132,13 +144,8 @@ pub(super) fn start_failed(
 ) -> Start {
     let failure = classify(&error);
     if failure.class.is_recoverable() {
-        let noted = ctx
-            .store
-            .write(|tx| note_wait(ctx, tx, card_id, failure, &error, now));
-        if let Err(e) = noted {
-            tracing::error!("dispatch: {card_id}: cannot record the wait: {e}");
-        }
-        abandon(ctx, card_id, row_id, None);
+        let wait = |tx: &Connection| note_wait(ctx, tx, card_id, failure, &error, now);
+        abandon(ctx, card_id, row_id, None, Some(&wait));
         return Start::Failed(error);
     }
     if let Err(e) = ctx.store.write(|tx| recovery::end(tx, card_id, PATH_START)) {
@@ -146,7 +153,7 @@ pub(super) fn start_failed(
     }
     if ctx.backoff.record_failure(card_id) < MAX_FAILURES {
         let comment = format!("autopilot: could not start a worker: {error}");
-        abandon(ctx, card_id, row_id, Some(&comment));
+        abandon(ctx, card_id, row_id, Some(&comment), None);
         return Start::Failed(error);
     }
     ctx.backoff.clear(card_id);

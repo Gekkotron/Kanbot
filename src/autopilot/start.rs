@@ -150,7 +150,8 @@ fn write_brief(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<P
     Ok(file)
 }
 
-/// Claim a card if the caps and the hold rule allow, brief a worker and start it.
+/// Claim a card if the caps and the hold rule allow, brief a worker and start it. Uses
+/// `Utc::now()`; the dispatcher calls [`start_card_at`].
 pub fn start_card(
     ctx: &Ctx,
     caps: &Caps,
@@ -174,7 +175,8 @@ pub fn start_card_at(
 }
 
 /// A start a person asked for (`POST /api/tasks/{id}/start`): the same as [`start_card`]
-/// without the caps and the hold rule.
+/// without the caps and the hold rule. Uses `Utc::now()`; the dispatcher calls
+/// [`start_forced_at`].
 pub fn start_forced(ctx: &Ctx, project: &ProjectInfo, cand: &Candidate) -> Start {
     start_forced_at(ctx, project, cand, Utc::now())
 }
@@ -253,7 +255,7 @@ fn start(
         }
         Err(LaunchError::Create(e)) => start_failed(ctx, card_id, row_id, e, now),
         Err(LaunchError::Refused(e)) => {
-            abandon(ctx, card_id, row_id, None);
+            abandon(ctx, card_id, row_id, None, None);
             Start::SeRefused(e)
         }
         Err(LaunchError::Launch { worktree, error }) => {
