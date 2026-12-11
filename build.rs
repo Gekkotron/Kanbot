@@ -32,8 +32,13 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 /// Set `KANBOT_BUILD_COMMIT` and build again when HEAD moves: HEAD itself, the branch it
-/// names, and the packed refs. Only files that exist are watched: cargo re-runs a build
-/// script on every build while a watched file is missing.
+/// names, and the packed refs. Only paths that exist are watched: cargo re-runs a build
+/// script on every build while a watched path is missing.
+///
+/// A packed branch (after `git gc`) has no loose ref file, and the next `git pull` writes
+/// one without touching HEAD or `packed-refs`. So when the loose ref is missing, its
+/// nearest existing parent directory is watched instead: cargo scans a watched directory
+/// and re-runs when a file in it is newer than the last run.
 fn build_commit() {
     let commit = git(&["rev-parse", "HEAD"]).unwrap_or_default();
     println!("cargo:rustc-env=KANBOT_BUILD_COMMIT={commit}");
@@ -42,13 +47,24 @@ fn build_commit() {
     };
     let common = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .unwrap_or_else(|| dir.clone());
+    let common = Path::new(&common);
     let mut watched = vec![Path::new(&dir).join("HEAD")];
     if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
-        watched.push(Path::new(&common).join(branch));
+        let loose = common.join(branch);
+        if loose.is_file() {
+            watched.push(loose);
+        } else if let Some(parent) = loose
+            .ancestors()
+            .skip(1)
+            .take_while(|p| p.starts_with(common))
+            .find(|p| p.is_dir())
+        {
+            watched.push(parent.to_path_buf());
+        }
     }
-    watched.push(Path::new(&common).join("packed-refs"));
-    for file in watched.iter().filter(|f| f.is_file()) {
-        println!("cargo:rerun-if-changed={}", file.display());
+    watched.push(common.join("packed-refs"));
+    for path in watched.iter().filter(|p| p.exists()) {
+        println!("cargo:rerun-if-changed={}", path.display());
     }
 }
 
