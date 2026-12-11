@@ -83,6 +83,15 @@ fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
     }
 }
 
+/// Whether a blocked card will be tried again, so its worktree must stay.
+fn comes_back(ctx: &Ctx, id: &str) -> bool {
+    super::recover_worker::is_recoverable_block(ctx, id)
+        || matches!(
+            ctx.store.read(|c| super::recover::is_recoverable_start(c, id)),
+            Ok(true)
+        )
+}
+
 /// Clean up every pending released worktree. Returns `(card, worktree name, result)` for
 /// each result that changed. A `closed` or `failed` result is looked at again after an
 /// hour and reported only when it changes. A first attempt that fails on a transient `se`
@@ -120,9 +129,9 @@ pub fn cleanup_released(
                 continue;
             }
         };
-        // A card a worker blocked on a transient error keeps its worktree: it comes back to it.
-        if card.status == "blocked" && super::recover_worker::is_recoverable_block(ctx, &w.task_id)
-        {
+        // A card blocked on a transient error keeps its worktree: it comes back to it (a
+        // worker block returns to its worker, a half-started start block to its retry).
+        if card.status == "blocked" && comes_back(ctx, &w.task_id) {
             continue;
         }
         let not_final = !FINAL.contains(&card.status.as_str())

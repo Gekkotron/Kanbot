@@ -87,19 +87,42 @@ pub(super) fn latest_block(c: &Connection, id: &str) -> Result<Option<HistoryRow
         .find(|h| h.action == "move" && h.to_status.as_deref() == Some("blocked")))
 }
 
+/// The latest block of a card when the autopilot made it because a worker would not start,
+/// with the error in its comment.
+fn start_block(c: &Connection, id: &str) -> Result<Option<(HistoryRow, String)>> {
+    let Some(block) = latest_block(c, id)? else {
+        return Ok(None);
+    };
+    if block.actor != AUTOPILOT_ACTOR {
+        return Ok(None);
+    }
+    let error = block.comment.as_deref().and_then(start_block_error);
+    Ok(error.map(str::to_string).map(|e| (block, e)))
+}
+
+/// Whether the card's latest block is an autopilot start block on a recoverable error and the
+/// card is not archived: [`recover_start_blocks`] brings it back to Approved. The worktree
+/// cleanup uses it too, so a half-started worktree is kept exactly when its retry will come.
+pub(super) fn is_recoverable_start(c: &Connection, id: &str) -> Result<bool> {
+    let Some((_, error)) = start_block(c, id)? else {
+        return Ok(false);
+    };
+    let live: bool = c.query_row(
+        "SELECT COUNT(*) FROM tasks WHERE id=?1 AND archived_at IS NULL",
+        [id],
+        |r| Ok(r.get::<_, i64>(0)? > 0),
+    )?;
+    Ok(live && classify(&error).class.is_recoverable())
+}
+
 /// Move one blocked card back when it is a start block on a recoverable error whose try is
 /// due; whether it moved.
 fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
-    let Some(block) = ctx.store.read(|c| latest_block(c, id)).map_err(es)? else {
+    let Some((block, error)) = ctx.store.read(|c| start_block(c, id)).map_err(es)? else {
         return Ok(false);
     };
-    if block.actor != AUTOPILOT_ACTOR {
-        return Ok(false);
-    }
-    let Some(error) = block.comment.as_deref().and_then(start_block_error) else {
-        return Ok(false);
-    };
+    let error = error.as_str();
     let failure = classify(error);
     if !failure.class.is_recoverable() {
         ctx.store

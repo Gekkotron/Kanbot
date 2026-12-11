@@ -28,6 +28,8 @@ struct Board {
     on_create: Hook,
     /// Whether `se layout run` works.
     launch: Arc<AtomicBool>,
+    /// Runs when `se layout run` is called (a person acting meanwhile).
+    on_launch: Hook,
     /// What a failing create says: the exit code and the text.
     error: Arc<Mutex<(i32, String)>>,
     /// The fake clock's origin: an hour ago, so a person's move (real time) is after it.
@@ -61,7 +63,12 @@ fn board() -> Board {
     });
     let launch = Arc::new(AtomicBool::new(true));
     let ok = launch.clone();
+    let on_launch: Hook = Arc::default();
+    let hook = on_launch.clone();
     f.fake.on_fn("/fake/bin/se layout run", move |_| {
+        if let Some(act) = hook.lock().unwrap().as_ref() {
+            act();
+        }
         if ok.load(Ordering::SeqCst) {
             CmdOutput::ok("{}")
         } else {
@@ -75,6 +82,7 @@ fn board() -> Board {
         up,
         on_create,
         launch,
+        on_launch,
         error,
         t0: Utc::now() - TimeDelta::hours(1),
     }
@@ -289,4 +297,21 @@ fn a_person_unblocking_a_half_started_card_ends_the_wait() {
         .unwrap();
     run_dispatch_at(&b.f.ctx, b.at(1));
     assert!(b.row().is_none());
+}
+
+#[test]
+fn a_card_a_person_moved_before_the_half_started_block_gets_no_wait() {
+    let b = board();
+    b.up.store(true, Ordering::SeqCst);
+    let (store, card) = (b.f.ctx.store.clone(), b.card.clone());
+    // the person moves the card while the launch is failing, so the block conflicts
+    b.launch.store(false, Ordering::SeqCst);
+    *b.on_launch.lock().unwrap() = Some(Box::new(move || {
+        let _ = store.write(|tx| task_ops::move_to(tx, &card, "backlog", "user", None, None, None));
+    }));
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.f.status(&b.card), "backlog");
+    assert!(b.row().is_none(), "no wait for a card a person moved");
+    assert_eq!(b.count("↻ waiting"), 0);
+    assert_eq!(b.count("autopilot: worktree "), 1, "the reason is a comment");
 }
