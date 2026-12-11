@@ -1,6 +1,7 @@
 //! `git` as the review runner uses it (docs/BEHAVIOR.md, A.2.3 and A.4): a detached
 //! worktree of the PR branch in the run dir, its head, push and refresh. Every call carries
-//! the review's git identity and a `PATH` that finds node and the package managers.
+//! the review's git identity and a `PATH` that finds node and the package managers; only the
+//! calls that reach `origin` (fetch, push) also carry the GitHub token.
 
 use std::ffi::OsString;
 use std::io;
@@ -53,11 +54,25 @@ fn combined(out: &CmdOutput) -> String {
     format!("{}{}", out.stdout, out.stderr)
 }
 
-/// `git` over a [`Cmd`]. `env` is set on every call (identity, `PATH`).
+/// The output of a git call that ran `args`, or its error.
+fn checked(args: &[&str], (ok, text): (bool, String)) -> Result<String, String> {
+    if ok {
+        return Ok(text);
+    }
+    Err(format!(
+        "git {} failed: {}",
+        args.first().unwrap_or(&""),
+        head(&text, ERROR_CHARS)
+    ))
+}
+
+/// `git` over a [`Cmd`]. `env` is set on every call (identity, `PATH`); `token` only on
+/// fetch and push.
 pub struct ReviewGit<'a> {
     cmd: &'a dyn Cmd,
     run_dir: PathBuf,
     env: Vec<(String, String)>,
+    token: Option<String>,
 }
 
 impl<'a> ReviewGit<'a> {
@@ -66,7 +81,26 @@ impl<'a> ReviewGit<'a> {
             cmd,
             run_dir: run_dir.to_path_buf(),
             env,
+            token: None,
         }
+    }
+
+    /// Authenticate fetch and push as the review's GitHub user: they get `GH_TOKEN`, which
+    /// gh's credential helper (`gh auth git-credential`) answers with, so an HTTPS `origin`
+    /// is reached as that user and not as gh's active account. No other call gets it: the
+    /// dependency install, [`Self::exec`] and local git commands run without it.
+    pub fn with_token(mut self, token: &str) -> Self {
+        self.token = Some(token.to_string()).filter(|t| !t.is_empty());
+        self
+    }
+
+    /// The token env of a call that reaches `origin`.
+    fn remote_env(&self) -> Vec<(&str, &str)> {
+        self.token
+            .as_deref()
+            .map(|t| ("GH_TOKEN", t))
+            .into_iter()
+            .collect()
     }
 
     /// Run any program with the review's environment and colour off, in `cwd`.
@@ -116,15 +150,13 @@ impl<'a> ReviewGit<'a> {
     }
 
     fn must(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
-        let (ok, text) = self.git(dir, args);
-        if ok {
-            return Ok(text);
-        }
-        Err(format!(
-            "git {} failed: {}",
-            args.first().unwrap_or(&""),
-            head(&text, ERROR_CHARS)
-        ))
+        checked(args, self.git(dir, args))
+    }
+
+    /// `git fetch origin <refspec of branch>`, authenticated (see [`Self::with_token`]).
+    fn fetch(&self, dir: &Path, branch: &str) -> Result<(), String> {
+        let args = ["fetch", "origin", &refspec(branch)];
+        checked(&args, self.git_with(dir, &args, &self.remote_env())).map(drop)
     }
 
     /// The GitHub `owner/repo` of the repo's `origin` remote; `None` when it cannot be read
@@ -141,7 +173,7 @@ impl<'a> ReviewGit<'a> {
     /// dir. The worktree path is returned.
     pub fn checkout(&self, repo: &Path, head: &str) -> Result<PathBuf, String> {
         let wt = self.run_dir.join("wt");
-        self.must(repo, &["fetch", "origin", &refspec(head)])?;
+        self.fetch(repo, head)?;
         let wt_arg = wt.to_string_lossy().into_owned();
         self.must(
             repo,
@@ -176,13 +208,15 @@ impl<'a> ReviewGit<'a> {
     /// a failure quotes): success and the trimmed output.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
         let refspec = format!("HEAD:{head}");
-        let (ok, text) = self.git_with(wt, &["push", "origin", &refspec], &NO_COLOR_ENV);
+        let mut extra = NO_COLOR_ENV.to_vec();
+        extra.extend(self.remote_env());
+        let (ok, text) = self.git_with(wt, &["push", "origin", &refspec], &extra);
         (ok, text.trim().to_string())
     }
 
     /// Bring the checkout to the remote branch: fetch, then a detached checkout.
     pub fn refresh(&self, wt: &Path, head: &str) -> Result<(), String> {
-        self.must(wt, &["fetch", "origin", &refspec(head)])?;
+        self.fetch(wt, head)?;
         self.must(wt, &["checkout", "--detach", &format!("origin/{head}")])?;
         Ok(())
     }
@@ -190,7 +224,7 @@ impl<'a> ReviewGit<'a> {
     /// The PR's own changes, `git diff origin/<base>...HEAD` after fetching the base, without
     /// line numbers or blob ids: merging a base that left them alone gives the same text.
     pub fn pr_diff(&self, wt: &Path, base: &str) -> Result<String, String> {
-        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        self.fetch(wt, base)?;
         let range = format!("origin/{base}...HEAD");
         let out = self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])?;
         Ok(comparable(&out))
@@ -199,7 +233,7 @@ impl<'a> ReviewGit<'a> {
     /// The PR's diff for a reviewer that cannot run `gh`: `git diff origin/<base>...HEAD`
     /// after fetching the base, hunks kept.
     pub fn review_diff(&self, wt: &Path, base: &str) -> Result<String, String> {
-        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        self.fetch(wt, base)?;
         let range = format!("origin/{base}...HEAD");
         self.must(wt, &["diff", "--no-color", "--no-ext-diff", &range])
     }
@@ -217,7 +251,7 @@ impl<'a> ReviewGit<'a> {
     /// agent to resolve and [`Self::commit_all`] to conclude; a clean one is committed here.
     /// A merge that could not even start is an error.
     pub fn start_merge(&self, wt: &Path, base: &str) -> Result<(), String> {
-        self.must(wt, &["fetch", "origin", &refspec(base)])?;
+        self.fetch(wt, base)?;
         let theirs = format!("origin/{base}");
         let (ok, text) = self.git(wt, &["merge", "--no-edit", &theirs]);
         if ok || self.merging(wt) {

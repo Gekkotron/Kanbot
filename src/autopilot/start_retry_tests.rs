@@ -56,7 +56,7 @@ fn a_launch_that_timed_out_after_starting_the_agent_keeps_that_agent() {
     c.f.fake.on(
         "/fake/bin/se agents list",
         CmdOutput::ok(
-            serde_json::json!({"response": {"agents": [{"state": "running",
+            serde_json::json!({"response": {"agents": [{"state": "working",
                 "stable_target_id": "terminal:7", "provider_key": "claude", "label": label}]}})
             .to_string(),
         ),
@@ -245,4 +245,68 @@ fn a_non_transient_launch_failure_blocks_after_one_try() {
     assert_eq!(calls_with(&c, "layout run"), 1);
     let comment = c.f.comments(&c.cand.card_id).pop().unwrap().1;
     assert!(!comment.contains("tries"), "{comment}");
+}
+
+#[test]
+fn a_launch_that_timed_out_does_not_adopt_an_exited_agent_or_another_tab() {
+    let c = case_on("Slow");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake.on("/fake/bin/se layout run", timed_out());
+    let label = format!("{} Slow", c.cand.card_id);
+    c.f.fake.on(
+        "/fake/bin/se agents list",
+        CmdOutput::ok(
+            serde_json::json!({"response": {"agents": [
+                {"state": "exited", "stable_target_id": "terminal:old",
+                    "provider_key": "claude", "label": label},
+                {"state": "idle", "stable_target_id": "terminal:tab", "provider_key": "claude"}
+            ]}})
+            .to_string(),
+        ),
+    );
+    let out = start(&c);
+    assert!(matches!(out, Start::HalfStarted(_)), "{out:?}");
+    assert_eq!(calls_with(&c, "layout run"), 1, "never launched twice");
+    assert_eq!(c.f.status(&c.cand.card_id), "blocked");
+    let comment = block_comment(&c);
+    assert!(
+        comment.contains("no running agent of this card in the worktree; not tried again"),
+        "{comment}"
+    );
+    let row = &rows(&c)[0];
+    assert_eq!(row.state, WorkerState::Blocked);
+    assert_eq!(row.target, None);
+}
+
+#[test]
+fn a_timed_out_text_from_se_itself_is_retried_as_transient() {
+    let c = case_on("Socket");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake.once(
+        "/fake/bin/se layout run",
+        CmdOutput::fail(4, "could not reach the app socket: connection timed out"),
+    );
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("main\n"));
+    let out = start(&c);
+    assert!(matches!(out, Start::Started(_)), "{out:?}");
+    assert_eq!(calls_with(&c, "layout run"), 2);
+    assert_eq!(calls_with(&c, "agents list"), 0, "nothing to adopt");
+    assert_eq!(rows(&c)[0].state, WorkerState::Running);
+}
+
+#[test]
+fn the_reason_is_kept_as_a_comment_when_the_card_was_moved_meanwhile() {
+    let c = case_on("Moved");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    let id = c.cand.card_id.clone();
+    fail_after(&c, move |tx| {
+        tx.execute("UPDATE tasks SET status='backlog' WHERE id=?1", [&id])
+            .unwrap();
+    });
+    assert!(matches!(start(&c), Start::HalfStarted(_)));
+    assert_eq!(c.f.status(&c.cand.card_id), "backlog");
+    let comment = block_comment(&c);
+    assert!(comment.contains(SOCKET), "{comment}");
+    assert!(comment.contains("the card moved to backlog"), "{comment}");
 }

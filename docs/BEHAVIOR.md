@@ -81,7 +81,8 @@ Kanbot-specific behavior in one place:
   0 = off; no row = twice the CPU count; the load hold of A.1.6), `usage_hold_5h` (Kanbot,
   0..100, default 90, 0 = off), `usage_hold_week` (Kanbot, 0..100, default 98, 0 = off),
   `usage_pace` (Kanbot, 0/1, default 1; the usage gate of A.1.6), `autopilot_enabled` (0/1),
-  `automation_paused` (0/1, set only through `POST /api/automation/pause`). Per-project:
+  `automation_paused` (0/1, set only through `POST /api/automation/pause`), `auto_update`
+  (Kanbot, 0/1, default 0; the update tick of B.2.3, `GET /api/system/update`). Per-project:
   `projects.max_workers` (nullable int override), `projects.priority` (high|normal|low; anything
   else = normal), `projects.auto_merge` (0/1), `projects.path`, `description`, `goal`.
 - Turning `autopilot_enabled` off->on triggers a dispatcher run and publishes live
@@ -251,7 +252,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   non-empty line starts with `API Error`): the error is transient when (case-insensitive) it
   contains `went to sleep` (kind `sleep`), `overloaded` or `API Error: 529` (`overloaded`),
   `timed out` or `timeout` (`timeout`), `connection error|connection reset|connection
-  refused|econnreset|socket hang up|fetch failed|network error` (`connection`), or a 5xx status
+  refused|connection lost|connection closed|econnreset|socket hang up|fetch failed|network
+  error` (`connection`; `API Error: Connection lost mid-response...` is one), or a 5xx status
   right after the prefix (`API Error: 5xx`, `API Error (5xx`) or `internal server error|bad
   gateway|service unavailable|gateway timeout` (`server`). If memo.`resumed` != that kind: send
   `"Your last turn ended on a transient API error. Continue from where you stopped: check git
@@ -520,30 +522,36 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
-     in a row: <error>` and releases the row `blocked`; nothing retries it. A card in back-off
+     in a row: <error>` (a card a person moved meanwhile stays put and gets that text as a
+     plain comment) and releases the row `blocked`; nothing retries it. A card in back-off
      is simply skipped: no `se` call, no claim, no comment and no history row, however many
      passes run in the window. A start that succeeds, or the block, clears its count. A
      restart forgets the back-off.
    - On failure of step two (the worktree exists): a transient `se` error (the texts of A.1.7:
      `could not configure socket`, `could not verify app instance`, `connection refused`,
-     `connection reset`, `broken pipe`) launches again in the same worktree, in the same pass,
+     `connection reset`, `broken pipe`, or `timed out` in `se`'s own error text, such as
+     `connection timed out` reaching the app) launches again in the same worktree, in the same pass,
      after 5, 10 and 20 s; the create is not repeated. Before each further try the card and the
      settings are read again: if the card left `analyst`, or the autopilot was turned off or
      paused, there is no further try, and `<error>` ends with ` (stopped after try <n>: the card
      moved to <status>)`, `(... : the card is gone)`, `(... : the autopilot was turned off)` or
      `(... : automation was paused)`.
-     A launch that `timed out` (A.1.7 lists it as transient) is never run again: `se` may have
-     started the agent before it was killed, and a second launch would put a second worker in
-     the same checkout. Kanbot reads `se agents list --worktree <path> --output json` instead:
-     the worker found there (by its label, else the first `claude` agent; A.2) is kept, and
-     the start succeeds with its `stable_target_id`. Without one, `<error>` ends with ` (no
-     agent in the worktree; not tried again)`, or ` (its agents cannot be read: <error>; not
+     A launch Kanbot killed at its 60 s timeout (`<error>` is `se layout run failed (signal):
+     timed out`, whatever `se` exited with) is never run again: `se` may have started the agent
+     before it was killed, and a second launch would put a second worker in the same checkout.
+     Kanbot reads `se agents list --worktree <path> --output json` instead: the one running
+     `claude` agent (state `working`, `idle`, `review`, or one waiting for an approval or a
+     permission) whose label starts with the card id is kept, and the start succeeds with its
+     `stable_target_id`. An exited agent of an earlier attempt, a tab with another or no label,
+     or two such agents are never kept: `<error>` then ends with ` (no running agent of this
+     card in the worktree; not tried again)`, or ` (its agents cannot be read: <error>; not
      tried again)` when the list fails.
      When the launch still fails (any other error at once, a transient one after 4 tries in a
      row, then `<error>` ends with ` (4 tries)`), the card moves to `blocked` with `autopilot:
      worktree <path> was created but the worker did not start: <error>`; the row keeps the
      worktree and is released `blocked`. A card a person moved meanwhile stays where it was
-     put (the move expects `analyst`) and its row is released `blocked` all the same. It is
+     put (the move expects `analyst`), gets the same text as a plain comment, and its row is
+     released `blocked` all the same. It is
      never retried automatically after that.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
@@ -687,7 +695,7 @@ parts come from variables, not constants:
   agent-kanban never reviewed a PR without green CI, so a conflicting PR, on which GitHub runs no
   checks, or a repo without CI sat in Testing silently). On state `none`, `pending` or `failure`
   the sweep reads the PR head (`gh pr view --json headRefOid,mergeable`; an error or no head
-  says nothing):
+  says nothing; Kanbot T-573: `--json headRefOid,mergeable,baseRefName`):
   - `mergeable == CONFLICTING` -> the auto review is submitted at once, on the conditions of
     `maybe_auto_review` but CI (same `builtin:review-auto` dedupe): the run's conflict step
     merges the base on its merge budget (A.2.3).
@@ -703,6 +711,23 @@ parts come from variables, not constants:
     fix, or click Review & merge to let the review try one)` and record key
     `builtin:review-ci-red-comment` with anchor = head sha: once per head, so a push that stays
     red gets its own comment after its own 600 s.
+  - Red CI and a moved base (T-573): a base-branch fix (a push to `main`) can turn a red PR
+    green, but re-running its checks would test the old base again. On every sweep where the
+    head has been `failure` for 600 s, the sweep reads the base branch's commit (`gh api
+    repos/<o/r>/git/ref/heads/<baseRefName>`, `object.sha`; no base name, an error or no sha
+    -> nothing). Key `builtin:review-ci-red-base`, anchor = that sha: the first one seen is only
+    recorded. Each later sha not seen yet is recorded and the PR branch is updated once
+    (`gh pr update-branch <url>`, a merge commit, never a rebase). Then the card gets the comment
+    `review: CI is failing and <base> moved to <sha7>: merged it into the PR branch, so CI
+    runs again on the new base`, or, when the update fails, `review: CI is failing and <base>
+    moved to <sha7>, but the PR branch could not be updated: <gh error>`. The new head's CI
+    is watched as usual and a green head starts the auto review. Any state other than
+    `failure` (and an unread one aside) drops the card's `builtin:review-ci-red-base` rows:
+    the next red wait compares with the base it sees then. So does a new stay in Testing
+    (T-575): rows recorded before the card's `moved_at` are dropped before the base is
+    compared, so a card that left Testing red and came back red only records its base. Each
+    GitHub sweep first deletes the `builtin:review-ci-red-base` rows of every card not in
+    `testing` or archived (done, back to work, gone).
   - `pending` for 1800 s on the same head -> comment `review: waiting, CI still pending after 30
     min: <names of the checks in bucket pending, ", " joined> (re-run it on GitHub, or click
     Review & merge)`, key `builtin:review-ci-pending-comment`, once per head.
@@ -775,7 +800,8 @@ parts come from variables, not constants:
   with pid and `proc_start` (`ps -o lstart=`).
 - Finish: exit code 75 (EX_TEMPFAIL) or spawn failure => `runs -= 1` (not counted); store
   `last_rc`; delete the job row; keep the last 20 in `history`; drain the queue; publish live
-  `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`.
+  `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`. (Kanbot) The same
+  transaction notes an `auto` run that ended with exit 75 or a crash for its retry (A.2.8).
 - Restart (`restore`): running rows are re-attached only if the pid is alive AND proc_start
   matches; the watcher polls `kill(pid,0)` every 2 s. A running row whose process is gone is
   queued again once when its card is still in `testing` and not archived: the row becomes
@@ -851,7 +877,12 @@ start():
    branch <head> is missing on the remote: check the PR (closed with its branch deleted, or the
    wrong PR linked), re-link it, then move the card to Testing`. Git env: identity `GIT_AUTHOR/COMMITTER_NAME|EMAIL` from
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
-   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`.
+   `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) `GH_TOKEN` (the
+   `KANBAN_GH_USER` token read at start) only on the calls that reach `origin`: every `git
+   fetch origin ...` and `git push origin HEAD:<head>`, so gh's credential helper (`gh auth
+   git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
+   account. Every other git call and the dependency installs get none: the installs run the
+   PR's lifecycle scripts (A.2.11, child environment). The push's own hooks still run with it.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -881,7 +912,14 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    databaseId,conclusion,headSha` and `gh run rerun <id> --failed -R <o/r>` for runs with
    `headSha==PR head` and conclusion in {failure,cancelled,timed_out}; then wait up to
    RERUN_GRACE_SEC=120 s polling every 30 s; still failing => return failure. `success` or `none`
-   returns. Kanbot (T-557): a job still queued with no runner is the same outage. While CI is
+   returns. Kanbot (T-565): GitHub runs no `pull_request` checks on a conflicting PR, so a PR
+   that starts conflicting while the run waits (the base moved) would wait 30 min for checks
+   that never come. Each poll's fresh PR (no extra call) is read for that: with the PR head equal
+   to the local sha, when the state is `pending` (no checks after checks were seen, or pending
+   checks) or `none` and `mergeable` is `CONFLICTING`, the wait ends at once and the loop takes
+   step 2's merge round on the merge budget (taken even if the next read of `mergeable` is
+   stale, as for a conflict at merge time), then waits for the new head's CI. `UNKNOWN` (GitHub
+   still computing) keeps waiting. Kanbot (T-557): a job still queued with no runner is the same outage. While CI is
    `pending` (so every other check is done or pending too), the run notes when it first saw
    each pending check pending. Once every pending check has been pending for
    `QUEUED_NO_RUNNER_SEC=600` s, links an Actions job, and `gh api repos/<o/r>/actions/jobs/<job>`
@@ -1024,8 +1062,9 @@ crashed: <e>`, exit 1. (Kanbot) An unexpected error that is a network error (bel
 (Kanbot) Network errors of the review's `gh` calls: stderr matching (case-insens.) `tls handshake
 timeout`, `i/o timeout`, `operation timed out`, `connection timed out`, `connection reset`,
 `connection refused`, `could not resolve host`, `no such host`, `network is unreachable`,
-`unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout` or
-`5\d\d internal server error`. Every `gh` call of the runner except `gh pr merge` is run again
+`unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout`,
+`5\d\d internal server error`, or gh's offline message `error connecting to <host>` /
+`check your internet connection`. Every `gh` call of the runner except `gh pr merge` is run again
 after 2 s and then 5 s when it fails with one; the board's GitHub sweeps do not retry (they run
 again within a minute).
 
@@ -1036,7 +1075,8 @@ again within a minute).
   stdin devnull, own session, timeout 1800 s (SIGTERM, wait 15 s, SIGKILL -> ClaudeTimeout).
   stdout parsed as one JSON object (`is_error`, `result`, `structured_output`); non-JSON =>
   `{is_error:true,result:<last 300 chars>}`. Env: gh token env + PATH prefixed with tool dirs +
-  git identity.
+  git identity. (Kanbot) Only the review call gets `GH_TOKEN` (its prompt runs `gh pr diff`);
+  the fix call gets none (A.2.11, child environment).
 - Review: `claude -p <review_prompt> --output-format json --json-schema <VERDICT_SCHEMA json> --permission-mode dontAsk --allowedTools Bash Read Grep Glob --disallowedTools "Bash(git push:*)" "Bash(gh pr merge:*)" "Bash(git rebase:*)"`.
   Prompt: `Review pull request <url> for correctness bugs before it is merged. The PR head is checked
   out in the current directory; read the diff with \`gh pr diff <n>\` and read the surrounding code
@@ -1125,7 +1165,8 @@ if no checks ever seen; Kanbot: mode `auto` too, see `_merge`).
   blocked->testing (a retry after a transient failure, A.2.8). Comments: listed above verbatim;
   plus the `automation` actor move to blocked on max_runs, and the server's CI watch comments
   `review: waiting, CI is failing: ...` and `review: waiting, CI still pending after 30 min: ...`
-  (A.2.1).
+  (A.2.1), `review: CI is failing and <base> moved to ...` (A.2.1) and `review: trying again
+  (k of 3) after: ...` / `review: tried again 3 times, ...` (A.2.8).
 - Review never touches Approved/in_progress; mode `auto` never overrides a human's Blocked.
   Modes `review` and `fix` never move the card (A.2.10).
 
@@ -1155,6 +1196,51 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - After 5 retries the card stays blocked, and the comment `review: still failing after
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
+- (Kanbot, T-573) An auto run that ends in Testing. Exit 75 (try again later) is not counted
+  as a run and leaves the card in Testing, and so does a crash that Blocks nothing. The
+  retries above only look at Blocked cards, so such a card would wait for a click.
+  - When a job finishes (A.2.2) in mode `auto` with exit 75 or another nonzero code, and its
+    card is still in `testing` and not archived, the same transaction records `rule_firings`
+    key `builtin:review-again-due`, anchor `<moved_at>|<exit code>`, fired_at = the end. Any
+    other finish of the card's job (exit 0, no code, a spawn failure, another mode) forgets
+    it, along with the head below.
+  - The 60 s sweep (after the A.2.8 retry above; nothing while `automation_paused` is set, and
+    the rows are kept for later) takes each such row. The row is dropped (logged, no comment)
+    when the card is gone, archived, out of `testing`, or moved since (`moved_at` differs: a new
+    stay), when its project's Auto-merge is off, when it has no PR, or when there is no
+    `KANBAN_GH_USER`. While a review job of the card is queued or running, it waits.
+  - Retry k of the stay is the first k in 1..3 with no row `builtin:review-again`, anchor
+    `<moved_at>#<k>`. It is due once the run ended 10, 20, then 40 minutes ago (k = 1, 2, 3).
+    The sweep reads the PR head (`gh pr view --json headRefOid,mergeable,baseRefName`; a `gh`
+    error waits) the first time it sees the row, records it (`builtin:review-again-head`,
+    anchor = head sha), and reads it again when the retry is due. A different head drops the
+    row: the run that failed was for another commit.
+  - Due: in one transaction, check that no `builtin:review-again` `<moved_at>#<k>` row exists
+    and no review job of the card is queued or running (either means another sweep or a click
+    did it: nothing), drop the row, and read `command_runs.last_reviewer`. Then an `auto`
+    review is submitted with that reviewer (no run-budget reset, no `builtin:review-auto`
+    change). Only when that submit queues or starts the review (T-575) does the sweep record
+    `builtin:review-again` `<moved_at>#<k>` and comment (actor `agent:review`) `review: trying
+    again (k of 3) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
+    or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
+    keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
+    retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
+    A retry whose process cannot be spawned (T-577; the job finishes at once, not counted) is
+    not announced, but its slot is used: `builtin:review-again` `<moved_at>#<k>` is recorded,
+    the `builtin:review-again-head` row is put back as it was, and `builtin:review-again-due`
+    is recorded again with anchor `<moved_at>|spawn` and fired_at = that sweep. Retry k+1 is
+    then due after its own delay from the failure, its reason is `the review process could
+    not be started`, and a spawn that keeps failing reaches the give-up below.
+    (T-579) A retry that was queued keeps the `builtin:review-again-head` row while it waits.
+    When the queue later comes to start a queued `auto` review (a retry or not) and its
+    process cannot be spawned, and its card is still in `testing` and not archived,
+    `builtin:review-again-due` is recorded again in the same way (anchor `<moved_at>|spawn`,
+    fired_at = the failure, the head row kept): a retry already announced keeps its slot, and
+    the next retry or the give-up follows, so the card never shows `trying again` with
+    nothing scheduled.
+  - With the 3 retries of the stay spent: comment once per stay (`builtin:review-again-gave-up`,
+    anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
+    click Review & merge to try again`, and drop the row.
 
 ### A.2.9 Recheck of blocked cards (on request: `POST /api/projects/{id}/recheck-blocked`)
 A person asks for it with the Recheck button of the Blocked column. Needs the review queue (503
@@ -1279,6 +1365,13 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   unset or unknown `KANBAN_REVIEWER`, `KANBAN_FIXER` (a non-agent counts as unknown) or
   `KANBAN_REVIEW_FALLBACK` means `claude`, `claude`, `stop`. Model of a provider: the setting,
   else (Claude) `KANBAN_REVIEW_MODEL`, else the default above.
+- Child environment: every program `kanbot review` starts (`gh`, git, the dependency install,
+  `curl`, Claude, Codex, Gemini) has `GH_TOKEN`, `GROQ_API_KEY` and `NVIDIA_API_KEY` removed
+  from the environment it inherits, whether they came from the job or the server. A call sets
+  one only explicitly: `gh` calls, git's `fetch origin` and `push origin` calls (A.2.3 step 7)
+  and Claude's review call get `GH_TOKEN`; every other git call, the dependency installs,
+  Claude's fix call, Codex and Gemini get none. A chat API key reaches `curl` only
+  through its 0600 `-K` config file, never through an environment or a command line.
 - Codex and Gemini get the runner's tool PATH and git identity but no `GH_TOKEN`: they cannot use
   `gh`, so the runner fetches the base branch, takes `git diff --no-color --no-ext-diff
   origin/<base>...HEAD`, writes it to `review-<n>.diff` in the run dir and the prompt points at it. Timeout 1800 s as for Claude (`review: <id> timed
@@ -1300,16 +1393,20 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
     sandbox_workspace_write.network_access=true -o <run dir>/fix-<n>.out [-m <model>] --
     <prompt>`. The `--` keeps a prompt that starts with `-` (a markdown bullet) from being read
     as a flag.
-  - Gemini review: `gemini -p <prompt> --output-format json --approval-mode default
-    --include-directories <run dir> [-m <model>]`; fix: `gemini -p <prompt> --output-format json
-    --approval-mode yolo [-m <model>]`. stdout is `{response, error}`; an `error` is a failure.
+  - Gemini review: `gemini --prompt=<prompt> --output-format json --approval-mode default
+    --include-directories <run dir> [-m <model>]`; fix: `gemini --prompt=<prompt> --output-format
+    json --approval-mode yolo [-m <model>]`. The prompt is one `--prompt=` argument, so a prompt
+    that starts with `-` (a markdown bullet) is never read as flags. stdout is `{response,
+    error}`; an `error` is a failure.
   - cwd = the checkout. A non-zero exit with no reply: `result` = last 300 chars of stderr.
   - A failed run (non-zero exit, or Gemini's `error`) is a limit when its own error says so
     (the usage-limit text, `RESOURCE_EXHAUSTED`, `quota exceeded` or a bare `429`, any case),
-    read only in Gemini's `error` and in stderr's error lines: lines starting with `ERROR`,
-    `Error`, `FATAL` or `Fatal` (after an optional `[timestamp]`) or `[API Error`, and its last
-    non-empty line. The rest of stderr and the reply are the agent's transcript, which may quote
-    the diff or test logs.
+    read only in Gemini's `error` and in stderr's error lines: the CLI's own prefixes, Codex's
+    `ERROR` or `FATAL` (upper case, after an optional `[timestamp]`) and Gemini's `[API Error`
+    and `Error when talking to Gemini API`, and its last non-empty line. The rest of stderr and
+    the reply are the agent's transcript, which may quote the diff or test logs: `error:` and
+    `Error:` lines (compilers, test runners, Node's `Error: Request failed with status code
+    429`) are never read.
 - Fixer Codex or Gemini: the fix prompt is A.2.4's with `Do not commit: leave your changes in
   the working tree; the runner commits them.` in place of the commit instruction. After the call
   the runner first lists the unmerged paths (`git diff --name-only --diff-filter=U`); when `git
@@ -1434,7 +1531,10 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   `merged` (history rows action in comment|move with comment LIKE '✅ merged #%'), `pr_cards`
   (distinct task ids with link type 'pr'), `moved_at`, `projects` (task->project); worker rows
   from `workers` for all projects including archived (every row, so restarted cards count once
-  per start).
+  per start). Kanbot reads moves and merged rows through the B.1.2 indexes (no scan of the
+  whole history), `moved_at` only for cards with an unended worker (the only ones it is used
+  for), and matches workers to their card's project in SQL; each project's rows are parsed once
+  for the per-project table.
 - Metrics (keys in order): `cards_done` (distinct cards with a move to done, exact),
   `workers_started` (worker rows with a parseable `started`, exact), `agent_hours` (sum of
   intervals, 1 decimal), `prs_opened` (cards with a PR link dated at the first move to testing;
@@ -1546,6 +1646,9 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
   - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
     `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
     `review retry: <card>: back to Testing, review submitted`;
+  - phone access (B.7): `phone access: listening on http://<ip:port>`, `phone access: off`,
+    `phone access: a phone paired`, `phone access: phones disconnected (new pairing code)`, and
+    a start failure as a WARN (`phone access: cannot listen on <ip:port>: ...`); never the token;
   - log rotation and every warning or error of the loops.
 - **`review.log`** is the stdout and stderr of every `kanbot review <card> <mode>` job,
   appended. Each line is `<yyyy-mm-ddThh:mm:ssZ> <card> <message>`; a run starts with
@@ -1554,8 +1657,9 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
   `runs/<card>/review-<stamp>/runner.log` keeps the bare messages.
 - A message of several lines (a command's stderr, hook output) gets the prefix on every line.
 - No secrets: before a line is written, GitHub tokens (`ghp_` `gho_` `ghu_` `ghs_` `ghr_`
-  `github_pat_`), Anthropic keys (`sk-ant-`), bearer tokens and the credentials of a URL
-  (`https://user:secret@host`) are replaced by `***`.
+  `github_pat_`), Anthropic keys (`sk-ant-`), bearer tokens, the credentials of a URL
+  (`https://user:secret@host`) and `token=` / `kb_phone=` values (the phone-access pairing
+  code, B.7) are replaced by `***`.
 - **Size:** `kanbot serve` checks every `*.log` file of the log dir at start and every 60 s.
   A file over 5 MiB is copied to `<name>.1` (replacing the previous copy) and emptied in
   place, so each log takes at most about 10 MiB with its copy. Emptying in place keeps the
@@ -1601,7 +1705,8 @@ to_status, comment); index (task_id, ts).
 `project_sources`(project_id PK FK CASCADE, type 'plan_md', config TEXT JSON, last_sync_at NULL,
 created_at). Rows of another type left by an existing database are ignored.
 `rule_firings`(rule_key, task_id FK, anchor, fired_at, PK(rule_key,task_id,anchor)); used only
-by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1).
+by the review auto-merge dedupe and (Kanbot) the CI watch (A.2.1) and the retry of ended auto
+runs (A.2.8).
 `command_runs`(rule_key, task_id FK, runs INT 0, last_started_at, last_rc, PK(rule_key,task_id));
 (Kanbot) `last_reviewer` TEXT NULL (A.2.2).
 `command_jobs`(rule_key, task_id FK, state queued|running, rule_name, ctx JSON, pid, proc_start
@@ -1614,7 +1719,8 @@ source, updated_at). Ephemeral worker status; never written to history.
 INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, input_tokens,
 output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
 num_turns NULL; indexes (task_id), (ts).
-`settings`(key PK, value TEXT: ints as text). `meta`(key PK, value).
+`settings`(key PK, value TEXT: ints as text; Kanbot also keeps `phone_access_enabled` (0/1) and
+`phone_access_token` (hex text) there, B.7). `meta`(key PK, value).
 
 ### B.1.2 Version storage and migration chain
 - Version lives in the `meta` row with key `schema_version` (TEXT int). Every open runs the
@@ -1639,7 +1745,10 @@ num_turns NULL; indexes (task_id), (ts).
   `worker_sync.resumed` (TEXT, added if missing on every open, version stays 14), and the same
   way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0),
   `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
-  defaulted columns only: an older server ignores them.
+  defaulted columns only: an older server ignores them. Also created on every open, version
+  unchanged (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
+  `task_history(action, id)` and the partial `idx_history_merged` on `task_history(id) WHERE
+  comment LIKE '✅ merged #%'`. An older server or agent-kanban simply maintains them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.
   v14 adds tables only, so an older server can still be started on the same file as a rollback.
 
@@ -1676,7 +1785,7 @@ counter is global across projects.
 - SETTINGS_KEYS and defaults: max_workers_total=4, max_workers_per_project=2, max_reviewers=env
   KANBAN_REVIEW_MAX_CONCURRENT (junk→1, clamped 1..20, default 1), max_load=twice the CPU count
   (Kanbot), usage_hold_5h=90, usage_hold_week=98, usage_pace=1 (Kanbot), autopilot_enabled=0, plus
-  `automation_paused`=0 (A.1.1). Stored as text ints; rows not in the table fall back to the
+  `automation_paused`=0 (A.1.1) and `auto_update`=0 (Kanbot). Stored as text ints; rows not in the table fall back to the
   defaults; update is an upsert.
 - MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
   `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
@@ -1801,7 +1910,7 @@ counter is global across projects.
 including archived; saving writes `<data dir>/snapshots/YYYY-MM-DD.json` (indent 2, non-ASCII
 kept as is) and returns the path.
 
-### B.1.11 Maintenance (`kanbot doctor [--db P]`, `kanbot vacuum [--db P]`)
+### B.1.11 Maintenance (`kanbot doctor [--db P]`, `kanbot vacuum [--db P] [--prune-archived-days N]`)
 - DB default: env KANBAN_DB (home expanded) else `<data dir>/tasks.db`. Opens through the store
   first (runs migrations); a missing file → exit "database not found".
 - `doctor` (read-only) JSON: db, size_mb (db + -wal), schema_version,
@@ -1832,6 +1941,17 @@ kept as is) and returns the path.
   `ps`, read-only.
 - `vacuum`: wal_checkpoint(TRUNCATE), VACUUM, checkpoint; prints before_mb/after_mb. Stop the
   server first.
+- `vacuum --prune-archived-days N` (Kanbot, opt-in retention): first, in one transaction, for
+  the cards whose `archived_at` is more than N days before now (compared as text; 0 = every
+  archived card): deletes their `task_history` rows except moves and `✅ merged #` comments,
+  their `workers` rows that are not running and whose worktree is absent, `deleted` or `gone`
+  (a `closed` or `failed` one stays for the cleanup, A.1.7), and their `worker_sync` row unless
+  the card has a running worker. Cards, moves and links stay: the card timeline and the stats'
+  cards finished and PR counts are unchanged; workers started and agent hours lose those
+  workers. The output then gains `pruned: {cards, history, workers, worker_sync}` (row counts;
+  `cards` = cards past the cutoff). Without the option the output is unchanged.
+  An N that reaches back past the earliest representable date (about 96 million days) is an
+  error naming N, exit 1, before the database is opened.
 - Output is JSON, indent 2, non-ASCII kept as is.
 
 ## B.2 HTTP API (default 127.0.0.1:7777)
@@ -1852,7 +1972,8 @@ kept as is) and returns the path.
   board has no auth, so a web page must not reach it.
   - A present `Host` must be a loopback name (`localhost`, `127.0.0.1`, `[::1]`, any port, case
     ignored) or a configured host: the listen host (KANBAN_HOST or `--host`) and the host of
-    KANBAN_URL. A wildcard listen host (`0.0.0.0`, `::`) accepts any `Host`. Otherwise 403
+    KANBAN_URL; on the phone-access LAN listener (B.7), also its LAN address. A wildcard listen
+    host (`0.0.0.0`, `::`) accepts any `Host`. Otherwise 403
     `{"detail": "host not allowed: <Host>"}`. This stops DNS rebinding. No `Host` header passes.
   - On every method but GET/HEAD/OPTIONS, a present `Origin` must have the request's `Host` as its
     host:port (same origin) or be listed in KANBAN_CORS_ORIGINS (trailing slash ignored); otherwise
@@ -1877,7 +1998,9 @@ kept as is) and returns the path.
 
 ### B.2.2 Pages / static
 - `GET /`, `GET /p/{project_id}`, `GET /p/{project_id}/t/{task_id}`, `GET /t/{task_id}` → the same
-  index.html (text/html). The SPA reads location.pathname.
+  index.html (text/html), each `<!-- include partials/NAME.html -->` line replaced by that
+  embedded file (the dialogs' markup), so the page is one document. The SPA reads
+  location.pathname.
 - `GET /static/*` → the embedded static files (`index.html` references `/static/css/*.css` and the
   module entry under `/static/js/`; Sortable at `/static/vendor/Sortable.min.js`; Google Fonts
   load at runtime; an inline script before the body sets `data-theme`/`data-profile` from
@@ -1903,8 +2026,8 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/projects/{id}/source/plan-new | none | 201 `{ok,plan_md,claude_md,source}` | 404; 400 no path; 400 dir missing. Creates `PLAN.md` (template, not overwritten if it exists) in the project dir; writes the CLAUDE.md block (plan_files ["PLAN.md"]; alias = detected or "agent-kanban"); source=plan_md `{file:"PLAN.md",absolute}` |
 | POST /api/projects/{id}/source/plan-local | `{files:[rel...], file?:rel}` | 201 `{ok,imported:{created,skipped},per_file:[{file,created,skipped}],source}` | 404; 400 no path; 400 "specify at least one file in `files`"; 400 file name is claude.md/agents.md (case-insens) `{rel} holds agent instructions, not a plan — pick a plan/backlog file`; 400 outside the project dir `file must be inside project directory: {rel}`; 400 not exists `plan file does not exist: {rel}`. Leading `/` stripped. Imports tasks with actor `plan-import` (quiet actor), updates the CLAUDE.md block listing files, source=plan_md `{files,absolute:[...]}`, sets last_sync_at |
 | POST /api/projects/{id}/connect | `{alias?,actor?}` | connect result (B.3.5): `{mcp_json,alias,db,project_id,dry_run:false,claude_md:[paths]}` | 404; 400 no path; 400 on a bad value or bad JSON (e.g. not a directory, unknown project) |
-| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,usage_hold_5h,usage_hold_week,usage_pace(bool),autopilot_enabled(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored; the `usage_*` keys (Kanbot) are the usage gate of A.1.6 | |
-| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off; `usage_hold_5h` and `usage_hold_week` 0..100, 0 = off), autopilot_enabled and usage_pace strict bool | same as GET | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap, `max_load` or a `usage_*` key changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle or a `usage_*` change publishes `autopilot` |
+| GET /api/settings | | `{max_workers_total,max_workers_per_project,max_reviewers,max_load,usage_hold_5h,usage_hold_week,usage_pace(bool),autopilot_enabled(bool),auto_update(bool)}`; `max_load` (Kanbot) is the limit in force, the default when none is stored; the `usage_*` keys (Kanbot) are the usage gate of A.1.6; `auto_update` (Kanbot) turns on the update tick's automatic update (GET /api/system/update) | |
+| PATCH /api/settings | any of those, ints 1..20 strict (`max_load` 0..1000, 0 = off; `usage_hold_5h` and `usage_hold_week` 0..100, 0 = off), autopilot_enabled, usage_pace and auto_update strict bool | same as GET; 403 `only a person can update kanbot from the board` when the body has `auto_update` and the actor is not `KANBAN_ACTOR` (as POST /api/system/update), nothing saved | max_reviewers → apply the new reviewer limit to the queue; autopilot turned on, a cap, `max_load` or a `usage_*` key changed → run the dispatcher; a new `max_load` re-reads the load at once (A.1.6); a toggle or a `usage_*` change publishes `autopilot` |
 | GET /api/settings/review, PATCH /api/settings/review | (Kanbot) see A.2.11 | | 400 texts in A.2.11 |
 | GET /api/usage | | the usage gate (A.1.6) as `GET /api/agents` shows it in `usage` | Kanbot only; reads the usage first when the last read is 5 min old or more |
 | GET /api/agents | | `{workers[...],jobs[],counts{...}}` (A.3.1) | |
@@ -1938,10 +2061,15 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/automation/pause | `{paused?=true}` | `{ok:true,paused}` | stores `settings.automation_paused` (0/1) |
 | GET /api/system/claude-auth-status | | `{available:false,reason:"claude binary not found"}` or `{available:true,loggedIn,authMethod,apiProvider,binary}`; on timeout `{available:true,loggedIn:false,reason:"timeout"}`; bad JSON `{..., reason:"unparseable", raw:<200 chars>}` | runs `<claude> auth status` (10 s timeout), parses the stdout JSON |
 | POST /api/system/claude-auth-login | | `{ok,pid,log,note}` | 404 binary missing; spawns `<claude> auth login --claudeai`, stdout+stderr to `<data dir>/logs/claude-auth-login.log`, returns immediately |
-| GET /api/system/update | | `{version,started_at,method,source,state,exit_code,log,log_tail}` (Kanbot): method `checkout` (source = the checkout path) or `release` (source `GitHub Releases`); started_at = when this server started; state `idle` (none started by this server) \| `running` \| `done` (exited 0 without a restart) \| `failed`; exit_code null while running or idle, or when a signal ended it; log_tail = last 20 lines of `<data dir>/logs/kanbot-update.log` | read-only |
-| POST /api/system/update | none | `{ok,pid,log,method,source}` (Kanbot) | 403 `only a person can update kanbot from the board` when the actor is not `KANBAN_ACTOR` (an `X-Kanban-Actor` header, or the HTTP MCP bridge); 409 `an update is already running`; 409 `<dir> has no scripts/update.sh` or `cannot find the running kanbot binary`; 500 `cannot start the update: ...`. Truncates the log to an `update: started <ts> (<method>, <source>)` line, then spawns `/bin/sh` in its own session (it outlives the restart), output appended to the log, with `KANBOT_INSTALL_DIR` = the running binary's directory and `PATH` widened with `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. Source: `KANBOT_SOURCE_DIR` if set, else the checkout the binary was built from while it still has `.git` and `scripts/update.sh`: runs `scripts/update.sh` there (pull main, build, swap, restart the service); else runs `install.sh` from GitHub (`KANBOT_INSTALL_URL`) and restarts the launchd/systemd service when its file exists. Returns immediately |
+| GET /api/system/update | | `{version,started_at,commit,method,source,behind,behind_checked_at,behind_error,auto_update,held,held_reason,state,exit_code,log,log_tail}` (Kanbot): commit = the commit the running binary was built from (`build.rs`, `git rev-parse HEAD`; null outside a git checkout); method `checkout` (source = the checkout path) or `release` (source `GitHub Releases`); started_at = when this server started; behind = how many commits the source checkout's `origin/main` has that `commit` has not (`git rev-list --count <commit>..<origin/main sha>`, counted again at most every 60 s, never fetching here), null for a release install or when it cannot be counted; behind_checked_at = when the update tick last tried `git fetch --quiet origin main` (null before the first); behind_error = why behind is null (`this build does not know its commit`, a git error) or why the last fetch failed (the count then uses the `origin/main` already there), else null; a git failure never fails the route; auto_update = the setting; held = the update tick will not start an update by itself until the checkout changes or a person clicks Update (the hold below), false when `auto_update` is off (the checkout is then not read) or for a release install; held_reason = `the last update failed and the checkout has not changed since` when held, else null; state `idle` (none started by this server) \| `running` \| `done` (exited 0 without a restart) \| `failed`; exit_code null while running or idle, or when a signal ended it; log_tail = last 20 lines of `<data dir>/logs/kanbot-update.log` | read-only |
+| POST /api/system/update | none | `{ok,pid,log,method,source}` (Kanbot) | 403 `only a person can update kanbot from the board` when the actor is not `KANBAN_ACTOR` (an `X-Kanban-Actor` header, or the HTTP MCP bridge); 409 `an update is already running`; 409 `<dir> has no scripts/update.sh` or `cannot find the running kanbot binary`; 500 `cannot start the update: ...`. Truncates the log to an `update: started <ts> (<method>, <source>)` line (the update tick's own update ends that line with ` by itself`, and appends it to a log whose first line is a person's update instead of truncating it), then spawns `/bin/sh` in its own session (it outlives the restart), output appended to the log, with `KANBOT_INSTALL_DIR` = the running binary's directory and `PATH` widened with `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. Source: `KANBOT_SOURCE_DIR` if set, else the checkout the binary was built from while it still has `.git` and `scripts/update.sh`: runs `scripts/update.sh` there (pull main, build, swap, restart the service); else runs `install.sh` from GitHub (`KANBOT_INSTALL_URL`) and restarts the launchd/systemd service when its file exists. Returns immediately. The update tick (`kanbot serve`, every 60 s, first after 60 s; checkout installs only) runs `git -C <checkout> fetch --quiet origin main` at most every 10 min (an attempt counts even when it fails; 20 s timeout), counts `behind` again after a fetch or once the count is 10 min old, then starts this same update by itself (no actor, nothing posted) when all hold: `auto_update` on; automation not paused (`automation_paused`, A.1.1); behind > 0; no update started by this server is running or ended `done` (installed, nothing restarted); no worker in state `running` and no command job (a review, and the merge inside it) in state `running`; 30 min since this server started or last started an update; and, checked only once all of these hold (it reads the checkout), no hold: the last update started by this server (by itself or by a person) did not fail, unless its failure was the network's (one of the failure lines among the last 20 lines after the log's last `update: started` header matches the network-error patterns of A.4 or git's and cargo's own: `spurious network error`, `Timeout was reached`, `Couldn't resolve host`, `Couldn't connect to server`, `Failed to connect to <host>`, `Connection closed by <host>`, `SSL connect error`, `Temporary failure in name resolution`, `nodename nor servname`; (T-579) the failure lines are those git, ssh, curl and cargo print about a failure, starting (leading blanks aside) `fatal:`, `error:`, `warning: spurious`, `ssh:`, `curl:`, a curl code `[<n>] `, or OpenSSH's unprefixed `kex_exchange_identification:`, `ssh_exchange_identification:` or `Connection reset by `/`Connection closed by `/`Connection timed out by `, and the line after each cargo `Caused by:`, never a compiler's source snippet (`  |`, `<n> |`), a note or a test's output; such a failure is tried again at the next tick where the rest holds, and an update a signal stopped is never the network's), or unless the source checkout's branch and commit (`git rev-parse --abbrev-ref HEAD`, `git rev-parse HEAD`, read at the first tick after the failure, before any refusal and whether `auto_update` is on or not, once per failure (again only while unreadable); the GET route reads it when nothing has yet; unreadable counts as unchanged) have changed since; merges on `origin/main` alone do not count, and any new start (a click on Update) clears the failure. A refusal is logged at debug level, once per reason until an update starts. The `behind` count kept for reuse is dropped when a fetch ends while it was being counted |
 | POST /api/system/pick-folder | | `{path,cancelled:false}` / `{path:null,cancelled:true[,reason:"timeout"]}` | macOS: `osascript` choose folder (Finder activate); Linux: `zenity --file-selection --directory --title=...` else 501; other 501. 300 s timeout; trailing `/` or `\` trimmed |
 | POST /api/system/pick-file | q: default_location | same shape | macOS only (osascript choose file, types md/markdown/txt, default location arg); else 501 "file picker currently works only on macOS — enter the path manually" |
+| GET /api/phone-access | | `{enabled,url,listening_on,error}` (Kanbot, B.7): url = the pairing URL `http://<lan-ip>:<port>/pair?token=<t>` while the LAN listener runs, else null; listening_on = `<lan-ip>:<port>` or null; error = why phone access cannot run (non-loopback host, port 0), or the last start failure (no LAN address, bind failure), else null | `Cache-Control: no-store`. Loopback listener only: 404 on the LAN listener |
+| GET /api/phone-access/qr.svg | | the pairing URL as an SVG QR code (`image/svg+xml`, `Cache-Control: no-store`) (Kanbot) | 409 `phone access is not listening`. Loopback only |
+| PATCH /api/phone-access | `{enabled: bool}` (strict) | same as GET (Kanbot) | 403 `only a person can change phone access` when the actor is not `KANBAN_ACTOR`; 409 with the reason when the board does not listen on a loopback host with a fixed port (nothing stored). On: a new token (kept if already on), then the LAN listener; a missing address or a bind failure leaves it on with `error` set. Off: closes the LAN listener, ends its WebSocket clients, deletes the token. Loopback only |
+| POST /api/phone-access/rotate | none | same as GET (Kanbot) | Disconnect phones: a new token, paired phones and their WebSocket clients cut off, the listener stays. 403 as PATCH; 409 `phone access is off`. Loopback only |
+| GET /pair | q: token | 303 to `/` with `Set-Cookie: kb_phone=<t>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` (Kanbot, B.7) | LAN listener only (404 on loopback). A bad or missing token: 401 page "This pairing code is no longer valid. Scan the QR code in Kanbot › Settings again." |
 | GET /ws | websocket | see B.2.5 | |
 | /mcp | streamable HTTP | the 16 `kanban_*` tools | see B.2.6 |
 
@@ -2122,15 +2250,16 @@ immediately).
 | Drag-drop | SortableJS; move across/within columns with a target index | POST /api/tasks/{id}/move `{to_status,column_order,expected_from?}` |
 | Quick-add | per-column inline add (Kanbot: sends size "", not sized yet) | POST /api/tasks |
 | Search + filter chips | client-side: text, `prio:*`, `blocked`, `assignee:*`; keys `/ ? n t p \ r Esc` | none |
-| Task modal | edit title/priority/size ("Not sized yet" option)/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; under it (Kanbot) the card's review tokens from `review_usage`, `Review tokens: 15 in · 3.1k out · 230.2k cache · $0.75 (2 calls)` (cache = reads + writes; no cost part when none was reported; hidden before the first call); archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
+| Task modal | status select listing the board's columns (Kanbot: the keyboard way to move a card; a pick with the pointer moves at once, a keyboard change (arrows, type-ahead) is held, outlined dashed, until Enter or leaving the control, and Escape puts the shown status back; a live refresh keeps a held choice, and leaves a focused select alone, while the server status is unchanged; a second commit before the dialog has reloaded (Enter then Tab, a second pick) is dropped and the control shows the card's real status again; the move is the human's move with `expected_from` = the shown status and keeps the dialog open; a 409 is the toast `T-n was moved meanwhile, not moved`); edit title/priority/size ("Not sized yet" option)/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; under it (Kanbot) the card's review tokens from `review_usage`, `Review tokens: 15 in · 3.1k out · 230.2k cache · $0.75 (2 calls)` (cache = reads + writes; no cost part when none was reported; hidden before the first call); archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve, status select `{to_status,expected_from}`); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, auto-refill switch and its minimum (1..50, default 5; a new project sends them in the second PATCH only when not off/5), plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
+| Settings modal | Kanbot: grouped in titled sections, Appearance (profile, dictation language), Agents, Review (reviewer, fixer, fallback, API keys), Usage, Autopilot, Phone access and Maintenance (snapshot, update, auto_update); agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; under the hint `N merged change(s) not running` while `behind` > 0, and the checkbox auto_update "Update automatically when idle" (saved at once, a refused save puts it back with an error toast); Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
 | Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); under it, when `usage.forecast.five_hour` is set, the forecast line `forecast: 78% at reset 20:30 (hold 90%) · burn 14%/h · cap 3 of 4` (`, hit at HH:MM` inside the parentheses when `hold_at` is set; the burn whole from 10 %/h, else one decimal; no cap part while `usage_pace` is off; `· week 60% at reset Fri 00:00 (hold 98%)` when `bound` is `weekly`) and a 240x40 SVG sparkline of the 5-hour window (x from the window's start to its reset, y 0..max(100, forecast)): the readings, a dashed line from the last reading to the forecast at the reset, and a dashed hold line; while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the agent cap is below the total) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl; Kanbot: a "Review tokens by card, last 24 h" table from `review_tokens` (card id linking to `/t/{id}` and title, calls, in, out, cache, cost or `—`; `No review calls in the last 24 h` when empty), whatever the period | GET /api/stats?project=&tz= |
-| Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause |
+| Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot; Kanbot: a button `N merged change(s) not running — Update` while `behind` > 0 (read on load, then every 5 min; hidden when 0 or unknown), a click opens Settings | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause; GET /api/system/update |
 | Live | WebSocket /ws (B.2.5) | GET /ws |
+| Keyboard (Kanbot) | cards are buttons (Tab, Enter or Space opens the card) and column titles too (Enter or Space collapses or expands, `aria-expanded`); a re-render keeps focus on the same card or column title; every dialog traps Tab and Shift+Tab inside it (the top one when two are open), takes focus on open and gives it back to what opened it on close | none |
 | Misc | middle-click horizontal pan, toast, error format `HTTP {status}: {body text}` (the UI string-matches "HTTP 404") | |
 - `api()` helper: `fetch(path,{method, headers:{Content-Type:application/json}, body: JSON})`; a
   non-OK response throws `Error("HTTP <status>: <body text>")`; 204 → null. The UI never sends
@@ -2139,7 +2268,8 @@ immediately).
 - localStorage keys: kb.sidebar, kb.collapsedCols, kb.expandedCols, kb.archiveOpen, kb.theme,
   kb.profile, kb.lastProject, kb.statsPeriod, kb.dictationLang.
 - index.html: one inline script (theme/profile pre-apply), modal ids: modal, new-modal,
-  stats-modal, agents-modal, settings-modal, proj-modal; loads Sortable from
+  stats-modal, agents-modal, settings-modal, proj-modal (their markup in `static/partials/`,
+  inlined by the server); loads Sortable from
   `/static/vendor/Sortable.min.js` (global script) then the module entry (`<script
   type="module">`).
 
@@ -2147,18 +2277,22 @@ immediately).
 Modules under `/static/js/`, entry `main.js`; Sortable stays a global script before it.
 1. `core.js`: `$`, `$$`, `escapeHTML`, `api`, `toast`, constants (STATUS_TITLE, LS keys), the
    `state` object, localStorage helpers (`_loadJSON`, `saveCollapsed`), time helpers (`localTime`,
-   `ageLabel`, `elapsed*`), `httpErrorMessage`, `safeUrl`, and a tiny event bus.
+   `ageLabel`, `elapsed*`), `httpErrorMessage`, `safeUrl`, the dialogs' focus trap (`trapFocus`,
+   `releaseFocus`), and a tiny event bus.
 2. `router.js`: `parseRoute`, `parseTaskRoute`, `navigateTo`, popstate wiring.
 3. `sidebar.js`: renderSidebar, project rows, needs-me and running badges, sidebar toggle,
    `loadProjects`.
 4. `board.js`: render, cardEl, chips (agent/prio/queued), column collapse, scroll save/restore,
    task counts, loadBoard/catchUpBoard, Sortable drag-drop (`handleDrop`), quick-add, archived
-   toggle.
+   toggle. `board-keys.js`: keyboard activation of cards and column titles, focus kept across a
+   re-render.
 5. `filters.js`: search, filter chips, `matchesFilters`/`applyFilters`, keyboard shortcuts,
    middle-click pan.
 6. `task-modal.js`: open/reload/close, section painting with fetch sequencing, save, links,
    comment, history render, archive, approve, copy link, worker panel, field fit.
    `worker-log.js`: the worker log section and its pure helpers (entry line, summary).
+   `status-control.js`: the status select's pure helpers (options, what its events do, when a
+   refresh leaves it alone, the move itself, one at a time).
 7. `review.js`: review split button, auto-merge toggle, queued chips, `refreshOpenReview`;
    `review-menu.js`: its pure helpers (which actions are enabled, the request body, the fix
    brief pre-fill).
@@ -2174,6 +2308,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
     picker.
 11. `settings.js`: settings modal, agent limits, autopilot status and Run now, snapshot, profile,
     theme toggle. `update.js`: Settings › Update (arm, start, watch) and its pure helpers.
+    `phone.js`: Settings › Phone access (switch, QR code, Disconnect phones) and its pure helpers.
 12. `agents.js`: agents panel + `loadAgents`/elapsed clock, merged with `stats.js` (statistics modal
     and SVG chart) and the header status bar (Claude auth indicator, automation pause banner,
     theme/profile apply) where it fits; `live.js`: WebSocket, debounce schedulers
@@ -2183,6 +2318,8 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
   handlers are registered in `main.js` instead of cross-importing, to avoid circular imports
   (board ↔ task-modal ↔ live).
 - CSS lives in area files under `/static/css/`, linked from `index.html` in a fixed order.
+  Kanbot: `dialogs.css`, linked last, gives every popup a dark surface in the theme style's
+  colours in the dark theme (the light theme keeps white sheets) and lays out Settings.
 - Serve index.html, CSS, JS modules and Sortable with the correct MIME types (`text/javascript`
   for modules); `?v=` query strings are cache-busters; Google Fonts load from the CDN at runtime.
 
@@ -2200,3 +2337,63 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
 - Attachment storage layout and magic-byte sniffing; plan parser rules; `doctor` and `vacuum`.
 - OS-specific bits ported or answered with 501: osascript/zenity pickers, `claude` binary
   discovery, `ps -o lstart=` process identity.
+
+## B.7 Phone access (Kanbot)
+
+Look at and steer the board from a phone on the home network, with nothing to install: turn
+on Settings › Phone access on the Mac, scan the QR code with the phone camera, and the phone
+browser opens the board, already paired. Home network only: no internet exposure, no TLS, no
+user accounts, one shared token. Off by default.
+
+- **Two listeners, auth by listener.** The loopback listener (`KANBAN_HOST`/`--host`, default
+  `127.0.0.1:7777`) is unchanged and never asks for a token: the Mac browser, `kanbot mcp`
+  (stdio, a separate process), workers, the review runner, scripts and curl work as before.
+  While phone access is on, a second listener serves the same routes on this machine's LAN
+  IPv4 address at the same port (for example `192.168.1.20:7777`), and every request on it
+  must carry the token. The listener decides, not the peer address, so nothing can make a LAN
+  request look local.
+- **Hosts and ports.** Only a loopback board host counts (`127.0.0.1`, `localhost`, `::1`).
+  Any other host (`0.0.0.0`, a LAN IP) or port 0 makes phone access refuse to turn on (409,
+  with the reason in Settings and in `error`).
+- **LAN address.** The source address the OS picks for the default route (a connected UDP
+  socket, no packet sent), else for the private ranges; IPv4, not loopback, link-local,
+  broadcast or multicast. It is read when phone access is turned on and when `kanbot serve`
+  starts; a network change needs a toggle or a restart. None found: `error` = `no
+  home-network (IPv4) address found: is this computer on Wi-Fi?`.
+- **Token.** 32 bytes from the OS random generator, hex, stored as `settings.phone_access_token`
+  with `settings.phone_access_enabled` = 1. A new token each time phone access is turned on;
+  turning it off deletes it, so every phone has to scan again. Disconnect phones
+  (`POST /api/phone-access/rotate`) replaces it without turning phone access off. A restart
+  keeps the stored token. Accepted as the cookie `kb_phone` (set by `/pair`) or as
+  `Authorization: Bearer <token>`, compared in constant time.
+- **Pairing.** `GET /pair?token=<t>` on the LAN listener: a valid token sets
+  `kb_phone=<t>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` and answers 303 to `/`
+  (with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`), so the token does not stay
+  in the address bar. A bad or missing token answers the 401 page "This pairing code is no
+  longer valid. Scan the QR code in Kanbot › Settings again."
+- **Every other LAN request** without a valid token answers 401 (`WWW-Authenticate: Bearer
+  realm="kanbot"`, `Cache-Control: no-store`): a request that accepts `text/html` gets that
+  page, anything else `{"detail": "<the same text>"}`. `/ws` is checked before the upgrade.
+  The Host and Origin guard (B.2.1) still runs, with the LAN address allowed as `Host`.
+- **What a paired phone may do: everything the Mac browser can**, including Update Kanbot,
+  the Claude login, project connect, source and plan import, `/mcp` and `/api/_kick`. It is the
+  same person: requests without `X-Kanban-Actor` resolve to `KANBAN_ACTOR` (`user`), history
+  rows say so, and human-only guards treat it as a person. The only routes the LAN listener
+  refuses are `/api/phone-access*` (404), so the token and the QR code are never served over
+  the network and a phone cannot turn phone access off or rotate the token.
+- **Consequence:** a paired phone, or anyone holding its `kb_phone` cookie or the QR code, has
+  the same power as the Mac browser, including updating and restarting Kanbot. The remedy is
+  Disconnect phones or turning phone access off.
+- **Turning it off** closes the LAN listener at once, ends its WebSocket clients and deletes
+  the token; a connection the listener had already accepted is refused from then on, since no
+  token is valid. Disconnect phones ends the LAN WebSocket clients too.
+- **Start.** When `kanbot serve` starts with phone access on, the LAN listener starts with the
+  stored token (a new one if none is stored). A failure (no address, bind error, non-loopback
+  host) is logged and shown in Settings, never retried; the loopback board starts anyway.
+- **Agents.** `PATCH /api/phone-access` and `POST /api/phone-access/rotate` answer 403 `only a
+  person can change phone access` when the actor is not `KANBAN_ACTOR` (an `X-Kanban-Actor`
+  header, or the HTTP MCP bridge), like Update Kanbot.
+- **macOS firewall.** When the application firewall is on, macOS asks once whether `kanbot`
+  may accept incoming network connections; the Settings note says to allow it.
+- **Limits.** Plain `http://` on a LAN address is not a secure context, so dictation (B.5.1)
+  does not work on the phone. The phone UI is the existing narrow layout (≤ 768 px).

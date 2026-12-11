@@ -18,9 +18,11 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde_json::Value;
 
-use super::auto::AutoStart;
+use super::auto::{AutoStart, UNREAD};
 use super::queue::ReviewService;
-use super::red_ci::{RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment};
+use super::red_ci::{
+    RED_BASE_KEY, RED_SAID_KEY, RED_SEEN_KEY, RED_WAIT_SECS, failing_names, red_ci_comment,
+};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::time::parse_iso;
 use crate::ext::gh::Gh;
@@ -116,6 +118,21 @@ fn say_once(
 }
 
 impl ReviewService {
+    /// The sweep read `state` for the card's PR, before anything else uses it: CI that reads
+    /// anything but red (an unread one aside) ends the red wait, so the base it waited on is
+    /// no longer the one to compare with. Never fails.
+    pub(super) fn forget_red_base(&self, task_id: &str, state: &str) {
+        if state == "failure" || state == UNREAD {
+            return;
+        }
+        let cleared = self
+            .store
+            .write(|tx| command_ops::clear_firings(tx, RED_BASE_KEY, task_id, None));
+        if let Err(e) = cleared {
+            tracing::warn!("CI watch of {task_id}: could not drop the red base: {e}");
+        }
+    }
+
     /// The sweep read `state` (with `checks`) for the card's PR and started no review. `true`
     /// when this started one. Never fails.
     pub(super) fn watch_pr(
@@ -173,9 +190,9 @@ impl ReviewService {
             tracing::info!("review: {task_id}: PR conflicts with its base, auto review");
             return self.start_or_say(task_id, url, sha, REFUSED_CONFLICT);
         }
-        let (waited, said) = self.store.write(|tx| {
+        let (waited, said, red) = self.store.write(|tx| {
             let Some(age) = seen_for(tx, key, task_id, sha, now)? else {
-                return Ok((false, false));
+                return Ok((false, false, false));
             };
             let said = match state {
                 "failure" if age >= RED_WAIT_SECS => {
@@ -188,10 +205,14 @@ impl ReviewService {
                 }
                 _ => false,
             };
-            Ok((state == "none" && age >= NONE_WAIT_SECS, said))
+            let red = state == "failure" && age >= RED_WAIT_SECS;
+            Ok((state == "none" && age >= NONE_WAIT_SECS, said, red))
         })?;
         if said {
             tracing::info!("review: {task_id}: CI {state} on {sha}, waiting comment posted");
+        }
+        if red {
+            self.recheck_red_base(gh, task_id, url, &head.base)?;
         }
         if waited {
             tracing::info!("review: {task_id}: no checks on {sha}, auto review");

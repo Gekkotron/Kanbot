@@ -226,7 +226,7 @@ fn a_spawn_failure_finishes_the_job_without_counting() {
     let fx = Fx::new();
     fx.card("T-1");
     fx.fake.missing("/opt/kanbot");
-    assert_eq!(fx.submit("T-1"), Submitted::Started);
+    assert_eq!(fx.submit("T-1"), Submitted::SpawnFailed);
     assert!(fx.jobs().is_empty());
     assert_eq!(fx.runs("T-1"), 0);
     assert_eq!(fx.svc.status()["finished"][0]["task_id"], "T-1");

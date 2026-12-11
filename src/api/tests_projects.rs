@@ -303,7 +303,8 @@ async fn settings_get_and_patch() {
             "usage_hold_5h",
             "usage_hold_week",
             "usage_pace",
-            "autopilot_enabled"
+            "autopilot_enabled",
+            "auto_update"
         ]
     );
     assert_eq!(

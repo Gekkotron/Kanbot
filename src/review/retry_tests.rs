@@ -2,6 +2,7 @@ use chrono::Duration;
 
 use super::*;
 use crate::domain::time::parse_iso;
+use crate::review::AUTO_KEY;
 use crate::review::fixture::Fx;
 
 const TIMEOUT: &str = "review: claude timed out";

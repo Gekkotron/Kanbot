@@ -277,9 +277,60 @@ fn se_is_still_down_only_when_the_probe_fails_with_a_transport_error() {
 #[test]
 fn only_a_call_that_ran_out_of_time_is_a_timeout() {
     assert!(is_timeout("se layout run failed (signal): timed out"));
-    assert!(is_timeout("se layout run failed (1): Operation Timed Out"));
+    // `se` itself saying something timed out did not start anything: transient, retried.
+    for own in [
+        "se layout run failed (1): Operation Timed Out",
+        "se layout run failed (4): connection timed out",
+        "se layout run failed (4): timed out",
+    ] {
+        assert!(!is_timeout(own), "{own}");
+        assert!(is_transient(own), "{own}");
+    }
     assert!(!is_timeout(
         "se layout run failed (4): could not configure socket: Invalid argument (os error 22)"
     ));
     assert!(!is_timeout("se layout run failed (1): connection reset"));
+}
+
+#[test]
+fn kanbots_own_kill_reads_as_a_timeout_whatever_the_exit_code() {
+    for code in [None, Some(143)] {
+        let fake = FakeCmd::new();
+        fake.on(
+            "/bin/se layout run",
+            CmdOutput {
+                code,
+                stderr: "connection refused".into(),
+                timed_out: true,
+                ..Default::default()
+            },
+        );
+        let se = Se::new(&fake, Path::new("/bin/se"));
+        let err = se.layout_run_tabs("/wt", None, "T-1 x", "go").unwrap_err();
+        assert_eq!(err, "se layout run failed (signal): timed out", "{code:?}");
+        assert!(is_timeout(&err));
+    }
+}
+
+#[test]
+fn agents_lists_every_agent_of_a_worktree() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "/bin/se agents list",
+        CmdOutput::ok(r#"{"response":{"agents":[{"state":"exited","provider_key":"claude"},{"state":"idle","provider_key":"claude"}]}}"#),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    let all = se.agents("/wt").unwrap().unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].state, "exited");
+    let gone = FakeCmd::new();
+    gone.on(
+        "/bin/se agents list",
+        CmdOutput {
+            code: Some(1),
+            stdout: r#"{"error":{"code":"not_found"}}"#.into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(Se::new(&gone, Path::new("/bin/se")).agents("/wt"), Ok(None));
 }

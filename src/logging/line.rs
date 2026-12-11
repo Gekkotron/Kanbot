@@ -49,14 +49,18 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 });
 static URL_CREDENTIALS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"://[^/\s:@]+:[^/\s@]+@").expect("url credentials pattern"));
+static PARAM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\b((?:token|kb_phone)=)[^\s&;"'#]+"#).expect("token parameter pattern")
+});
 static BEARER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=\-]+").expect("bearer pattern"));
 
-/// The text with GitHub and Anthropic tokens, bearer tokens and the credentials of a URL
-/// replaced by `***`.
+/// The text with GitHub and Anthropic tokens, bearer tokens, the credentials of a URL and
+/// `token=` / `kb_phone=` values (the phone-access pairing code) replaced by `***`.
 pub fn redact(text: &str) -> String {
     let text = TOKEN.replace_all(text, MASK);
     let text = URL_CREDENTIALS.replace_all(&text, format!("://{MASK}@"));
+    let text = PARAM.replace_all(&text, format!("${{1}}{MASK}"));
     BEARER
         .replace_all(&text, format!("${{1}}{MASK}"))
         .into_owned()

@@ -19,6 +19,10 @@ use crate::store::{OpenMode, Store, StoreError};
 
 #[path = "maintenance_stale.rs"]
 pub mod stale;
+#[path = "maintenance_vacuum.rs"]
+pub mod vacuum;
+
+pub use vacuum::{VacuumReport, vacuum, vacuum_with};
 
 /// Identical automation rows closer together than this are spam.
 const SPAM_WINDOW_SECS: i64 = 5 * 60;
@@ -27,6 +31,11 @@ const SPAM_WINDOW_SECS: i64 = 5 * 60;
 pub enum MaintenanceError {
     #[error("database not found: {}", .0.display())]
     NotFound(PathBuf),
+    #[error(
+        "--prune-archived-days {0} reaches back past the earliest date Kanbot handles; \
+         use a smaller number of days"
+    )]
+    PruneDaysOutOfRange(u32),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -49,12 +58,6 @@ pub struct DoctorReport {
     pub largest_histories: Map<String, Value>,
     pub problems: Vec<Problem>,
     pub notes: Vec<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
-pub struct VacuumReport {
-    pub before_mb: f64,
-    pub after_mb: f64,
 }
 
 /// Open through the store first, so an older database is migrated before it is read.
@@ -147,27 +150,6 @@ pub fn doctor_with(
         }
     }
     Ok(report)
-}
-
-/// Checkpoint the WAL, `VACUUM`, checkpoint again; sizes of the main file before and
-/// after. Stop the server first.
-pub fn vacuum(db: &Path) -> Result<VacuumReport> {
-    let store = open(db)?;
-    let before = file_size(db);
-    store.read(|c| {
-        checkpoint(c)?;
-        c.execute_batch("VACUUM")?;
-        checkpoint(c)
-    })?;
-    Ok(VacuumReport {
-        before_mb: round1(before as f64 / 1_048_576.0),
-        after_mb: round1(file_size(db) as f64 / 1_048_576.0),
-    })
-}
-
-fn checkpoint(c: &Connection) -> crate::store::Result<()> {
-    c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    Ok(())
 }
 
 /// Repeated automation `update`/`comment` rows: same action and comment as an earlier
@@ -397,3 +379,6 @@ fn most_common<'a>(items: impl Iterator<Item = &'a str>, n: usize) -> Vec<(&'a s
 #[cfg(test)]
 #[path = "maintenance_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "maintenance_vacuum_tests.rs"]
+mod vacuum_tests;

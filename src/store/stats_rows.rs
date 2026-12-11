@@ -3,19 +3,31 @@
 use rusqlite::Connection;
 
 use super::Result;
-use super::workers;
-use crate::domain::worker::WorkerState;
 use crate::stats::{Merged, Move, Rows, Slot};
 
-/// Every history move, the `✅ merged #N` comments, the cards with a PR link and each
-/// card's last move time; and every worker row (archived projects included, so a card
-/// restarted twice counts twice) whose card is in the row's own project.
+/// Every move, oldest first (through `idx_history_action`).
+pub(crate) const MOVES: &str = "SELECT h.task_id, t.project_id, h.ts, COALESCE(h.to_status, '') \
+     FROM task_history h JOIN tasks t ON t.id = h.task_id WHERE h.action = 'move' ORDER BY h.id";
+/// The `✅ merged #N` comments, oldest first. The unary `+` keeps the planner on the partial
+/// index `idx_history_merged`, so the comments are not read one by one.
+pub(crate) const MERGED: &str = "SELECT h.task_id, t.project_id, h.ts FROM task_history h \
+     JOIN tasks t ON t.id = h.task_id \
+     WHERE h.comment LIKE '✅ merged #%' AND +h.action IN ('comment', 'move') ORDER BY h.id";
+/// Every worker row whose card is in the row's own project (archived projects included,
+/// so a card restarted twice counts twice).
+pub(crate) const SLOTS: &str = "SELECT w.project_id, w.task_id, w.state = 'running', w.started, \
+     w.ended FROM workers w JOIN tasks t ON t.id = w.task_id AND t.project_id = w.project_id \
+     ORDER BY w.id";
+/// The last move time of the cards that have a worker with no recorded end: the only
+/// ones the statistics read it for.
+pub(crate) const MOVED_AT: &str = "SELECT id, moved_at FROM tasks \
+     WHERE id IN (SELECT task_id FROM workers WHERE ended IS NULL)";
+
+/// Every history move, the `✅ merged #N` comments, the cards with a PR link and the last
+/// move time of cards with an unended worker; and every worker row matched to its card.
 pub fn load(conn: &Connection) -> Result<(Rows, Vec<Slot>)> {
     let mut rows = Rows::default();
-    let mut st = conn.prepare(
-        "SELECT h.task_id, t.project_id, h.ts, COALESCE(h.to_status, '') FROM task_history h \
-         JOIN tasks t ON t.id = h.task_id WHERE h.action = 'move' ORDER BY h.id",
-    )?;
+    let mut st = conn.prepare(MOVES)?;
     rows.moves = st
         .query_map([], |r| {
             Ok(Move {
@@ -26,11 +38,7 @@ pub fn load(conn: &Connection) -> Result<(Rows, Vec<Slot>)> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let mut st = conn.prepare(
-        "SELECT h.task_id, t.project_id, h.ts FROM task_history h \
-         JOIN tasks t ON t.id = h.task_id \
-         WHERE h.action IN ('comment', 'move') AND h.comment LIKE '✅ merged #%' ORDER BY h.id",
-    )?;
+    let mut st = conn.prepare(MERGED)?;
     rows.merged = st
         .query_map([], |r| {
             Ok(Merged {
@@ -44,26 +52,22 @@ pub fn load(conn: &Connection) -> Result<(Rows, Vec<Slot>)> {
     rows.pr_cards = st
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut st = conn.prepare("SELECT id, project_id, moved_at FROM tasks")?;
-    let cards: Vec<(String, String, String)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let mut st = conn.prepare(MOVED_AT)?;
+    rows.moved_at = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let project_of: std::collections::HashMap<&str, &str> = cards
-        .iter()
-        .map(|(id, pid, _)| (id.as_str(), pid.as_str()))
-        .collect();
-    let slots = workers::list(conn)?
-        .into_iter()
-        .filter(|w| project_of.get(w.task_id.as_str()) == Some(&w.project_id.as_str()))
-        .map(|w| Slot {
-            project_id: w.project_id,
-            task_id: w.task_id,
-            running: w.state == WorkerState::Running,
-            started: w.started,
-            ended: w.ended,
-        })
-        .collect();
-    rows.moved_at = cards.into_iter().map(|(id, _, at)| (id, at)).collect();
+    let mut st = conn.prepare(SLOTS)?;
+    let slots = st
+        .query_map([], |r| {
+            Ok(Slot {
+                project_id: r.get(0)?,
+                task_id: r.get(1)?,
+                running: r.get(2)?,
+                started: r.get(3)?,
+                ended: r.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     Ok((rows, slots))
 }
 
@@ -110,9 +114,14 @@ mod tests {
         assert_eq!(rows.moves[0].to_status, "testing");
         assert_eq!(rows.merged.len(), 1);
         assert!(rows.pr_cards.contains("T-001"));
+        // Its worker has no recorded end, so its last move time is read.
         assert!(rows.moved_at.contains_key("T-001"));
         assert_eq!(slots.len(), 1);
         assert!(slots[0].running);
         assert_eq!(slots[0].project_id, "default");
     }
 }
+
+#[cfg(test)]
+#[path = "stats_rows_tests.rs"]
+mod big_tests;

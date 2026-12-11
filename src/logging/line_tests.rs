@@ -95,3 +95,29 @@ fn lines_are_redacted() {
         "2026-12-09T08:05:03Z T-1 token ***\n"
     );
 }
+
+#[test]
+fn phone_access_tokens_are_masked() {
+    let t = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let cases = [
+        (
+            format!("GET http://192.168.1.20:7777/pair?token={t} failed"),
+            "GET http://192.168.1.20:7777/pair?token=*** failed".to_string(),
+        ),
+        (
+            format!("cookie: a=1; kb_phone={t}; b=2"),
+            "cookie: a=1; kb_phone=***; b=2".to_string(),
+        ),
+        (
+            format!("Authorization: Bearer {t}"),
+            "Authorization: Bearer ***".to_string(),
+        ),
+        (
+            format!("/pair?x=1&token={t}#top"),
+            "/pair?x=1&token=***#top".to_string(),
+        ),
+    ];
+    for (raw, want) in cases {
+        assert_eq!(redact(&raw), want, "{raw}");
+    }
+}

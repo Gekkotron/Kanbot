@@ -11,6 +11,7 @@ mod coverage;
 mod diff;
 mod mcp;
 mod rest;
+mod routes;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -194,6 +195,11 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/settings.json",
         path: "$.body.usage_pace",
         reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.auto_update",
+        reason: "Kanbot can update itself when idle and behind main",
     },
     Allow {
         fixture: "rest/agents.json",

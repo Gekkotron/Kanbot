@@ -223,10 +223,47 @@ pub fn last_fired(
 }
 
 pub fn record_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
+    record_firing_at(conn, key, task_id, anchor, &now_iso())
+}
+
+/// [`record_firing`] with the time it fired, to put back a row as it was.
+pub fn record_firing_at(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    anchor: &str,
+    at: &str,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO rule_firings (rule_key, task_id, anchor, fired_at) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT(rule_key, task_id, anchor) DO UPDATE SET fired_at=excluded.fired_at",
-        params![key, task_id, anchor, now_iso()],
+        params![key, task_id, anchor, at],
+    )?;
+    Ok(())
+}
+
+/// Every `(task_id, anchor, fired_at)` recorded under `key`, oldest first; `task_id` limits
+/// it to one card.
+pub fn firings(
+    conn: &Connection,
+    key: &str,
+    task_id: Option<&str>,
+) -> Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, anchor, fired_at FROM rule_firings WHERE rule_key=?1 \
+         AND (?2 IS NULL OR task_id=?2) ORDER BY fired_at, task_id, anchor",
+    )?;
+    let rows = stmt.query_map(params![key, task_id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Forget the episode `key` recorded on the card at `anchor`.
+pub fn forget_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM rule_firings WHERE rule_key=?1 AND task_id=?2 AND anchor=?3",
+        params![key, task_id, anchor],
     )?;
     Ok(())
 }
@@ -373,5 +410,7 @@ mod tests {
         s.write(|tx| clear_firings(tx, k, "T-1", None)).unwrap();
         assert!(!fired("T-1", "b"));
         assert!(fired("T-2", "a"));
+        s.write(|tx| forget_firing(tx, k, "T-2", "a")).unwrap();
+        assert!(!fired("T-2", "a"));
     }
 }

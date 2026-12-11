@@ -17,6 +17,7 @@
   backdrop-filter: blur(2px);
 }
 
+.modal__panel:focus { outline: none; }  /* focused on open (focus trap) */
 .modal__panel {
   position: relative;
   width: min(680px, 92vw);
@@ -129,9 +130,10 @@ fieldset.field > legend {
   padding: 8px 10px;
   border: 1px solid var(--card-line);
   border-radius: var(--radius-sm);
-  background: var(--card-bg);
+  background: var(--field-bg);
   color: var(--text);
   resize: vertical;
+  transition: border-color 0.12s, box-shadow 0.12s;
 }
 
 .field input:focus,
@@ -230,6 +232,8 @@ input.field--error {
   padding: 7px 10px;
   border: 1px solid var(--card-line);
   border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text);
   font: inherit;
   font-size: 13px;
 }

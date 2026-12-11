@@ -1,0 +1,189 @@
+  <div class="modal" id="settings-modal" hidden>
+    <div class="modal__backdrop"></div>
+    <div class="modal__panel settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1">
+      <header class="modal__head">
+        <span class="task-id" id="settings-title">Settings</span>
+        <button class="btn btn--icon" data-close-settings aria-label="Close">×</button>
+      </header>
+      <div class="modal__body settings-body">
+        <section class="settings-section" aria-labelledby="s-sec-appearance">
+          <h3 class="settings-section__title" id="s-sec-appearance">Appearance</h3>
+          <div class="field">
+            <label for="s-profile">Theme style</label>
+            <select id="s-profile"></select>
+            <span class="field__hint">Applies immediately. Shortcut: p.</span>
+          </div>
+          <div class="field" id="s-dictation">
+            <label for="s-dictation-lang">Dictation language</label>
+            <select id="s-dictation-lang"></select>
+            <span class="field__hint" id="s-dictation-support"></span>
+            <span class="field__hint">Privacy: the browser recognises the speech, Kanbot never receives the audio. Chrome sends the audio to Google's servers; Safari can recognise speech on this Mac.</span>
+            <div class="field__hint" id="s-dictation-local" hidden><span id="s-dictation-local-text"></span>
+              <button type="button" class="btn btn--ghost" id="btn-dictation-download" hidden>Download</button></div>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="s-sec-agents">
+          <h3 class="settings-section__title" id="s-sec-agents">Agents</h3>
+          <div class="settings-grid">
+            <div class="field">
+              <label for="s-max-total">Workers in total</label>
+              <input type="number" id="s-max-total" min="1" max="20" step="1" />
+            </div>
+            <div class="field">
+              <label for="s-max-per-project">Workers per project (default)</label>
+              <input type="number" id="s-max-per-project" min="1" max="20" step="1" />
+            </div>
+            <div class="field">
+              <label for="s-max-reviewers">Reviews at the same time</label>
+              <input type="number" id="s-max-reviewers" min="1" max="20" step="1" />
+            </div>
+          </div>
+          <span class="field__hint">Lowering a limit doesn't stop running agents; new ones wait until the count drops below it.</span>
+          <div class="field">
+            <label for="s-max-load">Hold new work above load</label>
+            <input type="number" id="s-max-load" min="0" max="1000" step="1" />
+            <span class="field__hint">While the machine's 1-minute load average is above this, new workers and queued reviews wait; running ones go on. 0 turns it off. Default: twice the CPU count.</span>
+          </div>
+        </section>
+        <section class="settings-section" id="s-review" aria-labelledby="s-sec-review">
+          <h3 class="settings-section__title" id="s-sec-review">Review</h3>
+          <div class="settings-grid settings-grid--2">
+            <div class="field">
+              <label for="s-reviewer">Reviewer</label>
+              <select id="s-reviewer"></select>
+            </div>
+            <div class="field">
+              <label for="s-reviewer-model">Model</label>
+              <input type="text" id="s-reviewer-model" list="s-reviewer-models" autocomplete="off" />
+              <datalist id="s-reviewer-models"></datalist>
+            </div>
+            <div class="field">
+              <label for="s-fixer">Fixer</label>
+              <select id="s-fixer"></select>
+            </div>
+            <div class="field">
+              <label for="s-fixer-model">Fixer model</label>
+              <input type="text" id="s-fixer-model" list="s-fixer-models" autocomplete="off" />
+              <datalist id="s-fixer-models"></datalist>
+            </div>
+          </div>
+          <div class="field">
+            <label for="s-fallback">When Codex, Gemini, Groq or NVIDIA cannot review</label>
+            <select id="s-fallback">
+              <option value="stop">Stop and say why</option>
+              <option value="fixer">Review with the fixer</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="s-followup">Findings still open at merge</label>
+            <select id="s-followup">
+              <option value="backlog">File a follow-up card in Backlog</option>
+              <option value="approved">File a follow-up card in Approved</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="s-groq-key">Groq API key</label>
+            <div><input type="password" id="s-groq-key" autocomplete="off" />
+              <button type="button" class="btn btn--ghost" id="btn-groq-clear">Clear</button></div>
+            <span class="field__hint">Get one at <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">console.groq.com/keys</a>. Never shown again once saved.</span>
+          </div>
+          <div class="field">
+            <label for="s-nvidia-key">NVIDIA API key</label>
+            <div><input type="password" id="s-nvidia-key" autocomplete="off" />
+              <button type="button" class="btn btn--ghost" id="btn-nvidia-clear">Clear</button></div>
+            <span class="field__hint">Get one at <a href="https://build.nvidia.com/" target="_blank" rel="noopener noreferrer">build.nvidia.com</a>. Never shown again once saved.</span>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="s-sec-usage">
+          <h3 class="settings-section__title" id="s-sec-usage">Usage</h3>
+          <div class="settings-grid settings-grid--2">
+            <div class="field">
+              <label for="s-usage-hold-5h">Hold new work at 5-hour usage (%)</label>
+              <input type="number" id="s-usage-hold-5h" min="0" max="100" step="1" />
+              <span class="field__hint">0 = off</span>
+            </div>
+            <div class="field">
+              <label for="s-usage-hold-week">Hold new work at weekly usage (%)</label>
+              <input type="number" id="s-usage-hold-week" min="0" max="100" step="1" />
+              <span class="field__hint">0 = off</span>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__check">
+              <input type="checkbox" id="s-usage-pace" />
+              Pace the agents so the usage lands on the hold at the reset
+            </label>
+            <span class="field__hint" id="s-usage-line"></span>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="s-sec-autopilot">
+          <h3 class="settings-section__title" id="s-sec-autopilot">Autopilot</h3>
+          <div class="field" id="s-autopilot">
+            <label class="field__check">
+              <input type="checkbox" id="s-autopilot-enabled" />
+              Run the autopilot
+            </label>
+            <span class="field__hint">Syncs worker status to the cards and starts workers for Approved cards. Needs super.engineering and gh. Applies immediately.</span>
+            <div class="settings-status">
+              <div id="s-autopilot-sync"><strong>Last sync:</strong> <span id="s-autopilot-sync-text">never</span></div>
+              <div id="s-autopilot-dispatch"><strong>Last dispatch:</strong> <span id="s-autopilot-dispatch-text">never</span></div>
+            </div>
+            <div id="s-autopilot-error" class="field__error" hidden></div>
+            <div><button type="button" class="btn btn--ghost" id="btn-autopilot-run" disabled>Run now</button></div>
+          </div>
+        </section>
+        <section class="settings-section" id="s-phone" aria-labelledby="s-sec-phone" hidden>
+          <h3 class="settings-section__title" id="s-sec-phone">Phone access</h3>
+          <div class="field">
+            <label class="field__check">
+              <input type="checkbox" id="s-phone-enabled" />
+              Open the board on a phone (home network only)
+            </label>
+            <span class="field__hint">Applies immediately. Turning it off closes the network listener and every phone has to scan again.</span>
+            <div id="s-phone-on" hidden>
+              <img id="s-phone-qr" class="phone-qr" alt="QR code that pairs a phone with Kanbot" width="240" height="240" />
+              <div class="phone-url">
+                <input type="text" id="s-phone-url" readonly aria-label="Pairing URL" />
+                <button type="button" class="btn btn--ghost" id="btn-phone-copy">Copy</button>
+              </div>
+              <span class="field__hint" id="s-phone-where"></span>
+              <span class="field__hint">Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser. The first time, macOS may ask whether kanbot can accept incoming network connections: allow it.</span>
+              <div><button type="button" class="btn btn--ghost" id="btn-phone-disconnect">Disconnect phones</button></div>
+            </div>
+            <div id="s-phone-error" class="field__error" hidden></div>
+          </div>
+        </section>
+        <section class="settings-section" aria-labelledby="s-sec-maintenance">
+          <h3 class="settings-section__title" id="s-sec-maintenance">Maintenance</h3>
+          <div class="settings-action">
+            <div class="settings-action__text">
+              <span class="settings-action__name">Board</span>
+              <span class="field__hint">Saves the current board to snapshots/.</span>
+            </div>
+            <button type="button" class="btn btn--ghost" id="btn-settings-snapshot">Snapshot board</button>
+          </div>
+          <div class="settings-action" id="s-update">
+            <div class="settings-action__text">
+              <span class="settings-action__name">Kanbot</span>
+              <span class="field__hint" id="s-update-source"></span>
+              <span class="field__hint update-behind" id="s-update-behind" hidden></span>
+              <span class="field__hint update-behind" id="s-update-held" hidden></span>
+              <span class="field__hint" id="s-update-progress" hidden></span>
+            </div>
+            <button type="button" class="btn btn--ghost" id="btn-update">Update Kanbot</button>
+          </div>
+          <div class="field">
+            <label class="field__check">
+              <input type="checkbox" id="s-auto-update" />
+              Update automatically when idle
+            </label>
+            <span class="field__hint">When merged changes are not running, no worker or review runs, and the last update is over 30 min old.</span>
+          </div>
+        </section>
+      </div>
+      <footer class="modal__foot">
+        <button class="btn btn--ghost" data-close-settings>Cancel</button>
+        <button class="btn btn--primary" id="btn-save-settings">Save</button>
+      </footer>
+    </div>
+  </div>

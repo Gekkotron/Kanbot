@@ -2,7 +2,7 @@
 //! (docs/BEHAVIOR.md, A.2.3). Exit codes: 0 handled, 75 try again later (not counted as a
 //! run), 1 crash or usage.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -24,6 +24,7 @@ use crate::ext::codex::Codex;
 use crate::ext::gemini::Gemini;
 use crate::ext::gh::Gh;
 use crate::ext::gh_net::NET_RETRY_PAUSES;
+use crate::ext::no_secrets::NoSecrets;
 use crate::ext::{Cmd, SystemCmd};
 
 /// `<runs dir>/<card>/review-<UTC yyyymmddThhmmssZ>`.
@@ -100,6 +101,22 @@ pub fn run_with(
     card: &str,
     mode: Mode,
 ) -> i32 {
+    let run_dir = run_dir_for(cfg, card);
+    run_in(cfg, cmd, board, card, mode, &run_dir, &RealClock::new())
+}
+
+/// [`run_with`] in `run_dir` with `clock`. Every child runs through [`NoSecrets`]: none
+/// inherits the GitHub token or a chat API key (docs/BEHAVIOR.md, A.2.11).
+pub(super) fn run_in(
+    cfg: &ReviewConfig,
+    cmd: &dyn Cmd,
+    board: &dyn Board,
+    card: &str,
+    mode: Mode,
+    run_dir: &Path,
+    clock: &dyn Clock,
+) -> i32 {
+    let cmd = &NoSecrets(cmd);
     let start_failed = |why: &str| {
         tracing::warn!("review: could not start: {why}");
         board.comment(card, &format!("review: could not start: {why}"));
@@ -114,20 +131,19 @@ pub fn run_with(
         Ok(t) => t,
         Err(e) => return start_failed(&e),
     };
-    let run_dir = run_dir_for(cfg, card);
-    if let Err(e) = std::fs::create_dir_all(&run_dir) {
+    if let Err(e) = std::fs::create_dir_all(run_dir) {
         return start_failed(&format!("cannot create {}: {e}", run_dir.display()));
     }
     let brief = (mode == Mode::Fix)
-        .then(|| take_brief(cfg, card, &run_dir))
+        .then(|| take_brief(cfg, card, run_dir))
         .flatten();
-    let git = ReviewGit::new(cmd, &run_dir, cfg.git_env(Some(&token)));
-    let clock = RealClock::new();
+    // Fetch and push authenticate as `KANBAN_GH_USER`; the install and local git do not.
+    let git = ReviewGit::new(cmd, run_dir, cfg.git_env()).with_token(&token);
     let reviewer_model = cfg.model_for(cfg.reviewer, cfg.reviewer_model_env.as_deref());
     let fixer_model = cfg.model_for(cfg.fixer, cfg.fixer_model_env.as_deref());
     let same = cfg.reviewer == cfg.fixer && reviewer_model == fixer_model;
-    let reviewer = build_agent(cfg.reviewer, reviewer_model, cfg, cmd, &clock, &token);
-    let fixer_own = (!same).then(|| build_agent(cfg.fixer, fixer_model, cfg, cmd, &clock, &token));
+    let reviewer = build_agent(cfg.reviewer, reviewer_model, cfg, cmd, clock, &token);
+    let fixer_own = (!same).then(|| build_agent(cfg.fixer, fixer_model, cfg, cmd, clock, &token));
     let fixer: &dyn Agent = fixer_own.as_deref().unwrap_or(&*reviewer);
     let installer = Installer::default();
     let tools = Tools {
@@ -136,10 +152,10 @@ pub fn run_with(
         git: &git,
         reviewer: &*reviewer,
         fixer,
-        clock: &clock,
+        clock,
         installer: &installer,
     };
-    Run::new(tools, cfg, card, mode, &run_dir)
+    Run::new(tools, cfg, card, mode, run_dir)
         .with_brief(brief)
         .run()
 }
@@ -157,6 +173,10 @@ pub fn run(card: &str, mode: Mode) -> i32 {
     let board = HttpBoard::new(&cfg.board_url);
     run_with(&cfg, &SystemCmd, &board, card, mode)
 }
+
+#[cfg(test)]
+#[path = "secrets_tests.rs"]
+mod secrets_tests;
 
 #[cfg(test)]
 mod tests {

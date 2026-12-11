@@ -148,6 +148,13 @@ impl Fx {
         out
     }
 
+    /// The card as the board reads it.
+    pub fn task(&self, id: &str) -> crate::store::tasks::Task {
+        self.store
+            .read(|c| crate::store::tasks::get_required(c, &self.svc.att_dir, id, Some(0)))
+            .unwrap()
+    }
+
     /// A Testing card with a PR link.
     pub fn pr_card(&self, status: &str) -> String {
         self.store
@@ -187,7 +194,8 @@ impl Fx {
     }
 }
 
-/// `gh pr view --json headRefOid,mergeable` answering head `sha`, mergeable or not.
+/// `gh pr view --json headRefOid,mergeable,...` answering head `sha`, mergeable or not, with
+/// no base branch name.
 pub fn head_json(sha: &str, mergeable: &str) -> CmdOutput {
     CmdOutput::ok(format!(
         r#"{{"headRefOid":"{sha}","mergeable":"{mergeable}"}}"#

@@ -240,3 +240,30 @@ fn a_paused_board_says_why_and_an_auto_reviewed_card_says_nothing() {
     assert!(!watch(&fx, &id, "none", 120));
     assert_eq!(review_comments(&fx, &id).len(), 1);
 }
+
+#[test]
+fn a_sweep_reaching_the_start_while_the_other_one_starts_it_says_nothing() {
+    // T-567: the periodic sweep and `check_github_soon`'s thread both listed the card before
+    // either queued its review. The second one reaches the start while the first is still
+    // between its writes: `ps` runs once the first one's job is in.
+    let fx = Fx::new();
+    let (id, gh) = fx.swept_card(NO_CHECKS, "aaa");
+    gh.head(head_json("aaa", "CONFLICTING"));
+    let svc = std::sync::Arc::downgrade(&fx.svc);
+    let other = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (card, started) = (id.clone(), other.clone());
+    fx.fake.on_fn("ps -o lstart=", move |_| {
+        let mut started = started.lock().unwrap();
+        if let (None, Some(svc)) = (started.as_ref(), svc.upgrade()) {
+            *started = Some(
+                svc.start_or_say(&card, PR, "aaa", REFUSED_CONFLICT)
+                    .unwrap(),
+            );
+        }
+        CmdOutput::ok("")
+    });
+    assert_eq!(sweep(&fx, 0), std::slice::from_ref(&id));
+    assert_eq!(*other.lock().unwrap(), Some(false), "the other sweep ran");
+    assert_eq!(fx.spawned(), auto_review(&id));
+    assert!(review_comments(&fx, &id).is_empty());
+}

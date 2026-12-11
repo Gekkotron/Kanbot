@@ -40,8 +40,9 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
    - board idle RSS under 20 MB and idle CPU near 0: under 1% of one core on average over
      the idle window (`BOARD_MAX_KB`, `BOARD_MAX_CPU_PCT`, `IDLE_SECS`)
    - `kanbot mcp` RSS under 8 MB (`MCP_MAX_KB`)
-   - review runner under 10 MB while it waits on `claude`, not counting the `claude`
-     process it starts (`REVIEW_MAX_KB`; a stub `claude` and `gh` stand in)
+   - review runner under 10 MB at its peak, from its start until it waits on `claude`,
+     not counting the `claude` process it starts (`REVIEW_MAX_KB`; a stub `claude` and
+     `gh` stand in; VmHWM on Linux, the largest of RSS samples every 0.1 s on macOS)
 
 ### Constraints
 
@@ -84,7 +85,18 @@ are out of scope and will not be added:
   is not included. A second one: **Update Kanbot** in Settings (`src/selfupdate/`,
   `/api/system/update`, `static/js/update.js`). It runs the same steps as
   `scripts/update.sh` from a checkout (or `install.sh` from GitHub Releases), detached
-  through `Cmd`, and adds no dependency. There is no background "new version" check.
+  through `Cmd`, and adds no dependency. The only background check is for a checkout
+  install: `git fetch origin main` at most every 10 min, to say how many merged changes
+  the running build lacks and, when the `auto_update` setting is on, to run the same
+  update once nothing runs and automation is not paused (`selfupdate/behind.rs`,
+  `selfupdate/auto.rs`); a failed update waits for the checkout to change or a click
+  (`selfupdate/hold.rs`, shown in Settings), unless the network failed: that one is
+  tried again. The tick notes the checkout once per failure, at its first pass after
+  it; the hold reads it again only once every cheaper check passes.
+  A release install checks nothing.
+  A third: **Phone access** in Settings (`src/phone/`, `/api/phone-access*`, `/pair`,
+  `static/js/phone.js`; see [Listeners](#listeners)). Its one shared token is the only
+  authentication Kanbot has, and only on the LAN listener; there are still no user accounts.
 
 ## Layout
 
@@ -101,13 +113,21 @@ src/
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
   usage.rs                the usage gate: Claude subscription usage holds new work or caps the agents
+  phone/                  phone access: the LAN listener and its token (BEHAVIOR.md B.7)
+    mod.rs                module root
+    control.rs            `PhoneAccess`: the switch, the token, the LAN listener's lifecycle
+    token.rs              token: OS random, hex, constant-time compare, cookie and bearer
+    addr.rs               loopback check, the LAN IPv4 address (default-route source)
+    qr.rs                 the pairing URL as an SVG QR code
   logging/                kanbot.log and review.log (BEHAVIOR.md A.5)
     mod.rs                install the logger for `serve` or `review <card>`
     line.rs               line format: time, level or card, per-line prefix, token masking
     subscriber.rs         the `tracing` subscriber: one line per event
     rotate.rs             copy to `.1` and empty a log over 5 MiB
   stats.rs                pure computation; store/stats_rows.rs reads the facts
-  maintenance.rs          doctor, vacuum
+  stats_parts.rs          stats rows parsed once, whole and per project
+  maintenance.rs          doctor
+  maintenance_vacuum.rs   vacuum, and its --prune-archived-days retention
   maintenance_stale.rs    doctor: stale autopilot and review state
   domain/                 pure, no I/O
     mod.rs                one `parse_*` per value, shared by REST and MCP
@@ -150,6 +170,7 @@ src/
     blockers.rs           `task_blockers`, informational only
     settings.rs           `settings`, with range checks
     snapshot.rs           board snapshots
+    phone.rs              phone access rows in `settings`: switch and token
     agent_status.rs       `task_agent_status`: live worker state, ephemeral
     workers.rs            `workers`: reads, a card's current worker
     worker_ops.rs         autopilot writes to `workers` (launch, release, gone)
@@ -166,6 +187,9 @@ src/
     errors.rs             one error type -> status + `{"detail": ...}`
     actor.rs              `X-Kanban-Actor` and the HTTP-MCP guard
     guard.rs              Host and Origin check (DNS rebinding, cross-site POST)
+    ws_route.rs           `GET /ws`: the upgrade, its Origin check, LAN clients' end
+    lan.rs                the LAN listener's router: token gate, `/pair`, 401 page
+    phone_access.rs       `/api/phone-access*`: status, QR code, switch, rotate (loopback only)
     board.rs              board, snapshots, tail kick
     tasks.rs              card routes: read, create, patch, move, comment, ...
     task_extras.rs        links, blockers, agent status
@@ -183,9 +207,10 @@ src/
     stats.rs              `GET /api/stats`
     usage.rs              `GET /api/usage`: the usage gate
     system.rs             `/api/system/*`: claude login helpers, native pickers
-    system_update.rs      `/api/system/update`: start the self-update, report it
+    system_update.rs      `/api/system/update`: start the self-update, report it and the
+                          behind count; the update tick (`auto_tick`)
     worker_log.rs         `GET /api/tasks/{id}/worker/log`
-    pages.rs              `index.html` for every page path, embedded static files
+    pages.rs              `index.html` (partials inlined) for every page path, static files
     openapi.rs            `GET /openapi.json` (utoipa)
   live/                   live updates
     mod.rs                module root: `Hub`, `Tail`
@@ -236,16 +261,19 @@ src/
   review/                 Review & merge
     mod.rs                `Mode`, pending brief path
     queue.rs              jobs: one per card, FIFO, cap, load hold
+    queue_spawn.rs        a job's process: spawn, follow by pid and start time
     start.rs              first phase: which card, which PR
     serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     waiting.rs            a Testing card whose PR is not green: conflict or no CI is reviewed,
                           long pending says so
-    red_ci.rs             a Testing card whose PR CI stays red says so, once per head
+    red_ci.rs             a Testing card whose PR CI stays red says so, once per head; a
+                          moved base is merged into it, once per base commit
     described.rs          a Testing/UAT card whose PR is only in its description gets a pr link
     requeue.rs            restart: re-attach, a review lost at a restart queued again
     retry.rs              transient blocks retried
+    again.rs              auto runs that ended exit 75 or crashed in Testing tried again
     recheck.rs            Recheck button: blocked cards with a merged PR to Done
     merged.rs             Testing/UAT cards whose PR a person merged on GitHub to Done
     manual.rs             Review button modes besides Review & merge
@@ -276,6 +304,7 @@ src/
   ext/                    every external program; nothing else spawns processes
     mod.rs                module root
     cmd.rs                `Cmd` trait + real impl
+    no_secrets.rs         a `Cmd` whose children never inherit `GH_TOKEN` or a chat API key
     fake.rs               scripted `Cmd` for tests
     se.rs                 `se`: typed calls
     se_agent.rs           which of a worktree's agents is the worker
@@ -292,16 +321,19 @@ src/
     claude_auth.rs        binary lookup, auth
     agent.rs              `Agent` trait, `AgentOut`/`AgentError`, shared prompts
     codex.rs              `codex exec` for the review runner
-    gemini.rs             `gemini -p` for the review runner
+    gemini.rs             `gemini --prompt=` for the review runner
     chat_api.rs           Groq and NVIDIA chat completions through `curl`, review only
     chat_api_http.rs      status, `retry-after` and error classes of a `curl` call
     picker.rs             osascript, zenity
     awake.rs              caffeinate, systemd-inhibit
   selfupdate/             Settings › Update: source (checkout or release), command, log tail
+    behind.rs             how far the build is behind origin/main; the fetch throttle
+    auto.rs               when the board updates by itself (idle, behind, 30 min apart)
   service/                `kanbot service install|uninstall|status`
     mod.rs                install, uninstall, status
     render.rs             launchd plist / systemd unit text
-static/                   index.html, css/*.css, js/*.js, vendor/Sortable.min.js, img/ (logo, icons)
+static/                   index.html, partials/*.html (dialogs), css/*.css, js/*.js,
+                          vendor/Sortable.min.js, img/ (logo, icons)
 templates/                worker-brief.md, claude-md-block.md, plan.md
 ```
 
@@ -314,7 +346,8 @@ Main dependencies (versions and minor choices are up to the implementation):
 - rusqlite (bundled SQLite) with r2d2/r2d2_sqlite
 - serde/serde_json, clap, tracing
 - rmcp (stdio and streamable HTTP; needs Rust 1.88, the crate's minimum)
-- rust-embed, utoipa, chrono, tz-rs, regex, sha1/sha2, directories. The stdio MCP's kick
+- rust-embed, utoipa, chrono, tz-rs, regex, sha1/sha2, directories; `qrcode` (svg feature only,
+  no dependencies) and `getrandom` (already in the tree through rmcp) for phone access. The stdio MCP's kick
   is a hand-written HTTP/1.1 POST over a plain socket (no HTTP client crate, no TLS), which
   keeps `kanbot mcp` small; it only supports `http://` URLs.
 - Footprint rules (goal 6, `scripts/memcheck.sh` in CI on Linux and macOS):
@@ -542,13 +575,22 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   runner calls a reviewer and a fixer through the `Agent` trait (`ext/agent.rs`). Claude, Codex and
   Gemini are CLIs run through `Cmd`; Groq and NVIDIA are chat APIs that only read a diff, so
   they review and never fix. HTTPS goes through `curl` (`ext/chat_api.rs`, key in a 0600 `-K`
-  file removed after the call): no TLS crate and no HTTP client crate. Limits and a too large
-  diff follow the `review_fallback` setting; Claude's own behavior is unchanged.
+  file removed after the call): no TLS crate and no HTTP client crate. `kanbot review` runs
+  every child through `ext/no_secrets.rs`, so none inherits the GitHub token or an API key;
+  `gh` and git's fetch and push are handed the token explicitly.
+  Limits and a too large diff follow the `review_fallback` setting; Claude's own behavior is
+  unchanged.
 - **Transient review blocks** (`claude timed out`, a failed checkout, a GitHub network error
   that outlasted the runner's `gh` retries) are retried by the 60 s
   sweep, up to 5 times with the same growing delays (`review/retry.rs`; BEHAVIOR.md, A.2.8). It uses the
   `command_jobs` and `command_runs` tables under the key `builtin:review`, so a review queued
   before a migration survives it.
+- **Auto runs that end in Testing** (`review/again.rs`; BEHAVIOR.md, A.2.8): an `auto` run
+  that ends "try again later" (exit 75) or crashes without blocking leaves its card in
+  Testing, which the retry above never looks at. The job's finish notes it in `rule_firings`
+  (`builtin:review-again-due`), and the 60 s sweep queues the auto review again after 10, 20,
+  then 40 minutes. That is at most 3 times per stay in Testing, then one comment asks for a
+  click. A card that left Testing, a new PR head or Auto-merge turned off drops the retry.
 - **Recheck of blocked cards** (`review/recheck.rs`; BEHAVIOR.md, A.2.9) runs only when a person
   clicks Recheck on the Blocked column: a card whose PR is merged goes to Done, a transient
   review block is retried at once instead of after its delay, and the rest stay blocked. The
@@ -568,7 +610,9 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   auto-reviewed too, and the runner then merges `none` in auto mode. A head red for 10
   minutes or pending for 30 gets one comment saying so. Each wait is a `rule_firings` row
   (`builtin:review-ci-none|pending|red`, anchor = head sha); a push or another state starts it
-  over.
+  over. While a head waits red, each new commit of the PR's base branch is merged into it once
+  (`gh pr update-branch`, `builtin:review-ci-red-base`), because a fix on `main` would never
+  reach the old checks.
 - **PR in the description** (`review/described.rs`; BEHAVIOR.md, A.2.1): cards written by hand
   or imported as a record of a PR name it only in their description, and every sweep reads the
   agent status and the `pr` links, so they would stay in Testing for good. Before the merged-PR
@@ -579,6 +623,28 @@ Each keeps the behavior in BEHAVIOR.md (A.1.3, A.1.7, A.2), with these propertie
   merged-PR sweep close the card.
 - **Event-driven:** the history tail calls `maybe_auto_review` on moves to testing. A 60 s
   GitHub CI sweep stays as a fallback.
+
+## Listeners
+
+`kanbot serve` binds one listener on `KANBAN_HOST:KANBAN_PORT` (loopback by default), where
+nothing asks for a token. With Settings › Phone access on, `PhoneAccess` (`src/phone/`) binds
+a second one on the machine's LAN IPv4 address at the same port, serving `api::lan_router`:
+the same routes minus `/api/phone-access*`, plus `/pair`, behind a token gate
+(`api/lan.rs`). Authentication is decided by the listener a request arrived on, never by
+its peer address. Phone access refuses to start unless the board's own host is loopback with
+a fixed port, so the two listeners never overlap.
+
+- **State.** The switch and token live in `settings` (`store/phone.rs`) and in memory in
+  `PhoneAccess`, which the gate reads on every LAN request. Changes (on, off, rotate) are
+  serialized by one lock and run on a blocking thread, like store calls.
+- **Lifecycle.** On: bind (`SO_REUSEADDR`), then `axum::serve` in a task. Off: abort that task
+  and wait for its socket to close, delete the token, and bump a `watch` epoch that ends every
+  LAN WebSocket client; connections already accepted fail the gate, since no token is valid.
+  Rotate bumps the epoch too. A bind failure is stored as the status `error` and logged, never
+  retried. The LAN address is read on each start, not followed.
+- **Why not one listener on `0.0.0.0` with a peer-address check:** the local agents, MCP
+  bridge and scripts would then share a socket with the network, and one mistake in the
+  check would expose them; two listeners keep loopback exactly as it was.
 
 ## Live updates
 
@@ -617,6 +683,10 @@ Plain JavaScript, embedded in the binary, no build step.
   `state` and a tiny event bus live in `core.js` to avoid import cycles.
 - **CSS** is split into area files under `static/css/`, loaded by `index.html` with `<link>`
   tags in a fixed order so the cascade is stable.
+- **Dialog markup** lives in `static/partials/*.html`. `index.html` names each one with a
+  `<!-- include partials/NAME.html -->` line, and the server puts the file there before it
+  sends the page, so the browser gets one document with every dialog in it, as before.
+  `scripts/linecount.sh` keeps Rust, JS, HTML and CSS files under the size limit.
 - **Autopilot UI:** a project-row warning for autopilot problems, **Run now**, and a
   **Start now** button on Approved cards.
 - **Pure helpers** (route parsing, filters, age labels, error formatting) have unit tests with
@@ -655,7 +725,11 @@ Plain JavaScript, embedded in the binary, no build step.
   with their reason in `ALLOW` (`src/contract_tests/mod.rs`) instead of in the recordings. A
   coverage test fails, naming the item, when a GET route of the OpenAPI document or a tool
   of `tools.json` has no fixture; a route that cannot have one is listed with its reason
-  in `src/contract_tests/coverage.rs`.
+  in `src/contract_tests/coverage.rs`. Since the OpenAPI document is a hand-kept list,
+  another test reads every `.route(...)` under `src/` (`src/contract_tests/routes.rs`) and
+  fails when the router serves a GET route that is neither in the document nor in
+  `NON_API_GET_ROUTES` (pages, static files, `/ws`, `/mcp`), or the document has a GET route
+  the router does not serve.
 - **CI** (GitHub Actions, ubuntu and macos):
   - `cargo fmt --check`
   - `cargo clippy --all-targets -- -D warnings`

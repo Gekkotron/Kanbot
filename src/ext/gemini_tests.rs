@@ -49,13 +49,13 @@ fn review_line_and_verdict_from_the_response() {
     );
     let spec = &fake.specs()[0];
     let a = argv(spec);
-    assert_eq!(a[0], "-p");
-    assert!(a[1].contains(&format!(
+    assert!(a[0].starts_with("--prompt=Review pull request"), "{}", a[0]);
+    assert!(a[0].contains(&format!(
         "read the diff in {}",
         dir.path().join("review-1.diff").display()
     )));
     assert_eq!(
-        a[2..],
+        a[1..],
         [
             "--output-format".to_string(),
             "json".into(),
@@ -94,14 +94,33 @@ fn fix_line_is_yolo() {
     assert_eq!(
         argv(&fake.specs()[0]),
         [
-            "-p".to_string(),
-            agent_fix_prompt("brief"),
+            format!("--prompt={}", agent_fix_prompt("brief")),
             "--output-format".into(),
             "json".into(),
             "--approval-mode".into(),
             "yolo".into(),
         ]
     );
+}
+
+#[test]
+fn a_brief_starting_with_a_bullet_is_one_prompt_arg_never_a_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeCmd::new();
+    fake.on(
+        "/fake/gemini",
+        CmdOutput::ok(r#"{"response":"done","error":null}"#),
+    );
+    let brief = "- [important] src/a.rs:3: off by one";
+    gemini(&fake, Some("m"))
+        .fix(Path::new("/wt"), brief, "Gemini <x>", dir.path(), 2)
+        .unwrap();
+    let a = argv(&fake.specs()[0]);
+    // yargs reads the value after `=` verbatim, even when it starts with "-".
+    assert_eq!(a[0], format!("--prompt={}", agent_fix_prompt(brief)));
+    assert!(a[0].starts_with("--prompt=- [important]"));
+    assert!(!a.iter().any(|x| x == "-p" || x == "--prompt"));
+    assert_eq!(a.iter().filter(|x| x.contains("off by one")).count(), 1);
 }
 
 #[test]

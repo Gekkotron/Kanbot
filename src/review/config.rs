@@ -167,17 +167,17 @@ impl ReviewConfig {
         }
     }
 
-    /// The environment of git and the dependency installs.
-    pub fn git_env(&self, gh_token: Option<&str>) -> Vec<(String, String)> {
+    /// The environment of git and the dependency installs: identity and `PATH`, never the
+    /// GitHub token (lifecycle scripts of the PR run there). Fetch and push add it
+    /// themselves (`ReviewGit::with_token`).
+    pub fn git_env(&self) -> Vec<(String, String)> {
         let mut env = self.git_identity();
         env.push(("PATH".into(), self.path_appended()));
-        if let Some(t) = gh_token {
-            env.push(("GH_TOKEN".into(), t.to_string()));
-        }
         env
     }
 
-    /// The environment of claude: the GitHub token, tool dirs first, the git identity.
+    /// The environment of claude: the GitHub token (for the review's `gh pr diff`; a fix
+    /// call drops it), tool dirs first, the git identity.
     pub fn claude_env(&self, gh_token: &str) -> Vec<(String, String)> {
         let mut env = vec![
             ("GH_TOKEN".to_string(), gh_token.to_string()),
@@ -376,5 +376,29 @@ mod tests {
         assert!(e[0].1.starts_with("/h/.local/bin:"));
         assert!(e.iter().any(|(k, _)| k == "GIT_AUTHOR_NAME"));
         assert!(e.iter().all(|(k, _)| k != "GH_TOKEN"));
+    }
+
+    #[test]
+    fn git_env_is_identity_and_path_without_a_token() {
+        let mut c = ReviewConfig::from_lookup(
+            Path::new("/d"),
+            env(&[("PATH", "/usr/bin")]),
+            Some(Path::new("/h")),
+            "k".into(),
+        );
+        c.git_name = Some("Bot".into());
+        c.git_email = Some("b@x.test".into());
+        let e = c.git_env();
+        let names: Vec<&str> = e.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "GIT_AUTHOR_NAME",
+                "GIT_COMMITTER_NAME",
+                "GIT_AUTHOR_EMAIL",
+                "GIT_COMMITTER_EMAIL",
+                "PATH"
+            ]
+        );
     }
 }

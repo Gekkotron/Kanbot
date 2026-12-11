@@ -30,6 +30,18 @@ fn cwd_env_and_null_stdin() {
 }
 
 #[test]
+fn env_remove_hides_an_inherited_variable_but_an_explicit_value_wins() {
+    // The test process always has HOME; the shell does not set it on its own.
+    let gone = sh("echo ${HOME-unset}").env_remove("HOME");
+    assert_eq!(SystemCmd.run(&gone).unwrap().stdout, "unset\n");
+    assert!(!gone.may_pass("HOME"));
+    let set = sh("echo $HOME").env("HOME", "/x").env_remove("HOME");
+    assert_eq!(SystemCmd.run(&set).unwrap().stdout, "/x\n");
+    assert!(set.may_pass("HOME"));
+    assert!(sh("true").may_pass("HOME"), "inherited unless removed");
+}
+
+#[test]
 fn missing_program_is_an_error() {
     assert!(SystemCmd.run(&CmdSpec::new("/no/such/kanbot-bin")).is_err());
 }

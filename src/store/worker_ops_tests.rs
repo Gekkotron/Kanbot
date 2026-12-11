@@ -185,3 +185,20 @@ fn record_cleanup_only_when_the_row_is_unchanged() {
         (Some("deleted"), Some("t2"))
     );
 }
+
+#[test]
+fn running_work_counts_running_workers_and_jobs() {
+    use crate::store::command_ops;
+    let (_d, s) = temp_store();
+    for t in ["T-001", "T-002", "T-003"] {
+        add_task(&s, t);
+    }
+    assert_eq!(s.read(workers::running_work).unwrap(), (0, 0));
+    s.write(|tx| command_ops::insert_queued(tx, "review", "T-001", "review", "{}"))
+        .unwrap();
+    assert_eq!(s.read(workers::running_work).unwrap(), (0, 0));
+    s.write(|tx| command_ops::insert_running(tx, "review", "T-002", "review", "{}"))
+        .unwrap();
+    claim(&s, "T-003", None);
+    assert_eq!(s.read(workers::running_work).unwrap(), (1, 1));
+}

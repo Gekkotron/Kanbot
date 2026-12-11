@@ -13,6 +13,7 @@ pub mod load;
 pub mod logging;
 pub mod maintenance;
 pub mod mcp;
+pub mod phone;
 pub mod plan;
 pub mod review;
 pub mod selfupdate;

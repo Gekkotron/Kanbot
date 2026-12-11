@@ -11,6 +11,7 @@ use crate::ext::usage::ClaudeUsage;
 use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Combined, Hooks};
 use crate::live::Tail;
+use crate::phone::{PhoneAccess, addr as phone_addr};
 use crate::review::ReviewConfig;
 use crate::review::hooks::ReviewHooks;
 use crate::review::queue::ReviewService;
@@ -121,7 +122,8 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let state = state
         .with_hooks(Arc::new(hooks))
         .with_autopilot(Arc::clone(&runner))
-        .with_review(Arc::clone(&review));
+        .with_review(Arc::clone(&review))
+        .with_phone(Arc::new(PhoneAccess::new(&addr, phone_addr::system())));
     let quiet = split_list(
         &std::env::var("KANBAN_EVENTS_QUIET_ACTORS")
             .unwrap_or_else(|_| DEFAULT_QUIET_ACTORS.into()),
@@ -135,10 +137,18 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    // Phone access left on starts its LAN listener; a failure only shows in Settings.
+    let phone_state = state.clone();
+    let restored =
+        tokio::task::spawn_blocking(move || phone_state.phone.restore(&phone_state)).await;
+    if let Ok(Err(e)) = restored {
+        tracing::warn!("phone access: cannot read its settings: {e:?}");
+    }
     let runner_task = tokio::spawn(Arc::clone(&runner).run());
     let review_task = tokio::spawn(crate::review::serve::run(review));
     let rotate_task = tokio::spawn(crate::logging::rotate::run(log_dir));
     let usage_task = tokio::spawn(usage_tick(state.usage.clone(), store.clone()));
+    let update_task = tokio::spawn(update_tick(state.clone()));
     tracing::info!(
         "kanbot: board at http://{addr} (database {})",
         config.db_path.display()
@@ -154,6 +164,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     tail_task.abort();
     rotate_task.abort();
     usage_task.abort();
+    update_task.abort();
     served.map_err(|e| e.to_string())
 }
 
@@ -181,9 +192,67 @@ async fn usage_tick(gate: Arc<UsageGate>, store: Store) {
     }
 }
 
+/// How often the update tick runs: it fetches `origin/main` at most every 10 min and
+/// starts an update only when `auto_update` is on, automation is not paused and the
+/// board is idle.
+const UPDATE_TICK: Duration = Duration::from_secs(60);
+
+/// Keep the behind count fresh and update by itself when idle
+/// (`crate::api::auto_tick`). The first tick comes after [`UPDATE_TICK`].
+async fn update_tick(state: AppState) {
+    let mut every =
+        tokio::time::interval_at(tokio::time::Instant::now() + UPDATE_TICK, UPDATE_TICK);
+    let mut last_why = String::new();
+    loop {
+        every.tick().await;
+        let st = state.clone();
+        let ran = tokio::task::spawn_blocking(move || {
+            crate::api::auto_tick(&st, std::time::Instant::now())
+        })
+        .await;
+        if let Ok(ran) = ran
+            && let Some(why) = refusal_to_log(&mut last_why, ran)
+        {
+            tracing::debug!("update: not updating by itself: {why}");
+        }
+    }
+}
+
+/// A refusal is logged once per reason, not every minute; an update started clears the
+/// last reason, so the same refusal after it is logged again.
+fn refusal_to_log(last_why: &mut String, ran: Result<u32, String>) -> Option<String> {
+    match ran {
+        Ok(_) => {
+            last_why.clear();
+            None
+        }
+        Err(why) if why == *last_why => None,
+        Err(why) => {
+            last_why.clone_from(&why);
+            Some(why)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_logged_once_until_an_update_starts() {
+        let mut last = String::new();
+        let busy = || Err::<u32, _>("a worker is running".to_string());
+        assert_eq!(
+            refusal_to_log(&mut last, busy()).as_deref(),
+            Some("a worker is running")
+        );
+        assert_eq!(refusal_to_log(&mut last, busy()), None);
+        assert_eq!(refusal_to_log(&mut last, Ok(4000)), None);
+        assert_eq!(
+            refusal_to_log(&mut last, busy()).as_deref(),
+            Some("a worker is running")
+        );
+    }
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |k| {

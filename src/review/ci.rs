@@ -61,7 +61,9 @@ impl Run<'_> {
     /// [`NO_CHECKS_GRACE_SEC`] of the run's own push still counts as pending, since GitHub
     /// may not have registered that push's checks yet. Pending past 30 minutes ends the run
     /// with exit 75. Failing jobs that never got a runner are re-run instead, each re-run
-    /// restarting those 30 minutes, and block once [`MAX_RUNNER_RERUNS`] are spent.
+    /// restarting those 30 minutes, and block once [`MAX_RUNNER_RERUNS`] are spent. A PR
+    /// that conflicts while CI is pending or none returns `conflict` at once: GitHub runs
+    /// no checks on it, so the caller takes the merge round (T-565).
     pub(super) fn wait_ci(&mut self) -> Flow<(&'static str, Vec<Value>)> {
         let mut deadline = self.t.clock.now() + CI_DEADLINE_SEC;
         let mut grace_until: Option<f64> = None;
@@ -83,6 +85,11 @@ impl Run<'_> {
                 } else if self.had_checks || self.in_push_grace() {
                     // Checks not registered yet after a push.
                     state = "pending";
+                }
+                if matches!(state, "pending" | "none") && pr.mergeable == "CONFLICTING" {
+                    // GitHub runs no checks on a conflicting PR: the conflict step (T-565).
+                    self.log("review: the PR conflicts with its base while CI is awaited");
+                    return Ok(("conflict", checks));
                 }
             }
             if state == "failure" {
