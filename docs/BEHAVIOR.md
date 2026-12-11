@@ -1602,6 +1602,9 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
   - reviews: `review: <card>: queued (<mode>)`, `started (<mode>, pid <n>)`,
     `finished (exit <code>)` (WARN when the code is not 0 or 75), the run budget refusal,
     `review retry: <card>: back to Testing, review submitted`;
+  - phone access (B.7): `phone access: listening on http://<ip:port>`, `phone access: off`,
+    `phone access: a phone paired`, `phone access: phones disconnected (new pairing code)`, and
+    a start failure as a WARN (`phone access: cannot listen on <ip:port>: ...`); never the token;
   - log rotation and every warning or error of the loops.
 - **`review.log`** is the stdout and stderr of every `kanbot review <card> <mode>` job,
   appended. Each line is `<yyyy-mm-ddThh:mm:ssZ> <card> <message>`; a run starts with
@@ -1610,8 +1613,9 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
   `runs/<card>/review-<stamp>/runner.log` keeps the bare messages.
 - A message of several lines (a command's stderr, hook output) gets the prefix on every line.
 - No secrets: before a line is written, GitHub tokens (`ghp_` `gho_` `ghu_` `ghs_` `ghr_`
-  `github_pat_`), Anthropic keys (`sk-ant-`), bearer tokens and the credentials of a URL
-  (`https://user:secret@host`) are replaced by `***`.
+  `github_pat_`), Anthropic keys (`sk-ant-`), bearer tokens, the credentials of a URL
+  (`https://user:secret@host`) and `token=` / `kb_phone=` values (the phone-access pairing
+  code, B.7) are replaced by `***`.
 - **Size:** `kanbot serve` checks every `*.log` file of the log dir at start and every 60 s.
   A file over 5 MiB is copied to `<name>.1` (replacing the previous copy) and emptied in
   place, so each log takes at most about 10 MiB with its copy. Emptying in place keeps the
@@ -1671,7 +1675,8 @@ source, updated_at). Ephemeral worker status; never written to history.
 INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, input_tokens,
 output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
 num_turns NULL; indexes (task_id), (ts).
-`settings`(key PK, value TEXT: ints as text). `meta`(key PK, value).
+`settings`(key PK, value TEXT: ints as text; Kanbot also keeps `phone_access_enabled` (0/1) and
+`phone_access_token` (hex text) there, B.7). `meta`(key PK, value).
 
 ### B.1.2 Version storage and migration chain
 - Version lives in the `meta` row with key `schema_version` (TEXT int). Every open runs the
@@ -1923,7 +1928,8 @@ kept as is) and returns the path.
   board has no auth, so a web page must not reach it.
   - A present `Host` must be a loopback name (`localhost`, `127.0.0.1`, `[::1]`, any port, case
     ignored) or a configured host: the listen host (KANBAN_HOST or `--host`) and the host of
-    KANBAN_URL. A wildcard listen host (`0.0.0.0`, `::`) accepts any `Host`. Otherwise 403
+    KANBAN_URL; on the phone-access LAN listener (B.7), also its LAN address. A wildcard listen
+    host (`0.0.0.0`, `::`) accepts any `Host`. Otherwise 403
     `{"detail": "host not allowed: <Host>"}`. This stops DNS rebinding. No `Host` header passes.
   - On every method but GET/HEAD/OPTIONS, a present `Origin` must have the request's `Host` as its
     host:port (same origin) or be listed in KANBAN_CORS_ORIGINS (trailing slash ignored); otherwise
@@ -2014,6 +2020,11 @@ Body shapes: Task = the task JSON in B.1.6.
 | POST /api/system/update | none | `{ok,pid,log,method,source}` (Kanbot) | 403 `only a person can update kanbot from the board` when the actor is not `KANBAN_ACTOR` (an `X-Kanban-Actor` header, or the HTTP MCP bridge); 409 `an update is already running`; 409 `<dir> has no scripts/update.sh` or `cannot find the running kanbot binary`; 500 `cannot start the update: ...`. Truncates the log to an `update: started <ts> (<method>, <source>)` line (the update tick's own update ends that line with ` by itself`, and appends it to a log whose first line is a person's update instead of truncating it), then spawns `/bin/sh` in its own session (it outlives the restart), output appended to the log, with `KANBOT_INSTALL_DIR` = the running binary's directory and `PATH` widened with `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/bin`. Source: `KANBOT_SOURCE_DIR` if set, else the checkout the binary was built from while it still has `.git` and `scripts/update.sh`: runs `scripts/update.sh` there (pull main, build, swap, restart the service); else runs `install.sh` from GitHub (`KANBOT_INSTALL_URL`) and restarts the launchd/systemd service when its file exists. Returns immediately. The update tick (`kanbot serve`, every 60 s, first after 60 s; checkout installs only) runs `git -C <checkout> fetch --quiet origin main` at most every 10 min (an attempt counts even when it fails; 20 s timeout), counts `behind` again after a fetch or once the count is 10 min old, then starts this same update by itself (no actor, nothing posted) when all hold: `auto_update` on; automation not paused (`automation_paused`, A.1.1); behind > 0; no update started by this server is running or ended `done` (installed, nothing restarted); no worker in state `running` and no command job (a review, and the merge inside it) in state `running`; 30 min since this server started or last started an update; and, checked only once all of these hold (it reads the checkout), no hold: the last update started by this server (by itself or by a person) did not fail, unless its failure was the network's (one of the failure lines among the last 20 lines after the log's last `update: started` header matches the network-error patterns of A.4 or git's and cargo's own: `spurious network error`, `Timeout was reached`, `Couldn't resolve host`, `Couldn't connect to server`, `Failed to connect to <host>`, `Connection closed by <host>`, `SSL connect error`, `Temporary failure in name resolution`, `nodename nor servname`; (T-579) the failure lines are those git, ssh, curl and cargo print about a failure, starting (leading blanks aside) `fatal:`, `error:`, `warning: spurious`, `ssh:`, `curl:`, a curl code `[<n>] `, or OpenSSH's unprefixed `kex_exchange_identification:`, `ssh_exchange_identification:` or `Connection reset by `/`Connection closed by `/`Connection timed out by `, and the line after each cargo `Caused by:`, never a compiler's source snippet (`  |`, `<n> |`), a note or a test's output; such a failure is tried again at the next tick where the rest holds, and an update a signal stopped is never the network's), or unless the source checkout's branch and commit (`git rev-parse --abbrev-ref HEAD`, `git rev-parse HEAD`, read at the first tick after the failure, before any refusal and whether `auto_update` is on or not, once per failure (again only while unreadable); the GET route reads it when nothing has yet; unreadable counts as unchanged) have changed since; merges on `origin/main` alone do not count, and any new start (a click on Update) clears the failure. A refusal is logged at debug level, once per reason until an update starts. The `behind` count kept for reuse is dropped when a fetch ends while it was being counted |
 | POST /api/system/pick-folder | | `{path,cancelled:false}` / `{path:null,cancelled:true[,reason:"timeout"]}` | macOS: `osascript` choose folder (Finder activate); Linux: `zenity --file-selection --directory --title=...` else 501; other 501. 300 s timeout; trailing `/` or `\` trimmed |
 | POST /api/system/pick-file | q: default_location | same shape | macOS only (osascript choose file, types md/markdown/txt, default location arg); else 501 "file picker currently works only on macOS — enter the path manually" |
+| GET /api/phone-access | | `{enabled,url,listening_on,error}` (Kanbot, B.7): url = the pairing URL `http://<lan-ip>:<port>/pair?token=<t>` while the LAN listener runs, else null; listening_on = `<lan-ip>:<port>` or null; error = why phone access cannot run (non-loopback host, port 0), or the last start failure (no LAN address, bind failure), else null | `Cache-Control: no-store`. Loopback listener only: 404 on the LAN listener |
+| GET /api/phone-access/qr.svg | | the pairing URL as an SVG QR code (`image/svg+xml`, `Cache-Control: no-store`) (Kanbot) | 409 `phone access is not listening`. Loopback only |
+| PATCH /api/phone-access | `{enabled: bool}` (strict) | same as GET (Kanbot) | 403 `only a person can change phone access` when the actor is not `KANBAN_ACTOR`; 409 with the reason when the board does not listen on a loopback host with a fixed port (nothing stored). On: a new token (kept if already on), then the LAN listener; a missing address or a bind failure leaves it on with `error` set. Off: closes the LAN listener, ends its WebSocket clients, deletes the token. Loopback only |
+| POST /api/phone-access/rotate | none | same as GET (Kanbot) | Disconnect phones: a new token, paired phones and their WebSocket clients cut off, the listener stays. 403 as PATCH; 409 `phone access is off`. Loopback only |
+| GET /pair | q: token | 303 to `/` with `Set-Cookie: kb_phone=<t>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` (Kanbot, B.7) | LAN listener only (404 on loopback). A bad or missing token: 401 page "This pairing code is no longer valid. Scan the QR code in Kanbot › Settings again." |
 | GET /ws | websocket | see B.2.5 | |
 | /mcp | streamable HTTP | the 16 `kanban_*` tools | see B.2.6 |
 
@@ -2198,7 +2209,7 @@ immediately).
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, auto-refill switch and its minimum (1..50, default 5; a new project sends them in the second PATCH only when not off/5), plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | Kanbot: grouped in titled sections, Appearance (profile, dictation language), Agents, Review (reviewer, fixer, fallback, API keys), Usage, Autopilot and Maintenance (snapshot, update, auto_update); agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; under the hint `N merged change(s) not running` while `behind` > 0, and the checkbox auto_update "Update automatically when idle" (saved at once, a refused save puts it back with an error toast) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update |
+| Settings modal | Kanbot: grouped in titled sections, Appearance (profile, dictation language), Agents, Review (reviewer, fixer, fallback, API keys), Usage, Autopilot, Phone access and Maintenance (snapshot, update, auto_update); agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; under the hint `N merged change(s) not running` while `behind` > 0, and the checkbox auto_update "Update automatically when idle" (saved at once, a refused save puts it back with an error toast); Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
 | Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`): the drawer starts with the usage line `Claude usage: 5-hour 8% (resets 20:30) · week 18% (resets Fri 00:00)` (local time; a reset more than 24 h away shows the weekday; a missing window is left out; with neither window and an `error`: `Claude usage unknown: <error>`); under it, when `usage.forecast.five_hour` is set, the forecast line `forecast: 78% at reset 20:30 (hold 90%) · burn 14%/h · cap 3 of 4` (`, hit at HH:MM` inside the parentheses when `hold_at` is set; the burn whole from 10 %/h, else one decimal; no cap part while `usage_pace` is off; `· week 60% at reset Fri 00:00 (hold 98%)` when `bound` is `weekly`) and a 240x40 SVG sparkline of the 5-hour window (x from the window's start to its reset, y 0..max(100, forecast)): the readings, a dashed line from the last reading to the forecast at the reset, and a dashed hold line; while `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` (else `⏸ <cap.text>` while the agent cap is below the total) and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl; Kanbot: a "Review tokens by card, last 24 h" table from `review_tokens` (card id linking to `/t/{id}` and title, calls, in, out, cache, cost or `—`; `No review calls in the last 24 h` when empty), whatever the period | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot; Kanbot: a button `N merged change(s) not running — Update` while `behind` > 0 (read on load, then every 5 min; hidden when 0 or unknown), a click opens Settings | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause; GET /api/system/update |
@@ -2252,6 +2263,7 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
     picker.
 11. `settings.js`: settings modal, agent limits, autopilot status and Run now, snapshot, profile,
     theme toggle. `update.js`: Settings › Update (arm, start, watch) and its pure helpers.
+    `phone.js`: Settings › Phone access (switch, QR code, Disconnect phones) and its pure helpers.
 12. `agents.js`: agents panel + `loadAgents`/elapsed clock, merged with `stats.js` (statistics modal
     and SVG chart) and the header status bar (Claude auth indicator, automation pause banner,
     theme/profile apply) where it fits; `live.js`: WebSocket, debounce schedulers
@@ -2280,3 +2292,63 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
 - Attachment storage layout and magic-byte sniffing; plan parser rules; `doctor` and `vacuum`.
 - OS-specific bits ported or answered with 501: osascript/zenity pickers, `claude` binary
   discovery, `ps -o lstart=` process identity.
+
+## B.7 Phone access (Kanbot)
+
+Look at and steer the board from a phone on the home network, with nothing to install: turn
+on Settings › Phone access on the Mac, scan the QR code with the phone camera, and the phone
+browser opens the board, already paired. Home network only: no internet exposure, no TLS, no
+user accounts, one shared token. Off by default.
+
+- **Two listeners, auth by listener.** The loopback listener (`KANBAN_HOST`/`--host`, default
+  `127.0.0.1:7777`) is unchanged and never asks for a token: the Mac browser, `kanbot mcp`
+  (stdio, a separate process), workers, the review runner, scripts and curl work as before.
+  While phone access is on, a second listener serves the same routes on this machine's LAN
+  IPv4 address at the same port (for example `192.168.1.20:7777`), and every request on it
+  must carry the token. The listener decides, not the peer address, so nothing can make a LAN
+  request look local.
+- **Hosts and ports.** Only a loopback board host counts (`127.0.0.1`, `localhost`, `::1`).
+  Any other host (`0.0.0.0`, a LAN IP) or port 0 makes phone access refuse to turn on (409,
+  with the reason in Settings and in `error`).
+- **LAN address.** The source address the OS picks for the default route (a connected UDP
+  socket, no packet sent), else for the private ranges; IPv4, not loopback, link-local,
+  broadcast or multicast. It is read when phone access is turned on and when `kanbot serve`
+  starts; a network change needs a toggle or a restart. None found: `error` = `no
+  home-network (IPv4) address found: is this computer on Wi-Fi?`.
+- **Token.** 32 bytes from the OS random generator, hex, stored as `settings.phone_access_token`
+  with `settings.phone_access_enabled` = 1. A new token each time phone access is turned on;
+  turning it off deletes it, so every phone has to scan again. Disconnect phones
+  (`POST /api/phone-access/rotate`) replaces it without turning phone access off. A restart
+  keeps the stored token. Accepted as the cookie `kb_phone` (set by `/pair`) or as
+  `Authorization: Bearer <token>`, compared in constant time.
+- **Pairing.** `GET /pair?token=<t>` on the LAN listener: a valid token sets
+  `kb_phone=<t>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` and answers 303 to `/`
+  (with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`), so the token does not stay
+  in the address bar. A bad or missing token answers the 401 page "This pairing code is no
+  longer valid. Scan the QR code in Kanbot › Settings again."
+- **Every other LAN request** without a valid token answers 401 (`WWW-Authenticate: Bearer
+  realm="kanbot"`, `Cache-Control: no-store`): a request that accepts `text/html` gets that
+  page, anything else `{"detail": "<the same text>"}`. `/ws` is checked before the upgrade.
+  The Host and Origin guard (B.2.1) still runs, with the LAN address allowed as `Host`.
+- **What a paired phone may do: everything the Mac browser can**, including Update Kanbot,
+  the Claude login, project connect, source and plan import, `/mcp` and `/api/_kick`. It is the
+  same person: requests without `X-Kanban-Actor` resolve to `KANBAN_ACTOR` (`user`), history
+  rows say so, and human-only guards treat it as a person. The only routes the LAN listener
+  refuses are `/api/phone-access*` (404), so the token and the QR code are never served over
+  the network and a phone cannot turn phone access off or rotate the token.
+- **Consequence:** a paired phone, or anyone holding its `kb_phone` cookie or the QR code, has
+  the same power as the Mac browser, including updating and restarting Kanbot. The remedy is
+  Disconnect phones or turning phone access off.
+- **Turning it off** closes the LAN listener at once, ends its WebSocket clients and deletes
+  the token; a connection the listener had already accepted is refused from then on, since no
+  token is valid. Disconnect phones ends the LAN WebSocket clients too.
+- **Start.** When `kanbot serve` starts with phone access on, the LAN listener starts with the
+  stored token (a new one if none is stored). A failure (no address, bind error, non-loopback
+  host) is logged and shown in Settings, never retried; the loopback board starts anyway.
+- **Agents.** `PATCH /api/phone-access` and `POST /api/phone-access/rotate` answer 403 `only a
+  person can change phone access` when the actor is not `KANBAN_ACTOR` (an `X-Kanban-Actor`
+  header, or the HTTP MCP bridge), like Update Kanbot.
+- **macOS firewall.** When the application firewall is on, macOS asks once whether `kanbot`
+  may accept incoming network connections; the Settings note says to allow it.
+- **Limits.** Plain `http://` on a LAN address is not a secure context, so dictation (B.5.1)
+  does not work on the phone. The phone UI is the existing narrow layout (≤ 768 px).

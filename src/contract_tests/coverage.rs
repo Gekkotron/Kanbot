@@ -27,6 +27,10 @@ pub(crate) const NON_API_GET_ROUTES: &[(&str, &str)] = &[
     ("/openapi.json", "the OpenAPI document itself"),
     ("/ws", "the board's WebSocket"),
     (
+        "/pair",
+        "the phone pairing link on the LAN listener: sets the cookie and redirects to the board",
+    ),
+    (
         "/mcp",
         "the MCP endpoint (any method); every_mcp_tool_has_a_fixture covers its tools",
     ),
@@ -53,6 +57,16 @@ pub(crate) const ROUTES_WITHOUT_FIXTURE: &[(&str, &str)] = &[
         "/api/usage",
         "Kanbot only (docs/BEHAVIOR.md A.1.6): agent-kanban has no such route; \
          src/api/tests_usage.rs covers it",
+    ),
+    (
+        "/api/phone-access",
+        "Kanbot only (docs/BEHAVIOR.md B.7): agent-kanban has no phone access to record; \
+         src/api/tests_phone.rs covers the shape and every state",
+    ),
+    (
+        "/api/phone-access/qr.svg",
+        "Kanbot only (docs/BEHAVIOR.md B.7), and an image, not JSON; \
+         src/api/tests_phone.rs covers it",
     ),
     (
         "/api/tasks/{id}/worker/log",

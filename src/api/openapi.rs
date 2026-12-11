@@ -4,8 +4,9 @@ use axum::Json;
 use utoipa::OpenApi;
 
 use super::{
-    agents, attachments, autopilot, board, connect, projects, review, review_usage, settings,
-    settings_review, sources, stats, system, system_update, task_extras, tasks, usage, worker_log,
+    agents, attachments, autopilot, board, connect, phone_access, projects, review, review_usage,
+    settings, settings_review, sources, stats, system, system_update, task_extras, tasks, usage,
+    worker_log,
 };
 
 #[derive(OpenApi)]
@@ -64,6 +65,10 @@ use super::{
         system::pick_file,
         system_update::update_status,
         system_update::start_update,
+        phone_access::get_phone_access,
+        phone_access::patch_phone_access,
+        phone_access::rotate_phone_access,
+        phone_access::get_qr,
     )
 )]
 struct ApiDoc;

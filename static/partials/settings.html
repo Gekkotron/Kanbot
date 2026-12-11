@@ -125,6 +125,27 @@
             <div><button type="button" class="btn btn--ghost" id="btn-autopilot-run" disabled>Run now</button></div>
           </div>
         </section>
+        <section class="settings-section" id="s-phone" aria-labelledby="s-sec-phone" hidden>
+          <h3 class="settings-section__title" id="s-sec-phone">Phone access</h3>
+          <div class="field">
+            <label class="field__check">
+              <input type="checkbox" id="s-phone-enabled" />
+              Open the board on a phone (home network only)
+            </label>
+            <span class="field__hint">Applies immediately. Turning it off closes the network listener and every phone has to scan again.</span>
+            <div id="s-phone-on" hidden>
+              <img id="s-phone-qr" class="phone-qr" alt="QR code that pairs a phone with Kanbot" width="240" height="240" />
+              <div class="phone-url">
+                <input type="text" id="s-phone-url" readonly aria-label="Pairing URL" />
+                <button type="button" class="btn btn--ghost" id="btn-phone-copy">Copy</button>
+              </div>
+              <span class="field__hint" id="s-phone-where"></span>
+              <span class="field__hint">Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser. The first time, macOS may ask whether kanbot can accept incoming network connections: allow it.</span>
+              <div><button type="button" class="btn btn--ghost" id="btn-phone-disconnect">Disconnect phones</button></div>
+            </div>
+            <div id="s-phone-error" class="field__error" hidden></div>
+          </div>
+        </section>
         <section class="settings-section" aria-labelledby="s-sec-maintenance">
           <h3 class="settings-section__title" id="s-sec-maintenance">Maintenance</h3>
           <div class="settings-action">

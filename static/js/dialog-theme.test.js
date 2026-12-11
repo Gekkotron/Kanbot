@@ -142,8 +142,8 @@ const settings = html.slice(html.indexOf('id="settings-modal"'), html.indexOf("<
 test("settings is grouped into titled sections", () => {
   const titles = [...settings.matchAll(/<h3 class="settings-section__title"[^>]*>([^<]+)<\/h3>/g)]
     .map((m) => m[1].trim());
-  assert.deepEqual(titles, ["Appearance", "Agents", "Review", "Usage", "Autopilot", "Maintenance"]);
-  assert.equal((settings.match(/<section class="settings-section"/g) || []).length, 6);
+  assert.deepEqual(titles, ["Appearance", "Agents", "Review", "Usage", "Autopilot", "Phone access", "Maintenance"]);
+  assert.equal((settings.match(/<section class="settings-section"/g) || []).length, 7);
 });
 
 test("settings keeps every control the scripts and the contract use", () => {
@@ -157,7 +157,9 @@ test("settings keeps every control the scripts and the contract use", () => {
     "s-autopilot-error", "btn-autopilot-run", "btn-save-settings", "s-update-behind",
     "s-update-held", "s-auto-update", "s-review", "s-reviewer", "s-reviewer-model",
     "s-reviewer-models", "s-fixer", "s-fixer-model", "s-fixer-models", "s-fallback",
-    "s-groq-key", "btn-groq-clear", "s-nvidia-key", "btn-nvidia-clear",
+    "s-groq-key", "btn-groq-clear", "s-nvidia-key", "btn-nvidia-clear", "s-phone",
+    "s-phone-enabled", "s-phone-on", "s-phone-qr", "s-phone-url", "btn-phone-copy",
+    "s-phone-where", "btn-phone-disconnect", "s-phone-error",
   ];
   for (const id of ids) {
     assert.equal(html.split(`id="${id}"`).length - 1, 1, `#${id} appears once`);
