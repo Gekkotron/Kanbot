@@ -282,49 +282,6 @@ fn an_update_restarts_the_gap() {
     assert!(up.since_last(std::time::Instant::now()) < std::time::Duration::from_secs(60));
 }
 
-/// `here` for [`Updater::failed_unchanged`], counting its calls.
-fn reads(state: &'static str, n: &std::cell::Cell<u32>) -> impl FnOnce() -> Option<String> {
-    move || {
-        n.set(n.get() + 1);
-        Some(state.into())
-    }
-}
-
-#[test]
-fn a_failure_holds_until_the_checkout_changes_or_an_update_starts() {
-    let dir = tempfile::tempdir().unwrap();
-    let log = dir.path().join("logs/u.log");
-    let fake = FakeCmd::new();
-    fake.hold_detached();
-    let up = Updater::new(String::new());
-    let n = std::cell::Cell::new(0);
-    // Nothing failed: the checkout is not even read.
-    assert!(!up.failed_unchanged(reads("feature@c1", &n)));
-    let pid = up.start(&fake, &test_plan(), &log).unwrap();
-    assert!(!up.failed_unchanged(reads("feature@c1", &n)));
-    assert_eq!(n.get(), 0);
-    // A failed update by hand is remembered with the checkout as the failure left it.
-    fake.release(pid, Some(1));
-    up.wait();
-    assert!(up.failed_unchanged(reads("feature@c1", &n)));
-    assert!(up.failed_unchanged(reads("feature@c1", &n)));
-    // Unreadable: still held.
-    assert!(up.failed_unchanged(|| None));
-    // Switched to main: may try again.
-    assert!(!up.failed_unchanged(reads("main@c2", &n)));
-    // A new start forgets the failure; its own failure records the checkout afresh.
-    let pid = up.start_auto(&fake, &test_plan(), &log).unwrap();
-    fake.release(pid, Some(1));
-    up.wait();
-    assert!(up.failed_unchanged(reads("main@c2", &n)));
-    assert!(!up.failed_unchanged(reads("main@c3", &n)));
-    // A finished update holds nothing.
-    let pid = up.start(&fake, &test_plan(), &log).unwrap();
-    fake.release(pid, Some(0));
-    up.wait();
-    assert!(!up.failed_unchanged(reads("main@c3", &n)));
-}
-
 #[test]
 fn an_automatic_update_never_truncates_a_log_written_by_hand() {
     let dir = tempfile::tempdir().unwrap();
@@ -362,3 +319,5 @@ fn an_automatic_update_never_truncates_a_log_written_by_hand() {
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(!text.trim_end().ends_with(" by itself"), "{text}");
 }
+
+mod hold;

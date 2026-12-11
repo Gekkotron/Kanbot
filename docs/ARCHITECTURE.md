@@ -89,7 +89,10 @@ are out of scope and will not be added:
   install: `git fetch origin main` at most every 10 min, to say how many merged changes
   the running build lacks and, when the `auto_update` setting is on, to run the same
   update once nothing runs and automation is not paused (`selfupdate/behind.rs`,
-  `selfupdate/auto.rs`); a failed update waits for the checkout to change or a click.
+  `selfupdate/auto.rs`); a failed update waits for the checkout to change or a click
+  (`selfupdate/hold.rs`, shown in Settings), unless the network failed: that one is
+  tried again. The tick notes the checkout once per failure, at its first pass after
+  it; the hold reads it again only once every cheaper check passes.
   A release install checks nothing.
 
 ## Layout

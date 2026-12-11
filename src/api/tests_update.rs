@@ -40,6 +40,8 @@ async fn status_before_any_update() {
             "behind_checked_at",
             "behind_error",
             "auto_update",
+            "held",
+            "held_reason",
             "state",
             "exit_code",
             "log",
@@ -56,6 +58,8 @@ async fn status_before_any_update() {
     assert!(body["behind_checked_at"].is_null());
     assert!(body["behind_error"].is_null());
     assert_eq!(body["auto_update"], false);
+    assert_eq!(body["held"], false);
+    assert!(body["held_reason"].is_null());
     assert_eq!(body["state"], "idle");
     assert!(body["exit_code"].is_null());
     assert!(
