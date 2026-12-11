@@ -12,6 +12,7 @@ pub mod cleanup_run;
 pub mod config;
 pub mod discover;
 pub mod dispatch;
+mod dispatch_pace;
 pub mod forced;
 pub mod intake;
 pub mod launch;

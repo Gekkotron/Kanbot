@@ -304,7 +304,9 @@ async fn settings_get_and_patch() {
             "usage_hold_week",
             "usage_pace",
             "autopilot_enabled",
-            "auto_update"
+            "auto_update",
+            "auto_agents",
+            "auto_agents_max"
         ]
     );
     assert_eq!(

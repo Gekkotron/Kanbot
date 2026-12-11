@@ -245,7 +245,7 @@ fn public_has_the_documented_shape() {
         json!({
             "five_hour": null, "week": null, "hold": null, "cap": null, "forecast": null,
             "error": null, "checked_at": null,
-            "limits": {"hold_5h": 90, "hold_week": 98, "pace": true},
+            "limits": {"hold_5h": 90, "hold_week": 98, "pace": true, "auto": false},
         }),
         "before any read"
     );
@@ -263,12 +263,12 @@ fn public_has_the_documented_shape() {
                               "resets_at": "2027-01-15T11:00:00+00:00", "hold": 90, "hold_at": null},
                 "week": {"pct": 18.3, "burn": 0.13, "at_reset": 21.3,
                          "resets_at": "2027-01-16T08:00:00+00:00", "hold": 98, "hold_at": null},
-                "cap": 2, "of": 4, "bound": "5-hour", "estimated": true,
+                "cap": 2, "of": 4, "bound": "5-hour", "estimated": true, "auto": false,
                 "readings": [{"at": "2027-01-15T08:00:00+00:00", "pct": 20.0}],
             },
             "error": null,
             "checked_at": "2027-01-15T08:00:00+00:00",
-            "limits": {"hold_5h": 90, "hold_week": 98, "pace": true},
+            "limits": {"hold_5h": 90, "hold_week": 98, "pace": true, "auto": false},
         })
     );
 }
@@ -282,4 +282,54 @@ fn an_off_gate_never_holds() {
     assert_eq!(g.hold(&s), None);
     assert_eq!(g.cap(&s, 4), None);
     assert_eq!(g.public(&s)["error"], json!("usage is not read here"));
+}
+
+/// Auto agents on, up to `max`, with the default manual total of 4.
+fn auto(max: i64) -> Settings {
+    let mut s = limits(90, 98, false);
+    s.auto_agents = true;
+    s.auto_agents_max = max;
+    s
+}
+
+#[test]
+fn auto_cap_goes_above_max_workers_total() {
+    // Seven agents burn 12 %/h with 3 h left: room for far more than the ceiling of 8.
+    let (fake, g, _h) = gate(Ok(body(0.0, 3 * 3600, 10.0)));
+    let s = auto(8);
+    let t0 = Instant::now();
+    let mut caps = Vec::new();
+    for k in 0..6 {
+        let dt = 300 * k;
+        fake.set(Ok(body(k as f64, 3 * 3600, 10.0)));
+        g.refresh_at(&s, 7, t0 + secs(dt), NOW + dt as i64);
+        let c = g.cap_at(&s, s.agent_ceiling(), t0 + secs(dt), NOW + dt as i64);
+        let c = c.expect("auto agents always report a cap");
+        assert_eq!(c.of, 8);
+        caps.push(c.cap);
+    }
+    assert_eq!(
+        caps,
+        [4, 5, 6, 7, 8, 8],
+        "from the start, one step per read"
+    );
+    assert!(!g.full(&s, 7), "a review may start below the auto cap");
+}
+
+#[test]
+fn auto_public_shows_auto() {
+    let (_f, g, _h) = gate(Ok(body(10.0, 3 * 3600, 10.0)));
+    let s = auto(8);
+    let t0 = Instant::now();
+    g.refresh_at(&s, 0, t0, NOW);
+    let v = g.public_at(&s, t0, NOW);
+    assert_eq!(v["forecast"]["auto"], true);
+    assert_eq!(v["limits"]["auto"], true);
+    assert_eq!(v["limits"]["pace"], true, "auto agents imply the pace rule");
+    assert_eq!(v["cap"]["cap"], 4, "no estimate yet: the start value");
+    assert_eq!(v["cap"]["of"], 8);
+    let off = limits(90, 98, true);
+    let v = g.public_at(&off, t0, NOW);
+    assert_eq!(v["forecast"]["auto"], false);
+    assert_eq!(v["limits"]["auto"], false);
 }

@@ -10,25 +10,27 @@ use chrono::{DateTime, Utc};
 
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
+use super::dispatch_pace::hold_and_pace;
 use super::start::{Start, start_card_at, start_forced_at};
 use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
 use crate::domain::settings::Settings;
 use crate::domain::time::parse_iso;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
 use crate::ext::se_workspace::project_meta;
-use crate::store::command_ops;
 use crate::store::recovery::{self, Episode, PATH_START};
 use crate::store::settings as store_settings;
 use crate::store::tasks;
 
-/// The caps, from the settings; the built-in ones when the settings cannot be read.
+/// The caps, from the settings; the built-in ones when the settings cannot be read. With
+/// auto agents the total is the start value (no fresh reading) and the per-project default is
+/// the auto ceiling.
 fn read_settings(ctx: &Ctx) -> (Settings, Caps) {
     match ctx.store.read(store_settings::current) {
         Ok(s) => (
             s,
             Caps {
-                total: s.max_workers_total,
-                per_project: s.max_workers_per_project,
+                total: s.agent_start(),
+                per_project: s.project_default_cap(),
             },
         ),
         Err(e) => {
@@ -71,19 +73,6 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
         .partition(|c| ctx.forced.contains(&c.card_id));
     let forced = forced.into_iter().map(|c| (c, true));
     forced.chain(rest.into_iter().map(|c| (c, false))).collect()
-}
-
-/// Reviews now: (running, queued ones that could start now); none when the store cannot
-/// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
-/// limit cannot take a slot yet and holds none.
-fn reviews(ctx: &Ctx, max_reviewers: i64) -> (i64, i64) {
-    let jobs = ctx
-        .store
-        .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
-        .unwrap_or_default();
-    let running = jobs.iter().filter(|j| j.running).count() as i64;
-    let queued = jobs.len() as i64 - running;
-    (running, queued.min((max_reviewers - running).max(0)))
 }
 
 /// What a run did, as the status line. `held`: why cards wait for the load to drop, and
@@ -157,36 +146,6 @@ fn with_refills(refilled: Option<String>, rest: String) -> String {
         Some(r) => format!("{r}; {rest}"),
         None => rest,
     }
-}
-
-/// Why starts wait, if they do (the machine overloaded: crate::load; the Claude usage:
-/// crate::usage), and the usage forecast's lower worker total, which `caps` takes. Only forced
-/// starts go while a hold lasts.
-fn hold_and_pace(
-    ctx: &Ctx,
-    settings: &Settings,
-    caps: &mut Caps,
-) -> (Option<String>, Option<String>, i64) {
-    let hold = ctx
-        .load
-        .check(settings)
-        .map(|h| h.text())
-        .or_else(|| ctx.usage.hold(settings));
-    // A hold starts nothing, so a lower cap would only add noise to its line.
-    let pace = ctx
-        .usage
-        .cap(settings, caps.total)
-        .filter(|_| hold.is_none());
-    // The cap counts workers and reviews: the running reviews take their share, and the
-    // queued ones that can start now come first, since a review finishes a card and a
-    // worker starts one (T-603).
-    let mut queued_reviews = 0;
-    if let Some(p) = &pace {
-        let (running, queued) = reviews(ctx, settings.max_reviewers);
-        queued_reviews = queued;
-        caps.total = (p.cap - running - queued).max(0);
-    }
-    (hold, pace.map(|p| p.text), queued_reviews)
 }
 
 /// One dispatcher run. Never fails: problems become the result text, and the first start
@@ -386,6 +345,9 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     }
 }
 
+#[cfg(test)]
+#[path = "dispatch_auto_tests.rs"]
+mod auto_tests;
 #[cfg(test)]
 #[path = "dispatch_backoff_tests.rs"]
 mod backoff_tests;
