@@ -17,6 +17,7 @@ pub mod launch;
 pub mod model;
 pub mod pass_log;
 pub mod plan;
+mod plan_wait;
 pub mod pr;
 pub mod pr_lookup;
 pub mod reconcile;
