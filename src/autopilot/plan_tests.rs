@@ -3,8 +3,8 @@ use crate::domain::question::{MESSAGE_PREFIX, question_key};
 
 const NOW: &str = "2026-12-08T10:00:00+00:00";
 
-fn agent(state: &str) -> SeAgent {
-    SeAgent {
+fn agent(state: &str) -> Agent {
+    Agent {
         state: state.into(),
         stable_target_id: Some("t:1".into()),
         provider_key: Some("claude".into()),

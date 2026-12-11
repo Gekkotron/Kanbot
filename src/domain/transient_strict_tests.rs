@@ -98,3 +98,27 @@ fn strict_keeps_a_marker_that_opens_a_clause_after_a_separator() {
     let tried = "Tried twice; API error from staging (connection refused), needs a human";
     assert_eq!(classify_strict(tried).class, Class::Network);
 }
+
+#[test]
+fn strict_error_code_only_before_dns() {
+    // a numbered list after a colon is prose: the tool error code is allowed only before
+    // `could not resolve host` (curl's `(6) `, cargo's `[6] `), not before every marker
+    for prose in [
+        "Blocked: two issues: (1) HTTP 503 from staging, needs a human",
+        "Blocked: two issues: (1) API Error from staging, needs a human",
+        "Blocked: two issues: [2] 429 Too Many Requests from GitHub, so I stopped",
+        "two issues: (1) error connecting to the db, needs a human",
+        "two issues: (2) fatal: unable to access the repo, needs a human",
+    ] {
+        assert_eq!(classify_strict(prose).class, Class::Permanent, "{prose}");
+    }
+    // the same markers with no number in between still open a machine line
+    assert_eq!(
+        classify_strict("Blocked: HTTP 503 from staging").class,
+        Class::ApiOutage
+    );
+    assert_eq!(
+        classify_strict("Blocked: two issues: (1) Could not resolve host: github.com").kind,
+        "dns"
+    );
+}

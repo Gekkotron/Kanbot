@@ -6,10 +6,8 @@ use std::path::Path;
 
 use super::Ctx;
 use super::discover::ProjectInfo;
-use crate::ext::se::{
-    AGENT_TIMEOUT, Se, is_refusal, is_timeout, is_transient, parse_created, pick_launched,
-};
-use crate::ext::se_workspace::find_worktree;
+use crate::ext::launcher::{Created, Launcher};
+use crate::ext::se::{AGENT_TIMEOUT, is_refusal, is_timeout, is_transient, pick_launched};
 use crate::store::settings;
 use rusqlite::OptionalExtension;
 
@@ -94,12 +92,9 @@ pub fn launch(
         .map_err(|e| LaunchError::Create(format!("brief {}: {e}", brief.display())))?;
     let name = worktree_name(names.0, names.1);
     let card_id = names.0;
-    let se = ctx.se();
-    let (mut path, target, reused) = match se.worktree_create(workspace, se_project, label, &name) {
-        Ok(answer) => {
-            let (path, target) = parse_created(&answer);
-            (path, target, false)
-        }
+    let se = ctx.launcher();
+    let (mut path, target, reused) = match se.create_worktree(workspace, se_project, label, &name) {
+        Ok(made) => (made.path, made.target, false),
         // A worktree of that name left by an earlier attempt is reused.
         Err(e) if !is_refusal(&e) => match existing(ctx, se_project, &name) {
             Some(found) => (Some(found), None, true),
@@ -114,9 +109,9 @@ pub fn launch(
                 std::thread::sleep(LIST_DELAY);
             }
             let list = se
-                .workspace_list(AGENT_TIMEOUT)
+                .inventory(AGENT_TIMEOUT)
                 .map_err(refusal_or(LaunchError::Create))?;
-            if let Some(found) = find_worktree(&list, se_project, &name) {
+            if let Some(found) = list.find_worktree(se_project, &name) {
                 path = Some(found.path);
                 branch = found.branch;
                 break;
@@ -140,8 +135,8 @@ pub fn launch(
         }
     }
     match run_agent(ctx, card_id, &worktree, model, label, &prompt) {
-        Ok(answer) => Ok(Launched {
-            target: parse_created(&answer).1.or(target),
+        Ok(run) => Ok(Launched {
+            target: run.target.or(target),
             worktree,
             branch,
         }),
@@ -158,10 +153,10 @@ fn run_agent(
     model: Option<&str>,
     label: &str,
     prompt: &str,
-) -> Result<serde_json::Value, String> {
-    let se = ctx.se();
-    let launch = || se.layout_run_tabs(worktree, model, label, prompt);
-    let timed_out = |e| adopt(&se, worktree, label, e);
+) -> Result<Created, String> {
+    let se = ctx.launcher();
+    let launch = || se.launch(worktree, model, label, prompt);
+    let timed_out = |e| adopt(&*se, worktree, label, e);
     with_retries(ctx, card_id, label, "launch", launch, timed_out)
 }
 
@@ -207,17 +202,15 @@ fn with_retries<T>(
 /// again would put a second worker in the same worktree. The one running agent of this card
 /// that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
 /// attempt in a reused worktree, nor another tab. Without one the launch failed.
-fn adopt(
-    se: &Se<'_>,
-    worktree: &str,
-    label: &str,
-    error: String,
-) -> Result<serde_json::Value, String> {
+fn adopt(se: &dyn Launcher, worktree: &str, label: &str, error: String) -> Result<Created, String> {
     let agents = se.agents(worktree).map(Option::unwrap_or_default);
     match agents.map(|all| pick_launched(&all, label)) {
         Ok(Some(agent)) => {
             tracing::warn!("dispatch: {label}: launch timed out but the agent runs; using it");
-            Ok(serde_json::json!({ "stable_target_id": agent.stable_target_id }))
+            Ok(Created {
+                path: None,
+                target: agent.stable_target_id,
+            })
         }
         Ok(None) => Err(format!(
             "{error} (no running agent of this card in the worktree; not tried again)"
@@ -258,8 +251,8 @@ fn stop_reason(ctx: &Ctx, card_id: &str) -> Option<String> {
 
 /// The path of the worktree `name` of `se_project`, if `se` already lists it.
 fn existing(ctx: &Ctx, se_project: &str, name: &str) -> Option<String> {
-    let list = ctx.se().workspace_list(AGENT_TIMEOUT).ok()?;
-    find_worktree(&list, se_project, name).map(|f| f.path)
+    let list = ctx.launcher().inventory(AGENT_TIMEOUT).ok()?;
+    list.find_worktree(se_project, name).map(|f| f.path)
 }
 
 /// Turn an `se` error into [`LaunchError::Refused`] when `se` refuses, else `other`.
