@@ -87,7 +87,8 @@ fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
 fn comes_back(ctx: &Ctx, id: &str) -> bool {
     super::recover_worker::is_recoverable_block(ctx, id)
         || matches!(
-            ctx.store.read(|c| super::recover::is_recoverable_start(c, id)),
+            ctx.store
+                .read(|c| super::recover::is_recoverable_start(c, id)),
             Ok(true)
         )
 }

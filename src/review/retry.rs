@@ -335,6 +335,9 @@ Testing and click Review & merge to try again"
 }
 
 #[cfg(test)]
+#[path = "retry_reviewer_tests.rs"]
+mod reviewer_tests;
+#[cfg(test)]
 #[path = "retry_tests.rs"]
 mod tests;
 #[cfg(test)]

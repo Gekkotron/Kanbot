@@ -35,18 +35,6 @@ pub fn stop_error(text: &str) -> Option<&str> {
     (line.starts_with("API Error") || usage).then_some(line)
 }
 
-/// The kind of a transient API error, the ones worth a resume, from
-/// [`super::transient::classify`] (a `Network` or `ApiOutage` class): `sleep` (the computer
-/// went to sleep mid-response), `timeout`, `connection`, `dns`, `socket`, `overloaded`,
-/// `server` (a 5xx) or `se` (super.engineering's app check).
-/// `None` for anything else (a content filter, a bad request, a usage limit...): those
-/// stay stopped until a person looks. The kind, not the whole line, keys the resume, since
-/// a request id in the message would make every error look new.
-pub fn transient_kind(error: &str) -> Option<&'static str> {
-    let f = classify(error);
-    matches!(f.class, Class::Network | Class::ApiOutage).then_some(f.kind)
-}
-
 /// The card comment after a resume.
 pub fn resumed_comment(error: &str) -> String {
     format!("↻ resumed after: {error}")
@@ -78,49 +66,6 @@ mod tests {
         }
         assert_eq!(stop_error("The usage limit reached a new high"), None);
         assert_eq!(stop_error("Done. You've hit your target."), None);
-    }
-
-    #[test]
-    fn transient_errors_have_a_kind() {
-        let cases = [
-            (
-                "API Error: Your computer went to sleep mid-response",
-                "sleep",
-            ),
-            (
-                r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
-                "overloaded",
-            ),
-            ("API Error: Connection error.", "connection"),
-            (
-                "API Error: Connection lost mid-response. The response above may be incomplete.",
-                "connection",
-            ),
-            ("API Error: connection closed by peer", "connection"),
-            ("API Error: Request timed out.", "timeout"),
-            (
-                r#"API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}"#,
-                "server",
-            ),
-            ("API Error: 503 upstream", "server"),
-            ("API Error (502 Bad Gateway)", "server"),
-        ];
-        for (line, kind) in cases {
-            assert_eq!(transient_kind(line), Some(kind), "{line}");
-        }
-    }
-
-    #[test]
-    fn other_errors_are_not_transient() {
-        for line in [
-            "API Error: Output blocked by content filtering policy",
-            "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy",
-            r#"API Error: 400 {"error":{"message":"prompt is too long: 5000 tokens"}}"#,
-            "API Error: 401 authentication_error",
-            "API Error: 5000 is not a status",
-        ] {
-            assert_eq!(transient_kind(line), None, "{line}");
-        }
     }
 
     #[test]

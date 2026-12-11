@@ -313,5 +313,9 @@ fn a_card_a_person_moved_before_the_half_started_block_gets_no_wait() {
     assert_eq!(b.f.status(&b.card), "backlog");
     assert!(b.row().is_none(), "no wait for a card a person moved");
     assert_eq!(b.count("↻ waiting"), 0);
-    assert_eq!(b.count("autopilot: worktree "), 1, "the reason is a comment");
+    assert_eq!(
+        b.count("autopilot: worktree "),
+        1,
+        "the reason is a comment"
+    );
 }

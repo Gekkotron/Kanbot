@@ -298,5 +298,8 @@ fn recover_one(
 }
 
 #[cfg(test)]
+#[path = "recover_worker_slot_tests.rs"]
+mod slot_tests;
+#[cfg(test)]
 #[path = "recover_worker_tests.rs"]
 mod tests;

@@ -334,10 +334,7 @@ fn half_started(error: &str, archived: bool) -> Case {
     c.f.fake
         .on("/fake/bin/se worktree close w1", CmdOutput::ok("{}"));
     let (card, worker) = (c.card.clone(), c.worker);
-    let comment = format!(
-        "autopilot: worktree {}{HALF_STARTED}{error}",
-        c.wt
-    );
+    let comment = format!("autopilot: worktree {}{HALF_STARTED}{error}", c.wt);
     c.f.ctx
         .store
         .write(|tx| {
