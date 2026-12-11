@@ -9,7 +9,7 @@ use super::Ctx;
 use super::caps::Caps;
 use super::discover::ProjectInfo;
 use super::recover::{blocked_ids, is_due, latest_block};
-use super::reopen::released_for_reopen;
+use super::reopen::{released_for_reopen, returning};
 use super::start::{Gate, check_slot};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::retry::{EPISODE_GAP_SECS, try_comment};
@@ -35,7 +35,8 @@ pub struct Room<'a> {
 }
 
 /// Whether the card's worker may run now: nothing holds the starts and the caps (the
-/// dispatcher's own check) leave a slot in its project.
+/// dispatcher's own check) leave a slot in its project. The rows the next sync re-opens (the
+/// cards moved back earlier, in this sweep or an earlier run) count as running.
 fn has_room(ctx: &Ctx, id: &str, room: &Room) -> Result<bool> {
     if room.held {
         return Ok(false);
@@ -53,10 +54,12 @@ fn has_room(ctx: &Ctx, id: &str, room: &Room) -> Result<bool> {
             caps: room.caps,
             high: room.high,
         };
+        let mut reserved = returning(c)?;
+        reserved.retain(|r| r.task_id != id);
         // The card's own worker, if still running, already has its slot.
         let mut running = workers::running(c)?;
         running.retain(|r| r.task_id != id);
-        Ok(check_slot(&running, gate, &w.project_id, max).is_ok())
+        Ok(check_slot(&running, &reserved, gate, &w.project_id, max).is_ok())
     })
 }
 
@@ -169,16 +172,17 @@ fn end_stale(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The comment with a leading `Blocked:` removed from each line, so the error line the card
+/// The comment with a leading `Blocked:` (any case) removed from each line, so the error line the card
 /// shows is the error itself.
 fn without_prefix(comment: &str) -> String {
     let strip = |l: &str| {
         let l = l.trim();
-        l.strip_prefix("Blocked:")
-            .or_else(|| l.strip_prefix("blocked:"))
-            .unwrap_or(l)
-            .trim()
-            .to_string()
+        match l.get(..8) {
+            Some(head) if head.eq_ignore_ascii_case("blocked:") => &l[8..],
+            _ => l,
+        }
+        .trim()
+        .to_string()
     };
     comment.lines().map(strip).collect::<Vec<_>>().join("\n")
 }

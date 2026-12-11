@@ -222,6 +222,9 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         Vec::new()
     });
     let high = high_candidates(&projects);
+    // Before the recoveries, on purpose: a card coming back from a worker block asks the same
+    // hold and the same paced total as a start (its `Room`). Reading them first has no other
+    // effect: the pace only lowers `caps.total`, which no recovery before this point reads.
     let (hold, pace) = hold_and_pace(ctx, &settings, &mut caps);
     let recovered = recover::recover_start_blocks(ctx, now);
     let room = recover_worker::Room {
@@ -230,6 +233,8 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         projects: &projects,
         held: hold.is_some(),
     };
+    // A card moved back holds its slot until the sync re-opens its worker: every claim counts
+    // the rows the sync will re-open (`reopen::returning`), in this run and the next ones.
     let worker_blocks = recover_worker::recover_worker_blocks(ctx, now, &room);
     let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
@@ -362,6 +367,9 @@ mod recovery_tests;
 #[cfg(test)]
 #[path = "dispatch_refill_tests.rs"]
 mod refill_tests;
+#[cfg(test)]
+#[path = "dispatch_reserve_tests.rs"]
+mod reserve_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;

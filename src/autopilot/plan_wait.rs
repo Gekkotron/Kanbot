@@ -94,7 +94,14 @@ pub(super) fn plan_waiting(
         }
         // Only a positive signal ends the episode: a question, or a finished turn. An idle
         // pass with no text (a glitch) leaves it as it is.
-        _ if snap.stop_episode.is_some() && (question.is_some() || snap.last_text.is_some()) => {
+        // An empty or blank text is a glitch like no text.
+        _ if snap.stop_episode.is_some()
+            && (question.is_some()
+                || snap
+                    .last_text
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())) =>
+        {
             acts.episode = EpisodeChange::End;
         }
         _ => {}

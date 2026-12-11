@@ -12,6 +12,7 @@ use super::brief::{BriefInput, render};
 use super::caps::{Candidate, Caps, Refusal, check_claim, held_slots};
 use super::discover::ProjectInfo;
 use super::launch::{LaunchError, launch};
+use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
@@ -87,17 +88,28 @@ pub(super) struct Gate<'a> {
 }
 
 /// The cap check of a claim, on the `running` workers: the board cap, the project's cap
-/// (`max_workers` overrides the default) and the slots held for high-priority projects.
+/// (`max_workers` overrides the default) and the slots held for high-priority projects. The
+/// `reserved` workers count as running although their row is not yet: the rows the next sync
+/// re-opens ([`returning`]), such as the cards moved back from a worker block (A.1.8).
 pub(super) fn check_slot(
     running: &[workers::Worker],
+    reserved: &[workers::Worker],
     gate: Gate,
     project_id: &str,
     max_workers: Option<i64>,
 ) -> Result<(), Refusal> {
     let Gate { caps, high } = gate;
+    let reserved: Vec<&workers::Worker> = reserved
+        .iter()
+        .filter(|r| running.iter().all(|w| w.task_id != r.task_id))
+        .collect();
     let mut by_project: HashMap<String, i64> = HashMap::new();
-    for w in running {
-        *by_project.entry(w.project_id.clone()).or_default() += 1;
+    for project in running
+        .iter()
+        .map(|w| &w.project_id)
+        .chain(reserved.iter().map(|w| &w.project_id))
+    {
+        *by_project.entry(project.clone()).or_default() += 1;
     }
     let held = held_slots(project_id, &by_project, high);
     let here = by_project.get(project_id).copied().unwrap_or(0);
@@ -105,7 +117,7 @@ pub(super) fn check_slot(
         caps,
         project_id,
         caps.for_project(max_workers),
-        running.len() as i64,
+        (running.len() + reserved.len()) as i64,
         here,
         &held,
     )
@@ -126,7 +138,8 @@ fn claim_row(
         let row = NewWorker::claim(card_id, &project.id, &now_iso());
         return Ok(Claim::Row(workers::insert(conn, &row)?));
     };
-    if let Err(refusal) = check_slot(&running, gate, &project.id, project.max_workers) {
+    let reserved = returning(conn)?;
+    if let Err(refusal) = check_slot(&running, &reserved, gate, &project.id, project.max_workers) {
         return Ok(Claim::Refused(refusal));
     }
     let row = NewWorker::claim(card_id, &project.id, &now_iso());
