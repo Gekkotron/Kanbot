@@ -11,6 +11,7 @@ Description:
 Acceptance:
 {{acceptance}}
 {{images_line}}
+{{comments_line}}
 
 Board API: POST /api/tasks/{{card_id}}/move {"to_status","comment","expected_from"};
 POST /api/tasks/{{card_id}}/comment {"text"}; PATCH /api/tasks/{{card_id}} {"size"}; POST /api/tasks/{{card_id}}/links {"type":"pr","value":url}.

@@ -31,15 +31,23 @@ fn os_of(label: &str) -> Option<&'static str> {
     .map(|(_, os)| os)
 }
 
-/// Whether two jobs take their runner from the same pool: the same OS family, or a label
-/// in common when neither names an OS.
+/// Whether two jobs take their runner from the same pool: never a self-hosted and a hosted
+/// one (T-586), else the same OS family, or a label in common when neither names an OS.
 pub fn same_runner(a: &Value, b: &Value) -> bool {
     let (la, lb) = (labels(a), labels(b));
+    if is_self_hosted(&la) != is_self_hosted(&lb) {
+        return false;
+    }
     let os = |l: &[String]| l.iter().find_map(|x| os_of(x));
     match (os(&la), os(&lb)) {
         (Some(x), Some(y)) => x == y,
         _ => la.iter().any(|x| lb.contains(x)),
     }
+}
+
+/// Whether a job runs on a runner of the repo's own (the `self-hosted` label).
+fn is_self_hosted(labels: &[String]) -> bool {
+    labels.iter().any(|l| l == "self-hosted")
 }
 
 /// Whether a job has a runner: `in_progress`.
@@ -63,12 +71,34 @@ mod tests {
             &job(&["ubuntu-24.04"]),
             &job(&["ubuntu-latest"])
         ));
-        assert!(same_runner(
+        assert!(!same_runner(&job(&["macos-15"]), &job(&["ubuntu-latest"])));
+        assert!(!same_runner(&job(&["windows-2022"]), &job(&["macos-14"])));
+    }
+
+    #[test]
+    fn self_hosted_runners_form_their_own_pool() {
+        // T-586: self-hosted jobs do not count against the hosted limit, so they never share
+        // a pool with a hosted image, whatever its OS.
+        assert!(!same_runner(
             &job(&["self-hosted", "Linux"]),
             &job(&["ubuntu-latest"])
         ));
-        assert!(!same_runner(&job(&["macos-15"]), &job(&["ubuntu-latest"])));
-        assert!(!same_runner(&job(&["windows-2022"]), &job(&["macos-14"])));
+        assert!(!same_runner(
+            &job(&["ubuntu-latest"]),
+            &job(&["self-hosted", "Linux"])
+        ));
+        assert!(!same_runner(
+            &job(&["self-hosted", "macOS"]),
+            &job(&["macos-14"])
+        ));
+        assert!(same_runner(
+            &job(&["self-hosted", "Linux"]),
+            &job(&["self-hosted", "linux", "gpu"])
+        ));
+        assert!(!same_runner(
+            &job(&["self-hosted", "Linux"]),
+            &job(&["self-hosted", "macOS"])
+        ));
     }
 
     #[test]

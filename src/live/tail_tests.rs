@@ -86,29 +86,15 @@ impl Hooks for Recorder {
 }
 
 #[test]
-fn only_a_persons_comment_on_a_waiting_worker_wakes_the_sync() {
+fn only_a_persons_comment_wakes_the_sync() {
     let mut c = row(1, "T-1", "user", "comment", None);
-    let waiting = |id: &str| (id == "T-1").then(|| "question".to_string());
-    assert!(answered_waiting(std::slice::from_ref(&c), waiting));
-    let idle = |_: &str| Some("idle".to_string());
-    assert!(answered_waiting(std::slice::from_ref(&c), idle));
-    for state in ["working", "approval", "gone"] {
-        let st = |_: &str| Some(state.to_string());
-        assert!(!answered_waiting(std::slice::from_ref(&c), st), "{state}");
-    }
-    assert!(
-        !answered_waiting(std::slice::from_ref(&c), |_| None),
-        "no worker"
-    );
-    for actor in ["agent:kanban-sync", "claude:T-1", "alice"] {
+    assert!(human_commented(std::slice::from_ref(&c)));
+    for actor in ["agent:kanban-sync", "claude:T-1", "autopilot", "alice"] {
         c.actor = actor.into();
-        assert!(
-            !answered_waiting(std::slice::from_ref(&c), waiting),
-            "{actor}"
-        );
+        assert!(!human_commented(std::slice::from_ref(&c)), "{actor}");
     }
     let moved = row(2, "T-1", "user", "move", Some("blocked"));
-    assert!(!answered_waiting(&[moved], waiting));
+    assert!(!human_commented(&[moved]));
 }
 
 #[test]

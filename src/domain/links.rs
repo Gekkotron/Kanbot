@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use super::Invalid;
+use super::followup::canonical_pr_url;
 use super::pyrepr::{repr_json, repr_list};
 
 pub const LINK_TYPES: [&str; 5] = ["memory", "file", "pr", "url", "plan"];
@@ -45,7 +46,14 @@ fn normalize_link(i: usize, link: &Value) -> Result<(String, String), Invalid> {
         }
     };
     match obj.get("value") {
-        Some(Value::String(v)) if !v.trim().is_empty() => Ok((type_str, v.trim().to_string())),
+        Some(Value::String(v)) if !v.trim().is_empty() => {
+            let value = if type_str == "pr" {
+                canonical_pr_url(v.trim())
+            } else {
+                v.trim()
+            };
+            Ok((type_str, value.to_string()))
+        }
         _ => Err(Invalid(format!(
             "links[{i}].value must be a non-empty string"
         ))),
@@ -69,6 +77,25 @@ mod tests {
             vec![
                 ("pr".to_string(), "https://x/pull/1".to_string()),
                 ("memory".to_string(), "notes".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pr_link_drops_one_trailing_slash_and_other_links_keep_it() {
+        let got = normalize_links(&[
+            json!({"type": "pr", "value": "https://github.com/o/r/pull/7/"}),
+            json!({"type": "url", "value": "https://example.com/a/"}),
+        ])
+        .unwrap();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "pr".to_string(),
+                    "https://github.com/o/r/pull/7".to_string()
+                ),
+                ("url".to_string(), "https://example.com/a/".to_string()),
             ]
         );
     }
