@@ -23,17 +23,44 @@ fn git_cargo_network() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)spurious network error|timeout was reached|couldn't resolve host|couldn't connect to server|failed to connect to \S|ssl connect error|temporary failure in name resolution|nodename nor servname",
+            r"(?i)spurious network error|timeout was reached|couldn't resolve host|couldn't connect to server|failed to connect to \S|connection closed by \S|ssl connect error|temporary failure in name resolution|nodename nor servname",
         )
         .expect("static regex")
     })
 }
 
-/// `true` when one of `lines` (a failed update's output) says the network failed.
+/// How the lines git, ssh, curl and cargo print about a failure start (leading blanks
+/// aside): never a compiler's source snippet (`  |`, `NNN |`), a note or a test's output,
+/// which may quote any text. OpenSSH prints some without its `ssh:` prefix
+/// (`kex_exchange_identification: …`, `Connection reset by <host> port 22`).
+fn failure_line() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"^\s*(fatal:|error:|warning: spurious|ssh:|curl:|\[\d+\] |kex_exchange_identification:|ssh_exchange_identification:|Connection (reset|closed|timed out) by )",
+        )
+        .expect("static regex")
+    })
+}
+
+/// The failure lines among `lines` ([`failure_line`]), and the line after each cargo
+/// `Caused by:`, which holds its cause.
+fn failure_lines(lines: &[String]) -> impl Iterator<Item = &str> {
+    let mut caused = false;
+    lines.iter().filter_map(move |l| {
+        let line = l.trim();
+        if line.is_empty() {
+            return None;
+        }
+        let cause = std::mem::replace(&mut caused, line == "Caused by:");
+        (cause || failure_line().is_match(l)).then_some(line)
+    })
+}
+
+/// `true` when one of the failure lines of `lines` (a failed update's output) says the
+/// network failed.
 pub fn is_transient(lines: &[String]) -> bool {
-    lines
-        .iter()
-        .any(|l| is_network_error(l) || git_cargo_network().is_match(l))
+    failure_lines(lines).any(|l| is_network_error(l) || git_cargo_network().is_match(l))
 }
 
 /// The last run's final lines in `log`: those after its last `update: started` header, at
@@ -84,6 +111,73 @@ mod tests {
         ] {
             assert!(!is_transient(&lines(text)), "{text}");
         }
+    }
+
+    #[test]
+    fn a_compile_error_quoting_a_network_message_is_not_transient() {
+        let text = r#"error[E0308]: mismatched types
+  --> src/ext/gh_net.rs:19:13
+   |
+19 |             r"(?i)connection refused|could not resolve host|timeout was reached",
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `u32`
+   |
+   = note: Couldn't connect to server
+    |
+120 |     let e = "fatal: unable to access: Connection refused";
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ unused
+error: could not compile `kanbot` (lib) due to 1 previous error"#;
+        assert!(!is_transient(&lines(text)));
+        // Nor a failed test whose output says so.
+        let text = "thread 'x' panicked at src/a.rs:3:5:\nconnection refused\ntest x ... FAILED";
+        assert!(!is_transient(&lines(text)));
+    }
+
+    #[test]
+    fn the_failure_lines_of_git_and_cargo_are_read_in_their_context() {
+        let git = "Updating 7bfd62a..e9c1b91\nfatal: unable to access \
+'https://github.com/o/r/': Failed to connect to github.com port 443: Connection refused";
+        assert!(is_transient(&lines(git)));
+        let ssh = "ssh: connect to host github.com port 22: Connection refused\n\
+fatal: Could not read from remote repository.";
+        assert!(is_transient(&lines(ssh)));
+        // OpenSSH does not prefix these with `ssh:`.
+        for ssh in [
+            "kex_exchange_identification: read: Connection reset by peer\n\
+Connection reset by 140.82.121.4 port 22\n\
+fatal: Could not read from remote repository.",
+            "kex_exchange_identification: Connection closed by remote host\n\
+Connection closed by 140.82.121.4 port 22\n\
+fatal: Could not read from remote repository.",
+            "ssh_exchange_identification: read: Connection reset by peer\n\
+fatal: Could not read from remote repository.",
+            "Connection timed out by 140.82.121.4 port 22\n\
+fatal: Could not read from remote repository.",
+        ] {
+            assert!(is_transient(&lines(ssh)), "{ssh}");
+        }
+        let cargo = "    Updating crates.io index
+error: failed to get `regex` as a dependency of package `kanbot v0.1.0`
+
+Caused by:
+  failed to load source for dependency `regex`
+
+Caused by:
+  Unable to update registry `crates-io`
+
+Caused by:
+  download of config.json failed
+
+Caused by:
+  failed to download from `https://index.crates.io/config.json`
+
+Caused by:
+  [7] Couldn't connect to server (Failed to connect to index.crates.io port 443)";
+        assert!(is_transient(&lines(cargo)));
+        let curl = "curl: (6) Could not resolve host: raw.githubusercontent.com";
+        assert!(is_transient(&lines(curl)));
+        // A network message that is not on a failure line is not read.
+        assert!(!is_transient(&lines("  Connection refused")));
+        assert!(!is_transient(&lines("note: could not resolve host x")));
     }
 
     #[test]
