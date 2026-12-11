@@ -26,10 +26,11 @@ fn status_label(status: &str) -> &str {
 
 /// A worker that waits: on a question, or idle (finished, or stopped on an error). One
 /// episode per last message: a question is commented once and the human's queued comments
-/// (whenever they were written, even while it worked) are sent once. A worker stopped on a recoverable error (a network error, an
-/// API outage or a usage limit) is resumed on the shared back-off, every time it stops again,
-/// and a usage limit waits for the reset and for the usage hold; a permanent error is never
-/// resumed. Comments and resumes go only to a running worker.
+/// (whenever they were written, even while it worked) are sent once. A worker stopped on a
+/// recoverable error (a network error, an API outage or a usage limit) is resumed on the
+/// shared back-off, every time it stops again, and a usage limit waits for the reset and for
+/// the usage hold; a permanent error is never resumed. Comments and resumes go only to a
+/// running worker.
 pub(super) fn plan_waiting(
     snap: &Snapshot,
     question: Option<&str>,
@@ -141,9 +142,9 @@ pub(super) fn plan_waiting(
 /// The waiting episode of a worker stopped on the recoverable `line`: sets `acts.episode` and
 /// the autopilot's notes, and says whether to resume it now. A failure is fresh when the
 /// card has no waiting episode, the episode is another one, or the worker ran since the last
-/// pass (it was working, or asked for approval or an answer); the others only wait for the stored `next_at`.
-/// A worker that ran and stops 2 h or more after its last resume (the episode's start when it
-/// had none) starts a new episode, as a worker block does (A.1.8).
+/// pass (it was working, or asked for approval or an answer); the others only wait for the
+/// stored `next_at`. A worker that ran and stops 2 h or more after its last resume (the
+/// episode's start when it had none) starts a new episode, as a worker block does (A.1.8).
 fn plan_stop(
     snap: &Snapshot,
     line: &str,
