@@ -49,7 +49,7 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
 }
 
 /// The cards in Blocked that are not archived.
-fn blocked_ids(c: &Connection) -> Result<Vec<String>> {
+pub(super) fn blocked_ids(c: &Connection) -> Result<Vec<String>> {
     let mut st = c.prepare(
         "SELECT id FROM tasks WHERE status='blocked' AND archived_at IS NULL ORDER BY id",
     )?;
@@ -57,7 +57,7 @@ fn blocked_ids(c: &Connection) -> Result<Vec<String>> {
 }
 
 /// The latest move of a card into Blocked.
-fn latest_block(c: &Connection, id: &str) -> Result<Option<HistoryRow>> {
+pub(super) fn latest_block(c: &Connection, id: &str) -> Result<Option<HistoryRow>> {
     Ok(history::for_task(c, id, None)?
         .into_iter()
         .rev()
@@ -144,7 +144,7 @@ fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Res
 
 /// Whether the try of `row` is due: its time has come (an empty one counts) and, for a
 /// usage limit, the usage hold is lifted.
-fn is_due(row: &Episode, now: DateTime<Utc>, usage_held: bool) -> bool {
+pub(super) fn is_due(row: &Episode, now: DateTime<Utc>, usage_held: bool) -> bool {
     let time_ok = row
         .next_at
         .as_deref()

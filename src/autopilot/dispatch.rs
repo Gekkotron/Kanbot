@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card_at, start_forced_at};
-use super::{Ctx, PassResult, reconcile, recover, refill, resume};
+use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume};
 use crate::domain::settings::Settings;
 use crate::domain::time::parse_iso;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
@@ -197,6 +197,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         Vec::new()
     });
     let recovered = recover::recover_start_blocks(ctx, now);
+    let worker_blocks = recover_worker::recover_worker_blocks(ctx, now);
     let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
@@ -321,7 +322,10 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         pace.as_ref().map(|p| p.text.as_str()),
     );
     PassResult {
-        result: with_refills(refill::summary(&refilled), with_recovered(&recovered, rest)),
+        result: with_refills(
+            refill::summary(&refilled),
+            recover_worker::with_worker_blocks(&worker_blocks, with_recovered(&recovered, rest)),
+        ),
         error,
     }
 }

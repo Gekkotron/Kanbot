@@ -174,6 +174,15 @@ pub fn tried(tx: &Connection, task_id: &str, path: &str, pending: bool) -> Resul
     Ok(())
 }
 
+/// The resume was delivered: pending = false.
+pub fn clear_pending(tx: &Connection, task_id: &str, path: &str) -> Result<()> {
+    tx.execute(
+        "UPDATE recovery SET pending = 0 WHERE task_id=?1 AND path=?2",
+        [task_id, path],
+    )?;
+    Ok(())
+}
+
 /// Whether a person (not `is_machine_actor`) moved the card after `since`.
 pub fn person_moved_since(c: &Connection, task_id: &str, since: &str) -> Result<bool> {
     Ok(history::for_task(c, task_id, None)?

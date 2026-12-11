@@ -4,6 +4,7 @@
 
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::relay::{self, Answer};
+use super::sync_recovery::{after_send, pending_error};
 use super::sync_util::{clip, notify};
 use super::{Ctx, cleanup_run, es, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
@@ -118,6 +119,7 @@ fn process_card(
         history: Vec::new(),
         last_text: None,
         running: w.state == WorkerState::Running,
+        block_resume: None,
     };
     if closed {
         let acts = plan_card(&snap, &memo, now);
@@ -161,6 +163,7 @@ fn process_card(
     let found = pr_lookup::lookup(ctx, gh, w, &card, &memo, now)?;
     let (pr_url, pr_number, ci) = (found.url, found.number, found.ci);
     snap.state = state;
+    snap.block_resume = pending_error(ctx, &w.task_id)?;
     snap.question = question.clone();
     snap.pr_url = pr_url.clone();
     snap.pr_number = pr_number;
@@ -257,6 +260,7 @@ fn execute(
                 memo: &acts.memo,
             },
         )?;
+        after_send(ctx, &w.task_id, send, delivered)?;
         if delivered && let Some(put) = &acts.sent {
             put_status(ctx, &w.task_id, put)?;
             record_push(&mut memo, put, now);
