@@ -38,7 +38,7 @@ pub(super) fn read(f: &Fixture, r: Result<String, String>) {
 }
 
 /// Project `demo` with room for four workers, every create answered.
-fn board() -> Fixture {
+pub(super) fn board() -> Fixture {
     let f = Fixture::new();
     enabled(&f);
     f.settings(&[("max_workers_total", 4), ("max_workers_per_project", 4)]);
@@ -199,7 +199,7 @@ fn an_empty_queue_says_nothing_about_the_usage() {
 }
 
 /// Queue a review of `card`, as the review sweep or the button would.
-fn queue_review(f: &Fixture, card: &str) {
+pub(super) fn queue_review(f: &Fixture, card: &str) {
     f.ctx
         .store
         .write(|tx| {

@@ -203,7 +203,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     // Before the recoveries, on purpose: a card coming back from a worker block asks the same
     // hold and the same paced total as a start (its `Room`). Reading them first has no other
     // effect: the pace only lowers `caps.total`, which no recovery before this point reads.
-    let (hold, pace, queued_reviews) = hold_and_pace(ctx, &settings, &mut caps);
+    let (hold, pace, share) = hold_and_pace(ctx, &settings, &mut caps);
     let recovered = recover::recover_start_blocks(ctx, now);
     let room = recover_worker::Room {
         caps: &caps,
@@ -284,14 +284,22 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         };
         match outcome {
             Start::Started(_) => started.push(cand.card_id.clone()),
-            Start::Refused(Refusal::Total(why)) => {
-                tracing::info!("dispatch: {why}");
-                reviews_first = queued_reviews;
-                break;
-            }
-            Start::Refused(Refusal::Project(why)) => {
-                tracing::info!("dispatch: {}: {why}", cand.project_id);
-                closed_projects.insert(cand.project_id.clone());
+            Start::Refused(refusal) => {
+                // The status line names the queued reviews only when their share is what
+                // refused the card (T-616).
+                if share.refused(ctx, &caps, &high, project) {
+                    reviews_first = share.queued;
+                }
+                match refusal {
+                    Refusal::Total(why) => {
+                        tracing::info!("dispatch: {why}");
+                        break;
+                    }
+                    Refusal::Project(why) => {
+                        tracing::info!("dispatch: {}: {why}", cand.project_id);
+                        closed_projects.insert(cand.project_id.clone());
+                    }
+                }
             }
             Start::Skipped(why) => {
                 tracing::info!("dispatch: {}: skipped ({why})", cand.card_id);
@@ -366,6 +374,9 @@ mod refill_tests;
 #[cfg(test)]
 #[path = "dispatch_reserve_tests.rs"]
 mod reserve_tests;
+#[cfg(test)]
+#[path = "dispatch_review_share_tests.rs"]
+mod review_share_tests;
 #[cfg(test)]
 #[path = "dispatch_tests.rs"]
 mod tests;

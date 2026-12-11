@@ -3,8 +3,37 @@
 
 use super::Ctx;
 use super::caps::Caps;
+use super::discover::ProjectInfo;
+use super::start;
 use crate::domain::settings::Settings;
 use crate::store::command_ops;
+
+/// The queued reviews' share of a paced cap: how many come before new workers, and the
+/// workers' total the run would have had without them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ReviewShare {
+    pub queued: i64,
+    pub total_without: i64,
+}
+
+impl ReviewShare {
+    /// Whether this share is what refused a claim on `project`: the same check with the
+    /// total it had without the queued reviews would have let it through (T-616). Running
+    /// workers that fill the cap anyway, a full project, or a slot held for a high-priority
+    /// project at that total are not the reviews' doing.
+    pub fn refused(&self, ctx: &Ctx, caps: &Caps, high: &[String], project: &ProjectInfo) -> bool {
+        if self.queued == 0 {
+            return false;
+        }
+        let without = Caps {
+            total: self.total_without,
+            ..*caps
+        };
+        ctx.store
+            .read(|c| start::refusal(c, &without, high, project))
+            .is_ok_and(|r| r.is_none())
+    }
+}
 
 /// Reviews now: (running, queued ones that could start now); none when the store cannot
 /// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
@@ -26,7 +55,7 @@ pub(super) fn hold_and_pace(
     ctx: &Ctx,
     settings: &Settings,
     caps: &mut Caps,
-) -> (Option<String>, Option<String>, i64) {
+) -> (Option<String>, Option<String>, ReviewShare) {
     let hold = ctx
         .load
         .check(settings)
@@ -40,11 +69,14 @@ pub(super) fn hold_and_pace(
     // The cap counts workers and reviews: the running reviews take their share, and the
     // queued ones that can start now come first, since a review finishes a card and a
     // worker starts one (T-603).
-    let mut queued_reviews = 0;
+    let mut share = ReviewShare::default();
     if let Some(p) = &pace {
         let (running, queued) = reviews(ctx, settings.max_reviewers);
-        queued_reviews = queued;
+        share = ReviewShare {
+            queued,
+            total_without: (p.cap - running).max(0),
+        };
         caps.total = (p.cap - running - queued).max(0);
     }
-    (hold, pace.map(|p| p.text), queued_reviews)
+    (hold, pace.map(|p| p.text), share)
 }

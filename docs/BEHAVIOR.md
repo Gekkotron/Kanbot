@@ -483,7 +483,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     frees a slot, would always take it. Only the queued reviews that could start now count:
     `min(queued, max(0, max_reviewers - running reviews))`; the ones waiting behind
     `max_reviewers` hold no slot. A run whose cards wait for that reason says `waiting for N
-    queued review(s) first`, N being that count. A result line that says
+    queued review(s) first`, N being that count: (T-616) only when a refused claim (board cap,
+    or a slot held for a high-priority project) would have passed with the total
+    `cap - running reviews`; running workers that fill the cap anyway, or a full project,
+    do not say it. A result line that says
     something else (started, held, skipped...) gets the part `usage: 5-hour usage on course for
     112% at the reset (hold 90%, burn 21.0%/h): at most 2 of 4 agents` (`weekly usage …` when
     the week sets the cap); an empty run stays `nothing to start`. While a hold is on the cap is
