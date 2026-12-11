@@ -321,3 +321,45 @@ cancelling and re-running them (1 of 2)",
     );
     assert_eq!(h.moves()[0].0, "done");
 }
+
+#[test]
+fn a_run_still_refused_30_min_after_the_cancel_stops_though_another_was_accepted() {
+    // T-613: both re-runs refused for 25 min, then run 901's is accepted. Run 900 may stay
+    // refused 30 min after the cancel, not 30 min after 901's re-run.
+    let h = Harness::new();
+    let mut queued_two = queued();
+    queued_two["id"] = json!(701);
+    queued_two["run_id"] = json!(901);
+    let refused = (25.0 * 60.0 / POLL_SEC) as usize;
+    let mut checks = vec![two_runs("pending"); polls_to_threshold()];
+    checks.extend(vec![two_runs("cancel"); refused + 1]);
+    let one_left = json!([
+        {"name": "memory", "state": "CANCELLED", "bucket": "cancel", "link": LINK},
+        {"name": "memory2", "state": "QUEUED", "bucket": "pending", "link": LINK2},
+    ]);
+    checks.push(one_left.to_string());
+    h.world().checks = checks.into();
+    h.world().jobs.insert(501, queued());
+    h.world().jobs.insert(701, queued_two);
+    h.world().run_refusals = [(900, u32::MAX), (901, refused as u32)].into();
+    assert_eq!(h.run(Mode::Button), 75);
+    assert_eq!(h.called("gh run rerun 901"), refused + 1);
+    let tries = h.called(RERUN);
+    assert!((56..=60).contains(&tries), "about 30 min of polls: {tries}");
+    assert!(h.comments().iter().any(|c| c.contains("refused to re-run")));
+}
+
+#[test]
+fn a_list_of_running_jobs_that_keeps_failing_is_read_less_and_less_often() {
+    // T-613: a token without actions:read fails every read; back off from 30 s to 600 s.
+    let h = Harness::new();
+    h.world().checks = [memory("pending")].into();
+    h.world().jobs.insert(501, queued());
+    h.world().runs_blips = u32::MAX;
+    assert_eq!(h.run(Mode::Button), 75, "the 30-min wait still applies");
+    assert_eq!(h.called(CANCEL), 0);
+    let reads = h.called("gh api repos/bot/r/actions/jobs/501");
+    assert_eq!(reads, 6, "after 600 s: +30, +60, +120, +240, +480 s");
+    let list = h.called("gh api repos/bot/r/actions/runs?status=in_progress");
+    assert_eq!(list, 3 * reads, "gh tries a 502 three times per read");
+}

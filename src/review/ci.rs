@@ -57,6 +57,21 @@ struct Queued {
     /// Cancelled runs whose re-run GitHub refused: they stay in `cancelled` while CI fails,
     /// and leave it once CI does not (T-586).
     refused: Vec<i64>,
+    /// When this wait last cancelled runs: a refused re-run gives up 30 min later (T-613).
+    cancelled_at: f64,
+    /// Failed reads of the queued jobs in a row, and no new read before `read_after`: the
+    /// wait backs off from [`POLL_SEC`] to [`QUEUED_NO_RUNNER_SEC`] (T-613).
+    read_fails: u32,
+    read_after: f64,
+}
+
+impl Queued {
+    /// A read of the queued jobs failed: wait twice as long as last time before the next.
+    fn read_failed(&mut self, now: f64) {
+        let wait = POLL_SEC * 2f64.powi(self.read_fails.min(16) as i32);
+        self.read_fails += 1;
+        self.read_after = now + wait.min(QUEUED_NO_RUNNER_SEC);
+    }
 }
 
 /// Whether the other jobs of a repo run on the runner OS of the queued jobs (T-566).
@@ -65,7 +80,7 @@ enum Idle {
     Yes,
     /// Other jobs run on that runner OS: the queued ones wait on the concurrency limit.
     Busy,
-    /// The running jobs could not be read: the next poll asks again (T-586).
+    /// The running jobs could not be read: asked again after a back-off (T-586, T-613).
     Unknown,
 }
 
@@ -138,7 +153,8 @@ impl Run<'_> {
                             .retain(|r| !never.runs.contains(r) || refused.contains(r));
                         queued.refused = refused.clone();
                         if !refused.is_empty() {
-                            if now >= deadline {
+                            // Timed from the cancel: an accepted re-run moves `deadline`.
+                            if now >= queued.cancelled_at + CI_DEADLINE_SEC {
                                 self.say(RERUN_REFUSED);
                                 return Err(Stop::Exit(EXIT_RETRY_LATER));
                             }
@@ -219,6 +235,7 @@ impl Run<'_> {
         if pending.is_empty()
             || !pending.iter().all(waited)
             || pending.iter().any(|c| q.running.contains(link(c)))
+            || now < q.read_after
         {
             return Ok(false);
         }
@@ -237,25 +254,29 @@ impl Run<'_> {
                     if !never_ran(&j) {
                         q.running.insert(link(check).to_string());
                     }
+                    q.read_fails = 0;
                     return Ok(false);
                 }
                 Err(e) => {
                     self.log(&format!("could not read CI job {job}: {e}"));
+                    q.read_failed(now);
                     return Ok(false);
                 }
             }
         }
         let names = stuck.names.join(", ");
-        match self.runners_idle(&stuck_jobs, &names) {
-            Idle::Yes => {}
-            // Keeps the wait's start: one failed read costs one poll, not the 10 min (T-586).
-            Idle::Unknown => return Ok(false),
-            Idle::Busy => {
-                for check in &pending {
-                    q.since.insert(link(check).to_string(), now);
-                }
-                return Ok(false);
+        let idle = self.runners_idle(&stuck_jobs, &names);
+        if idle == Idle::Unknown {
+            // Keeps the wait's start: a failed read costs a back-off, not the 10 min (T-586).
+            q.read_failed(now);
+            return Ok(false);
+        }
+        q.read_fails = 0;
+        if idle == Idle::Busy {
+            for check in &pending {
+                q.since.insert(link(check).to_string(), now);
             }
+            return Ok(false);
         }
         if self.runner_reruns >= MAX_RUNNER_RERUNS {
             return Err(Stop::Block(format!(
@@ -269,6 +290,7 @@ impl Run<'_> {
             }
             q.cancelled.push(*run);
         }
+        q.cancelled_at = now;
         for check in &pending {
             q.since.insert(link(check).to_string(), now);
         }
@@ -282,9 +304,11 @@ and re-running {it} ({} of {MAX_RUNNER_RERUNS})",
         Ok(true)
     }
 
-    /// Whether no other job of the repo runs on the runner OS of these queued jobs. One
-    /// that does means they wait on the account's concurrency limit, not on an outage; an
-    /// unreadable list means the same until the next poll (T-566).
+    /// Whether no other job of the repo runs on the runner OS of these queued jobs (T-566):
+    /// `Yes` lets the caller cancel them; `Busy` means they wait on the account's
+    /// concurrency limit, not on an outage, and their 600 s restart; `Unknown` (the list
+    /// could not be read) cancels nothing and keeps their 600 s, so the read is tried again
+    /// after a back-off (T-586, T-613).
     fn runners_idle(&self, stuck: &[Value], names: &str) -> Idle {
         let jobs = match self.t.gh.in_progress_jobs(&self.url) {
             Ok(jobs) => jobs,

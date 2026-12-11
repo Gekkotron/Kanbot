@@ -1186,8 +1186,10 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    `windows*` family, or a shared label when neither names an OS; a `self-hosted` job shares a
    pool only with `self-hosted` jobs, never with a hosted image) means it waits on the
    account's concurrency limit: no cancel, the 600 s of those checks restart, the 30-min
-   deadline still runs. A failed read makes no cancel at this poll and keeps the 600 s running,
-   so the next poll reads again. Otherwise, within
+   deadline still runs. A failed read (of a queued job or of the running jobs) makes no cancel
+   at this poll and keeps the 600 s running; the jobs are read again after a back-off that
+   starts at one poll (30 s) and doubles after each failed read in a row, up to 600 s, and a
+   read that works resets it (T-613). Otherwise, within
    `MAX_RUNNER_RERUNS`,
    `gh run cancel <run> -R <o/r>` for each of their runs (GitHub cancels no single job), comment
    `review: <names joined ", "> waited over 10 min in the queue with no GitHub runner, cancelling
@@ -1198,7 +1200,8 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    accepted in the same poll get `RERUN_GRACE_SEC`, as any re-run does (T-586). A refused run
    leaves the cancelled set once CI is no longer `failure`, so a later failure of it is a fresh
    runner outage, charged on the budget. Still refused 30
-   min after the cancel -> comment `review: GitHub refused to re-run the cancelled CI run for 30
+   min after the cancel (timed from the cancel, not from a re-run accepted meanwhile, T-613)
+   -> comment `review: GitHub refused to re-run the cancelled CI run for 30
    min, click Review & merge to retry`, exit 75. Budget spent -> the same Block `review: CI
    never got a GitHub runner (runner outage) after 2 re-runs: <names>`. A pending check with no
    Actions job link, or beside a job that has a runner (read once, then waited on), keeps the
