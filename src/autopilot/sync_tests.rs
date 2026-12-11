@@ -270,3 +270,42 @@ fn clip_keeps_one_line_and_cuts_long_errors() {
     assert_eq!(clip("éééé", 2), "éé…");
     assert_eq!(clip("abc", 3), "abc");
 }
+
+#[test]
+fn a_comment_wake_during_the_pass_is_not_undone_by_its_save() {
+    // T-612: the sync reads the memo of a released worker, then waits on gh; meanwhile a
+    // comment wake hands comment 42 over and the intake queues 43. The sync's save keeps both.
+    let s = setup();
+    s.f.ctx
+        .store
+        .write(|tx| {
+            crate::store::worker_ops::release(tx, s.worker, WorkerState::Done, "kanban-sync", "t")
+                .map(|_| ())
+        })
+        .unwrap();
+    s.f.ctx
+        .store
+        .write(|tx| crate::store::worker_sync::update(tx, &s.card, |m| m.waiting = vec![42]))
+        .unwrap();
+    agent_rules(&s, "working", "implementing");
+    s.f.fake.on("gh auth token", CmdOutput::ok("tok"));
+    let (store, card) = (s.f.ctx.store.clone(), s.card.clone());
+    s.f.fake.on_fn("gh pr list", move |_| {
+        store
+            .write(|tx| {
+                crate::store::worker_sync::update(tx, &card, |m| {
+                    m.waiting = vec![43];
+                    m.relayed.push(42);
+                })
+            })
+            .unwrap();
+        CmdOutput::ok("[]")
+    });
+
+    run_sync(&s.f.ctx);
+
+    assert!(s.f.fake.calls().iter().any(|c| c.starts_with("gh pr list")));
+    let m = memo(&s).unwrap();
+    assert_eq!(m.waiting, [43], "42 is not woken a second time");
+    assert_eq!(m.relayed, [42]);
+}

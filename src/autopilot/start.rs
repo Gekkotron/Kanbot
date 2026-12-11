@@ -26,6 +26,9 @@ const SHORT_TITLE: usize = 40;
 
 pub const CLAIM_COMMENT: &str = "autopilot: claimed, starting a worktree";
 
+/// Why a project's cards cannot start: super.engineering holds no project or workspace for it.
+pub const NO_SE_WORKSPACE: &str = "no super.engineering project or workspace";
+
 /// How starting a card ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
@@ -252,7 +255,7 @@ fn start(
 ) -> Start {
     let card_id = cand.card_id.as_str();
     if project.se_project.is_none() || project.se_workspace.is_none() {
-        return Start::Skipped("no super.engineering project or workspace".into());
+        return Start::Skipped(NO_SE_WORKSPACE.into());
     }
     let row_id = match ctx.store.write(|tx| claim_row(tx, gate, project, card_id)) {
         Ok(Claim::Row(id)) => id,

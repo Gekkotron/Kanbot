@@ -123,7 +123,7 @@ fn process_card(
     };
     if closed {
         let acts = plan_card(&snap, &memo, now);
-        finish_closed(ctx, &acts, &w.task_id)?;
+        finish_closed(ctx, &acts, &memo, &w.task_id)?;
         return Ok(Outcome::Synced);
     }
 
@@ -184,6 +184,7 @@ fn process_card(
         ctx,
         se,
         w,
+        &memo,
         target.as_deref(),
         target_id.as_deref(),
         question.as_deref(),
@@ -203,7 +204,7 @@ fn mark_gone(ctx: &Ctx, w: &Worker, gone: bool, now: &str) -> Result<(), String>
         .map_err(es)
 }
 
-fn finish_closed(ctx: &Ctx, acts: &Actions, task_id: &str) -> Result<(), String> {
+fn finish_closed(ctx: &Ctx, acts: &Actions, base: &SyncMemo, task_id: &str) -> Result<(), String> {
     if acts.delete {
         ctx.store
             .write(|tx| agent_status::clear(tx, task_id).map(|_| ()))
@@ -211,17 +212,19 @@ fn finish_closed(ctx: &Ctx, acts: &Actions, task_id: &str) -> Result<(), String>
         ctx.publish_agent(task_id);
     }
     ctx.store
-        .write(|tx| worker_sync::put(tx, &acts.memo))
+        .write(|tx| worker_sync::put_merged(tx, base, &acts.memo))
         .map_err(es)
 }
 
 /// Do the plan in order. Irreversible steps checkpoint the memo, so a later failure cannot
-/// repeat them; the final memo is saved only when everything worked.
+/// repeat them; the final memo is saved only when everything worked, merged with the
+/// comments a comment wake or the intake changed since `base` was read (T-612).
 #[allow(clippy::too_many_arguments)]
 fn execute(
     ctx: &Ctx,
     se: &Se,
     w: &Worker,
+    base: &SyncMemo,
     stored_target: Option<&str>,
     target_id: Option<&str>,
     question: Option<&str>,
@@ -280,7 +283,7 @@ fn execute(
         notify(ctx, msg);
     }
     ctx.store
-        .write(|tx| worker_sync::put(tx, &memo))
+        .write(|tx| worker_sync::put_merged(tx, base, &memo))
         .map_err(es)
 }
 
