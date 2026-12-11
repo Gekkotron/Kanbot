@@ -12,20 +12,20 @@ use crate::ext::cmd::CmdOutput;
 use crate::store::task_ops;
 
 const ERR: &str = "API Error: Connection error.";
-const WORKER: &str = "claude:T-1";
 
 fn blocked_as(s: &Setup, actor: &str, from: &str, comment: &str) {
+    let worker = format!("claude:{}", s.card);
     s.f.ctx
         .store
         .write(|tx| {
-            task_ops::move_to(tx, &s.card, from, WORKER, None, None, None)?;
+            task_ops::move_to(tx, &s.card, from, &worker, None, None, None)?;
             task_ops::move_to(tx, &s.card, "blocked", actor, Some(comment), None, None)
         })
         .unwrap();
 }
 
 fn block(s: &Setup, comment: &str) {
-    blocked_as(s, WORKER, "in_progress", comment);
+    blocked_as(s, &format!("claude:{}", s.card), "in_progress", comment);
 }
 
 fn sweep(s: &Setup, minutes: i64) -> Vec<String> {
@@ -150,7 +150,12 @@ fn a_prose_block_is_never_touched() {
 #[test]
 fn a_block_from_testing_is_left_alone() {
     let s = setup();
-    blocked_as(&s, WORKER, "testing", &format!("Blocked: {ERR}"));
+    blocked_as(
+        &s,
+        &format!("claude:{}", s.card),
+        "testing",
+        &format!("Blocked: {ERR}"),
+    );
     assert!(sweep(&s, 600).is_empty());
     assert!(row(&s).is_none());
     assert_eq!(s.f.status(&s.card), "blocked");
@@ -195,7 +200,7 @@ fn a_card_in_another_column_ends_the_wait() {
     sweep(&s, 0);
     s.f.ctx
         .store
-        .write(|tx| task_ops::move_to(tx, &s.card, "testing", WORKER, None, None, None))
+        .write(|tx| task_ops::move_to(tx, &s.card, "testing", "claude:x", None, None, None))
         .unwrap();
     sweep(&s, 1);
     assert!(row(&s).is_none());
@@ -250,4 +255,57 @@ fn a_person_comment_does_not_end_the_wait() {
     );
     assert!(sent[0].contains(&want), "{}", sent[0]);
     assert!(!row(&s).unwrap().pending);
+}
+
+fn assert_left_alone(s: &Setup) {
+    for minutes in [0, 600] {
+        assert!(sweep(s, minutes).is_empty());
+    }
+    assert!(row(s).is_none());
+    assert_eq!(count(s, "↻"), 0);
+    assert_eq!(s.f.status(&s.card), "blocked");
+}
+
+fn sql(s: &Setup, stmt: &str) {
+    s.f.ctx
+        .store
+        .write(|tx| tx.execute(stmt, []).map(|_| ()).map_err(Into::into))
+        .unwrap();
+}
+
+#[test]
+fn an_old_block_whose_worktree_was_cleaned_up_is_not_moved() {
+    let s = setup();
+    block(&s, &format!("Blocked: {ERR}"));
+    sql(
+        &s,
+        "UPDATE workers SET state='blocked', released_by='kanban-sync', worktree_cleanup='closed'",
+    );
+    assert_left_alone(&s);
+}
+
+#[test]
+fn a_block_by_another_cards_worker_is_left_alone() {
+    let s = setup();
+    blocked_as(&s, "claude:T-2", "in_progress", &format!("Blocked: {ERR}"));
+    assert_left_alone(&s);
+}
+
+#[test]
+fn a_block_with_no_worker_row_is_left_alone() {
+    let s = setup();
+    block(&s, &format!("Blocked: {ERR}"));
+    sql(&s, "DELETE FROM workers");
+    assert_left_alone(&s);
+}
+
+#[test]
+fn a_worker_released_by_someone_else_is_left_alone() {
+    let s = setup();
+    block(&s, &format!("Blocked: {ERR}"));
+    sql(
+        &s,
+        "UPDATE workers SET state='done', released_by='autopilot'",
+    );
+    assert_left_alone(&s);
 }

@@ -51,3 +51,12 @@ fn a_block_resume_waits_for_a_running_idle_worker_without_a_question() {
     let none = stopped("Blocked: API Error: Connection error.");
     assert!(plan_card(&none, &memo(), NOW).send.is_none());
 }
+
+#[test]
+fn a_block_resume_leaves_the_resumed_kind_alone() {
+    let mut s = stopped("API Error: Connection error.");
+    s.block_resume = Some(BLOCK_ERR.into());
+    let a = plan_card(&s, &memo(), NOW);
+    assert!(a.send.unwrap().block_resume);
+    assert_eq!(a.memo.resumed, None);
+}

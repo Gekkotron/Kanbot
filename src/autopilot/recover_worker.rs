@@ -7,13 +7,16 @@ use rusqlite::Connection;
 
 use super::Ctx;
 use super::recover::{blocked_ids, is_due, latest_block};
+use super::reopen::released_for_reopen;
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::retry::{EPISODE_GAP_SECS, try_comment};
 use crate::domain::time::parse_iso;
-use crate::domain::transient::{classify_strict, error_line};
+use crate::domain::transient::{Failure, classify_strict, error_line};
+use crate::domain::worker::WorkerState;
 use crate::store::history::{self, HistoryRow};
 use crate::store::recovery::{self, Episode, PATH_WORKER_BLOCK};
 use crate::store::settings as store_settings;
+use crate::store::worker_ops;
 use crate::store::{Result, StoreError, task_ops};
 
 /// The cards a worker left Blocked on a recoverable error, moved back to the column they came
@@ -51,14 +54,43 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
     moved
 }
 
-/// Whether the card's latest block is a worker's on a recoverable error (the card is going to
-/// come back, so its worktree must stay).
+/// The one test for "this card comes back": its latest block is a recoverable block by its own
+/// worker (`claude:<id>`) from Analyst or In progress, the card is not archived, and its newest
+/// worker row is running or can be re-opened (A.1.6). Returns the block, the column it came
+/// from and its failure. The sweep and the worktree cleanup both use it, so a worktree is kept
+/// exactly when the card will return to a worker.
+pub(super) fn recoverable(
+    c: &Connection,
+    id: &str,
+) -> Result<Option<(HistoryRow, String, Failure)>> {
+    let Some(block) = latest_block(c, id)? else {
+        return Ok(None);
+    };
+    let failure = classify_strict(&without_prefix(
+        block.comment.as_deref().unwrap_or_default(),
+    ));
+    let from = block.from_status.clone().unwrap_or_default();
+    if block.actor != format!("claude:{id}")
+        || !matches!(from.as_str(), "analyst" | "in_progress")
+        || !failure.class.is_recoverable()
+    {
+        return Ok(None);
+    }
+    let live: bool = c.query_row(
+        "SELECT COUNT(*) FROM tasks WHERE id=?1 AND archived_at IS NULL",
+        [id],
+        |r| Ok(r.get::<_, i64>(0)? > 0),
+    )?;
+    let worker_ok = worker_ops::tracked(c)?
+        .into_iter()
+        .find(|w| w.task_id == id)
+        .is_some_and(|w| w.state == WorkerState::Running || released_for_reopen(&w));
+    Ok((live && worker_ok).then_some((block, from, failure)))
+}
+
+/// Whether the card's block is one [`recoverable`] brings back.
 pub fn is_recoverable_block(ctx: &Ctx, id: &str) -> bool {
-    let block = ctx.store.read(|c| latest_block(c, id));
-    matches!(block, Ok(Some(b)) if worker_block(&b).is_some()
-        && classify_strict(&without_prefix(b.comment.as_deref().unwrap_or_default()))
-            .class
-            .is_recoverable())
+    matches!(ctx.store.read(|c| recoverable(c, id)), Ok(Some(_)))
 }
 
 /// The status line with the cards taken back from a worker block first.
@@ -110,13 +142,6 @@ fn without_prefix(comment: &str) -> String {
     comment.lines().map(strip).collect::<Vec<_>>().join("\n")
 }
 
-/// The column a worker's block came from: its actor is `claude:T-…` and it left Analyst or
-/// In progress.
-fn worker_block(h: &HistoryRow) -> Option<&str> {
-    let from = h.from_status.as_deref()?;
-    (h.actor.starts_with("claude:") && matches!(from, "analyst" | "in_progress")).then_some(from)
-}
-
 /// When the last try of the episode `row` was made: the newest `↻ trying again` comment of
 /// the autopilot, or the start of the episode when it made none.
 fn last_try(c: &Connection, id: &str, row: &Episode) -> Result<Option<DateTime<Utc>>> {
@@ -137,19 +162,16 @@ fn last_try(c: &Connection, id: &str, row: &Episode) -> Result<Option<DateTime<U
 /// is due; whether it moved.
 fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
-    let Some(block) = ctx.store.read(|c| latest_block(c, id)).map_err(es)? else {
-        return Ok(false);
-    };
-    let text = without_prefix(block.comment.as_deref().unwrap_or_default());
-    let text = text.as_str();
-    let failure = classify_strict(text);
-    let Some(from) = worker_block(&block).filter(|_| failure.class.is_recoverable()) else {
-        // Not (or no longer) a worker block on a recoverable error: nothing to wait for.
+    let found = ctx.store.read(|c| recoverable(c, id)).map_err(es)?;
+    let Some((block, from, failure)) = found else {
+        // Not (or no longer) a block this card's worker can come back from: no row, no comment.
         return ctx
             .store
             .write(|tx| recovery::end(tx, id, PATH_WORKER_BLOCK).map(|_| false))
             .map_err(es);
     };
+    let text = without_prefix(block.comment.as_deref().unwrap_or_default());
+    let text = text.as_str();
     let line = error_line(text);
     let episode = block.id.to_string();
     let existing = ctx
@@ -197,7 +219,7 @@ fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Res
             match task_ops::move_to(
                 tx,
                 id,
-                from,
+                &from,
                 AUTOPILOT_ACTOR,
                 Some(&comment),
                 None,

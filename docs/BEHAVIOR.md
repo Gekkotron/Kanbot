@@ -607,7 +607,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      worker starts (the row is deleted).
    - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
      looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
-     an actor starting with `claude:` (the worker itself) from `analyst` or `in_progress`.
+     the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
+     `in_progress`.
      The classifier's strict form (A.1.7, `classify_strict`: only the lines in a machine
      format, so worker prose like `tests failed after a timeout` is never taken for an
      error) must call the block's comment recoverable; a leading `Blocked:` is dropped from
@@ -624,7 +625,13 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
      try and sets `pending`, in one transaction. The sync then re-opens the worker (A.1.6,
      "Re-open") and resumes it with the block resume prompt (A.1.4). The worktree of a card
-     whose latest block is a worker block on a recoverable error is not cleaned up (A.1.7).
+     that the test below brings back is not cleaned up (A.1.7).
+     A card comes back only when its own worker can be re-opened: the newest `workers` row is
+     still `running`, or is `done|blocked` released by the sync (`kanban-sync`) with no
+     worktree cleanup recorded and a worktree set (A.1.6). Any other block (an old one whose
+     worktree was already closed, one with no worker row, one by another card's worker) is
+     left alone: no row, no comment, the card stays Blocked. The same test, applied to a
+     card that is not archived, decides whether the cleanup keeps the worktree.
      The episode ends (the row is deleted) when the card is in a status other than
      `blocked | analyst | in_progress` (or archived or gone), when a person moved it after
      `started_at`, or when its latest block is no longer a recoverable worker block. Prose

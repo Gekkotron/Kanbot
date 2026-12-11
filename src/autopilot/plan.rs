@@ -272,14 +272,16 @@ fn plan_waiting(
     }
     let resume =
         error.filter(|e| transient_kind(e).is_some_and(|kind| m.resumed.as_deref() != Some(kind)));
-    if let Some(kind) = resume.and_then(transient_kind) {
-        m.resumed = Some(kind.to_string());
-    }
     let block = snap
         .block_resume
         .as_deref()
         .filter(|_| question.is_none())
         .map(|line| block_resume_prompt(status_label(&snap.card_status), line));
+    if block.is_none()
+        && let Some(kind) = resume.and_then(transient_kind)
+    {
+        m.resumed = Some(kind.to_string());
+    }
     if let Some(prompt) = &block {
         return Some(Send {
             text: match &message {
