@@ -17,11 +17,22 @@ Check git status first, then carry on with the task."
     )
 }
 
-/// The error line of a worker whose turn ended on an API error: its first non-empty line,
-/// when it starts with `API Error`.
-pub fn api_error(text: &str) -> Option<&str> {
+/// The openings of a usage-limit line, as Claude Code writes them.
+const USAGE_LINES: [&str; 4] = [
+    "Claude AI usage limit reached",
+    "Claude usage limit reached",
+    "You've hit your",
+    "You have hit your",
+];
+
+/// The line a stopped worker ended on: its first non-empty line, when it starts with
+/// `API Error`, or when it is a usage-limit line (it classifies as a usage limit and starts
+/// like one of [`USAGE_LINES`]).
+pub fn stop_error(text: &str) -> Option<&str> {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    line.starts_with("API Error").then_some(line)
+    let usage = matches!(classify(line).class, Class::UsageLimit { .. })
+        && USAGE_LINES.iter().any(|p| line.starts_with(p));
+    (line.starts_with("API Error") || usage).then_some(line)
 }
 
 /// The kind of a transient API error, the ones worth a resume, from
@@ -48,11 +59,25 @@ mod tests {
     #[test]
     fn the_error_is_the_first_line_only() {
         assert_eq!(
-            api_error("\n API Error: Connection error.\nmore"),
+            stop_error("\n API Error: Connection error.\nmore"),
             Some("API Error: Connection error.")
         );
-        assert_eq!(api_error("see the API Error below"), None);
-        assert_eq!(api_error(""), None);
+        assert_eq!(stop_error("see the API Error below"), None);
+        assert_eq!(stop_error(""), None);
+    }
+
+    #[test]
+    fn a_usage_limit_line_is_a_stop_error() {
+        for line in [
+            "Claude AI usage limit reached|1796990400",
+            "Claude usage limit reached. Your limit will reset at 3pm",
+            "You've hit your limit · resets 3pm",
+            "You have hit your session limit",
+        ] {
+            assert_eq!(stop_error(&format!("\n{line}\nmore")), Some(line), "{line}");
+        }
+        assert_eq!(stop_error("The usage limit reached a new high"), None);
+        assert_eq!(stop_error("Done. You've hit your target."), None);
     }
 
     #[test]

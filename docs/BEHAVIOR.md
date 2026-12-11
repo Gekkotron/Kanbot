@@ -246,24 +246,39 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   desktop. `se chat list` shows a terminal worker's conversation as `sleeping` even while it
   runs. So a worker se has not restored is reached through the resume (A.1.8 step 5).
 - States used by the board: working|question|approval|idle|gone|unknown. The sync sets
-  `detail` for `question` (the question) and for `idle` when the worker's last message starts
-  with `API Error` (that line): the worker stopped on an error instead of finishing.
-- Resume after a transient error (only a `running` worker, idle, whose last message's first
-  non-empty line starts with `API Error`): the error is transient when (case-insensitive) it
-  contains `went to sleep` (kind `sleep`), `overloaded` or `API Error: 529` (`overloaded`),
-  `timed out` or `timeout` (`timeout`), `connection error|connection reset|connection
-  refused|connection lost|connection closed|econnreset|socket hang up|fetch failed|network
-  error` (`connection`; `API Error: Connection lost mid-response...` is one), or a 5xx status
-  right after the prefix (`API Error: 5xx`, `API Error (5xx`) or `internal server error|bad
-  gateway|service unavailable|gateway timeout` (`server`). If memo.`resumed` != that kind: send
-  `"Your last turn ended on a transient API error. Continue from where you stopped: check git
-  status first, then carry on with the task."`, set `resumed=<kind>`, and comment `"↻ resumed
-  after: <error line>"` once sent. The same kind again in a row is not resent: the card shows
-  the worker stopped. The kind, not the whole line, keys it, because a request id in the
-  message would make every error look new. Another kind is resumed once more. A turn that ends
-  normally (idle without an error, or a question) clears `resumed`; working, approval, gone,
-  unknown and a non-transient error keep it. Other errors (content filter, bad request, usage
-  limit...) are never resent: the worker shows stopped until a person acts.
+  `detail` for `question` (the question) and for `idle` when the worker's last message has a
+  stop line (`stop_error`): its first non-empty line, when it starts with `API Error`, or when
+  it is a usage-limit line (it classifies as a usage limit and starts with `Claude AI usage
+  limit reached`, `Claude usage limit reached`, `You've hit your` or `You have hit your`). The
+  worker stopped on an error instead of finishing.
+- Resume after a stop on an error or a usage limit (only a `running` worker, idle, whose last
+  message has a stop line; T-595). The line is classified (`domain::transient::classify`): a
+  `Permanent` one (content filter, bad request, bad authentication, ...) is never resumed, the
+  worker shows stopped until a person acts, and a stored wait is ended. A recoverable one
+  (`Network`, `ApiOutage` or `UsageLimit`) is resumed on the shared back-off, every time the
+  worker stops again, not once per kind of error:
+  - The wait is the card's `recovery` row on path `worker_stop` (B.1.2), so a restart keeps it.
+    Its `episode` is the card's `moved_at`; `tries` counts the resumes.
+  - A failure is fresh when the card has no waiting row, the row is of another episode, or the
+    worker ran since the last pass (the memo's `last_state` is not `idle`). A new episode
+    (no row of this `moved_at`) is tried at once, except after a usage limit, and the
+    autopilot comments `↻ waiting: <class> — <line>; next try <time>`. A continuing episode's
+    `next_at` is `next_try_at(class, tries, now, usage reset)`: the next try waits 5, 10, 20,
+    40, then 60 minutes; the autopilot comments `↻ still failing: ...` when the last note is
+    6 hours old.
+  - A usage-limit stop waits for the reset plus 2 minutes: the board's 5-hour reset when it
+    falls within 5 hours after the stop, else the epoch in the line (`usage limit
+    reached|<epoch>`), never less than the back-off. It is also held back while the usage hold
+    is on (`UsageGate::hold`), and sent once it lifts.
+  - When `next_at` has passed (and a usage limit is not held), the sync sends `"Your last turn
+    ended on a transient API error. Continue from where you stopped: check git status first,
+    then carry on with the task."`, sets `resumed=<kind>`, sets `tries+1` and `next_at` to
+    none, and comments `"↻ resumed after: <line>"` once sent. A send that is not delivered
+    leaves the row as it was, so the next pass plans it again.
+  - A turn that ends normally (idle without a stop line, or a question) clears `resumed` and
+    ends the row; working, approval, gone and unknown keep it.
+  - A usage-limit stop counts toward neither the gone-worker cap (A.1.8, which counts its own
+    comments) nor the start back-off.
 - Resume after a worker block (Kanbot, A.1.8): when the card's `worker_block` row is `pending`
   (the autopilot moved the card back from Blocked after a transient error), the sync reads
   it into the plan. A `running` worker that is idle with no question gets `"Your card was

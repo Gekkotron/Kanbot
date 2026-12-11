@@ -4,7 +4,7 @@
 
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::relay::{self, Answer};
-use super::sync_recovery::{after_send, pending_error};
+use super::sync_recovery::{after_send, apply_stop, fill};
 use super::sync_util::{clip, notify};
 use super::{Ctx, cleanup_run, es, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
@@ -119,7 +119,8 @@ fn process_card(
         history: Vec::new(),
         last_text: None,
         running: w.state == WorkerState::Running,
-        block_resume: None,
+        moved_at: card.moved_at.clone(),
+        ..Snapshot::default()
     };
     if closed {
         let acts = plan_card(&snap, &memo, now);
@@ -163,7 +164,7 @@ fn process_card(
     let found = pr_lookup::lookup(ctx, gh, w, &card, &memo, now)?;
     let (pr_url, pr_number, ci) = (found.url, found.number, found.ci);
     snap.state = state;
-    snap.block_resume = pending_error(ctx, &w.task_id)?;
+    fill(ctx, &mut snap)?;
     snap.question = question.clone();
     snap.pr_url = pr_url.clone();
     snap.pr_number = pr_number;
@@ -244,9 +245,10 @@ fn execute(
         })
         .map_err(es)?;
     }
+    let mut delivered = false;
     if let Some(send) = &acts.send {
         let tid = target_id.ok_or("no agent id to send to")?;
-        let delivered = relay::deliver(
+        delivered = relay::deliver(
             ctx,
             se,
             &Answer {
@@ -267,6 +269,7 @@ fn execute(
             memo.last_state = Some(put.state.clone());
         }
     }
+    apply_stop(ctx, &w.task_id, acts, delivered)?;
     if let Some(msg) = &acts.notify {
         notify(ctx, msg);
     }
@@ -389,3 +392,7 @@ mod denied_tests;
 #[cfg(test)]
 #[path = "sync_outage_tests.rs"]
 mod outage_tests;
+
+#[cfg(test)]
+#[path = "sync_stop_tests.rs"]
+mod stop_tests;

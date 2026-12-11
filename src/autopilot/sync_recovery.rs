@@ -1,10 +1,14 @@
-//! The sync's side of the worker-block recovery (docs/BEHAVIOR.md, A.1.4 and A.1.8): read
+//! The sync's side of the worker recoveries (docs/BEHAVIOR.md, A.1.4 and A.1.8): read
 //! whether a card's worker still has to be told its card came back, and clear that once the
-//! text went out.
+//! text went out; read and write the card's `worker_stop` waiting episode.
 
-use super::plan::Send;
+use chrono::DateTime;
+
+use super::plan::{Actions, EpisodeChange, Send, Snapshot, UsageView};
 use super::{Ctx, es};
-use crate::store::recovery::{self, PATH_WORKER_BLOCK};
+use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::store::recovery::{self, PATH_WORKER_BLOCK, PATH_WORKER_STOP};
+use crate::store::{settings, task_ops};
 
 /// The error line of the card's pending block resume, if it has one.
 pub(super) fn pending_error(ctx: &Ctx, task_id: &str) -> Result<Option<String>, String> {
@@ -27,5 +31,51 @@ pub(super) fn after_send(
     }
     ctx.store
         .write(|tx| recovery::clear_pending(tx, task_id, PATH_WORKER_BLOCK))
+        .map_err(es)
+}
+
+/// Fill the recovery inputs of the plan: the pending block resume, the card's stop episode,
+/// and, for an idle worker, the usage view.
+pub(super) fn fill(ctx: &Ctx, snap: &mut Snapshot) -> Result<(), String> {
+    snap.block_resume = pending_error(ctx, &snap.card_id)?;
+    snap.stop_episode = ctx
+        .store
+        .read(|c| recovery::get(c, &snap.card_id, PATH_WORKER_STOP))
+        .map_err(es)?;
+    if snap.state == "idle" {
+        let s = ctx.store.read(settings::current).map_err(es)?;
+        snap.usage = UsageView {
+            resets_at: ctx
+                .usage
+                .five_hour_resets_at()
+                .and_then(|t| DateTime::from_timestamp(t, 0)),
+            held: ctx.usage.hold(&s).is_some(),
+        };
+    }
+    Ok(())
+}
+
+/// After the send: the autopilot's notes and the stop episode. A resume that did not go out
+/// changes nothing, so the next pass plans it again.
+pub(super) fn apply_stop(
+    ctx: &Ctx,
+    task_id: &str,
+    acts: &Actions,
+    delivered: bool,
+) -> Result<(), String> {
+    if !delivered && acts.send.as_ref().is_some_and(|s| s.resumed.is_some()) {
+        return Ok(());
+    }
+    for note in &acts.notes {
+        ctx.store
+            .write(|tx| task_ops::comment(tx, task_id, note, AUTOPILOT_ACTOR))
+            .map_err(es)?;
+    }
+    ctx.store
+        .write(|tx| match &acts.episode {
+            EpisodeChange::Keep => Ok(()),
+            EpisodeChange::Put(e) => recovery::put(tx, e),
+            EpisodeChange::End => recovery::end(tx, task_id, PATH_WORKER_STOP).map(|_| ()),
+        })
         .map_err(es)
 }
