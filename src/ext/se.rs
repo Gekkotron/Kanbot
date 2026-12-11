@@ -327,11 +327,14 @@ impl<'a> Se<'a> {
             .map(|_| ())
     }
 
-    /// `se worktree open <path> --json`: registers a worktree that was closed (its files
-    /// kept on disk) again, so an agent can run in it.
-    pub fn worktree_open(&self, path: &str) -> Result<(), String> {
-        self.call_json(&["worktree", "open", path], WORKTREE_TIMEOUT)
-            .map(|_| ())
+    /// `se worktree open <path> [--label <label>] --json`: registers a worktree that was
+    /// closed (its files kept on disk) again, so an agent can run in it.
+    pub fn worktree_open(&self, path: &str, label: Option<&str>) -> Result<(), String> {
+        let mut args = vec!["worktree", "open", path];
+        if let Some(label) = label {
+            args.extend(["--label", label]);
+        }
+        self.call_json(&args, WORKTREE_TIMEOUT).map(|_| ())
     }
 
     /// Step one of a worker start: an exact blank worktree, which `se` allows from an
