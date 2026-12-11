@@ -30,6 +30,9 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
         return Vec::new();
     }
     let usage_held = ctx.usage.hold(&settings).is_some();
+    if let Err(e) = ctx.store.write(|tx| end_stale_waits(tx)) {
+        tracing::warn!("recover: cannot end the stale waits: {e}");
+    }
     let ids = match ctx.store.read(blocked_ids) {
         Ok(ids) => ids,
         Err(e) => {
@@ -46,6 +49,26 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
         }
     }
     moved
+}
+
+/// End the start waits of cards that left `approved | analyst | blocked` (the columns a start
+/// passes through) or that a person moved since the wait began: such a card begins a new
+/// episode when it fails again.
+fn end_stale_waits(tx: &Connection) -> Result<()> {
+    for e in recovery::list(tx, PATH_START)? {
+        let status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM tasks WHERE id=?1 AND archived_at IS NULL",
+                [&e.task_id],
+                |r| r.get(0),
+            )
+            .ok();
+        let open = matches!(status.as_deref(), Some("approved" | "analyst" | "blocked"));
+        if !open || recovery::person_moved_since(tx, &e.task_id, &e.started_at)? {
+            recovery::end(tx, &e.task_id, PATH_START)?;
+        }
+    }
+    Ok(())
 }
 
 /// The cards in Blocked that are not archived.

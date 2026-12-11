@@ -249,3 +249,44 @@ fn a_forced_start_ignores_the_wait() {
     assert_eq!(creates(&b.f).len(), 2, "tried inside the wait");
     assert_eq!(b.row().unwrap().tries, 1, "and counted as a try");
 }
+
+#[test]
+fn a_card_that_leaves_its_column_ends_the_wait() {
+    let b = board();
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.count("↻ waiting"), 1);
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "backlog", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, b.at(1));
+    assert!(b.row().is_none(), "the card is in the Backlog");
+    // Approved again later: a fresh failure is a new episode with the first wait.
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "approved", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, b.at(100));
+    assert_eq!(b.count("↻ waiting"), 2);
+    assert_eq!(
+        b.next_at().timestamp(),
+        (b.at(100) + TimeDelta::minutes(5)).timestamp()
+    );
+    assert_eq!(b.row().unwrap().tries, 0);
+}
+
+#[test]
+fn a_person_unblocking_a_half_started_card_ends_the_wait() {
+    let b = board();
+    b.up.store(true, Ordering::SeqCst);
+    b.launch.store(false, Ordering::SeqCst);
+    run_dispatch_at(&b.f.ctx, b.at(0));
+    assert_eq!(b.f.status(&b.card), "blocked");
+    assert!(b.row().is_some());
+    b.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &b.card, "in_progress", "user", None, None, None))
+        .unwrap();
+    run_dispatch_at(&b.f.ctx, b.at(1));
+    assert!(b.row().is_none());
+}
