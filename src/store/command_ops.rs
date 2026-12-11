@@ -223,10 +223,21 @@ pub fn last_fired(
 }
 
 pub fn record_firing(conn: &Connection, key: &str, task_id: &str, anchor: &str) -> Result<()> {
+    record_firing_at(conn, key, task_id, anchor, &now_iso())
+}
+
+/// [`record_firing`] with the time it fired, to put back a row as it was.
+pub fn record_firing_at(
+    conn: &Connection,
+    key: &str,
+    task_id: &str,
+    anchor: &str,
+    at: &str,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO rule_firings (rule_key, task_id, anchor, fired_at) VALUES (?1, ?2, ?3, ?4) \
          ON CONFLICT(rule_key, task_id, anchor) DO UPDATE SET fired_at=excluded.fired_at",
-        params![key, task_id, anchor, now_iso()],
+        params![key, task_id, anchor, at],
     )?;
     Ok(())
 }

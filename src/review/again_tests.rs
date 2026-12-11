@@ -320,3 +320,84 @@ fn only_a_submitted_retry_is_announced_and_uses_its_slot() {
         [format!("{stay}#1"), format!("{stay}#2")]
     );
 }
+
+#[test]
+fn a_retry_whose_spawn_fails_uses_its_slot_silently_and_waits_the_next_delay() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    let stay = fx.task(&id).moved_at;
+    end(&fx, 4000, 75);
+    assert!(again(&fx, 0).is_empty(), "reads the PR head");
+    let runs = fx.runs(&id);
+    fx.fake.missing_once("/opt/kanbot");
+    let failed = 10 * 60 + 5;
+    assert!(again(&fx, failed).is_empty());
+    assert_eq!(autos(&fx, &id), 2, "the retry tried to start");
+    assert!(review_comments(&fx, &id).is_empty());
+    assert_eq!(retries_recorded(&fx, &id), [format!("{stay}#1")]);
+    assert_eq!(fx.runs(&id), runs);
+    assert!(fx.jobs().is_empty());
+    let due = fx
+        .store
+        .read(|c| command_ops::firings(c, AGAIN_DUE_KEY, Some(&id)))
+        .unwrap();
+    assert_eq!(due.len(), 1, "the run stays due");
+    // Retry 2 waits its own delay, counted from the failure.
+    assert!(again(&fx, failed + 60).is_empty());
+    assert!(again(&fx, failed + again_delay_secs(2) - 60).is_empty());
+    assert_eq!(autos(&fx, &id), 2);
+    assert_eq!(
+        again(&fx, failed + again_delay_secs(2) + 5),
+        std::slice::from_ref(&id)
+    );
+    assert_eq!(autos(&fx, &id), 3);
+    assert_eq!(
+        review_comments(&fx, &id),
+        [format!("review: trying again (2 of 3) after: {SPAWN}")]
+    );
+    assert_eq!(
+        retries_recorded(&fx, &id),
+        [format!("{stay}#1"), format!("{stay}#2")]
+    );
+}
+
+const SPAWN: &str = "the review process could not be started";
+
+#[test]
+fn a_spawn_that_keeps_failing_gives_up_after_the_retries() {
+    let fx = Fx::new();
+    let (id, _gh) = auto_running(&fx);
+    end(&fx, 4000, 75);
+    again(&fx, 0);
+    fx.fake.missing("/opt/kanbot");
+    let views = || {
+        fx.fake
+            .calls()
+            .iter()
+            .filter(|c| c.contains("pr view"))
+            .count()
+    };
+    let viewed = views();
+    // A sweep every minute for three hours.
+    for m in 1..=180 {
+        assert!(again(&fx, m * 60).is_empty(), "minute {m}");
+    }
+    assert_eq!(autos(&fx, &id), 1 + AGAIN_MAX as usize);
+    assert_eq!(
+        views() - viewed,
+        AGAIN_MAX as usize,
+        "a head read per retry"
+    );
+    assert_eq!(
+        review_comments(&fx, &id),
+        [format!(
+            "review: tried again 3 times, still not reviewed (last: {SPAWN}): click Review & \
+merge to try again"
+        )]
+    );
+    let due = fx
+        .store
+        .read(|c| command_ops::firings(c, AGAIN_DUE_KEY, Some(&id)))
+        .unwrap();
+    assert!(due.is_empty(), "{due:?}");
+}

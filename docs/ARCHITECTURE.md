@@ -242,6 +242,7 @@ src/
   review/                 Review & merge
     mod.rs                `Mode`, pending brief path
     queue.rs              jobs: one per card, FIFO, cap, load hold
+    queue_spawn.rs        a job's process: spawn, follow by pid and start time
     start.rs              first phase: which card, which PR
     serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks

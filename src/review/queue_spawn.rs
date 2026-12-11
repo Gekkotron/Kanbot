@@ -1,0 +1,75 @@
+//! Starting a review job's process and following it by pid and process start time
+//! (docs/BEHAVIOR.md, A.2.2).
+
+use std::sync::Arc;
+
+use super::{PS_TIMEOUT, ReviewService, lock};
+use crate::domain::provider::Provider;
+use crate::ext::cmd::CmdSpec;
+use crate::review::job_env::{provider_env, stored_settings};
+use crate::review::{Mode, REVIEW_KEY};
+use crate::store::command_ops;
+
+impl ReviewService {
+    /// Start `kanbot review <card> <mode>` in its own session and record its process. A
+    /// spawn failure finishes the job without counting the run; `false` then.
+    pub(super) fn spawn(&self, task_id: &str, mode: Mode, reviewer: Option<Provider>) -> bool {
+        let log = self.cfg.log_dir.join("review.log");
+        let mut spec = CmdSpec::new(&self.cfg.exe)
+            .args(["review", task_id, mode.as_str()])
+            .env("KANBAN_URL", &self.cfg.board_url);
+        spec = provider_env(spec, stored_settings(&self.store), reviewer);
+        if self.cfg.lang_fallback {
+            spec = spec.env("LANG", "en_US.UTF-8");
+        }
+        match self.cmd.spawn_detached(&spec, &log) {
+            Ok(handle) => {
+                let pid = handle.pid;
+                let started = self.proc_start(pid);
+                let saved = self.store.write(|tx| {
+                    command_ops::set_process(
+                        tx,
+                        REVIEW_KEY,
+                        task_id,
+                        i64::from(pid),
+                        started.as_deref(),
+                    )
+                });
+                if let Err(e) = saved {
+                    tracing::warn!("review: could not record the process of {task_id}: {e}");
+                }
+                tracing::info!("review: {task_id}: started ({}, pid {pid})", mode.as_str());
+                lock(&self.live).insert(task_id.to_string(), Arc::new(handle));
+                true
+            }
+            Err(e) => {
+                tracing::warn!("review: could not start the job for {task_id}: {e}");
+                self.finish(task_id, None, true);
+                false
+            }
+        }
+    }
+
+    /// `ps -o lstart= -p <pid>`: when the process started, as text. With the pid it
+    /// identifies the process across restarts.
+    fn proc_start(&self, pid: u32) -> Option<String> {
+        let spec = CmdSpec::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .timeout(PS_TIMEOUT);
+        let out = self.cmd.run(&spec).ok().filter(|o| o.success())?;
+        let text = out.stdout.trim().to_string();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The process `pid` started at `proc_start` is still there.
+    pub(in crate::review) fn same_process(
+        &self,
+        pid: Option<i64>,
+        proc_start: Option<&str>,
+    ) -> bool {
+        let (Some(pid), Some(want)) = (pid.and_then(|p| u32::try_from(p).ok()), proc_start) else {
+            return false;
+        };
+        self.proc_start(pid).as_deref() == Some(want)
+    }
+}
