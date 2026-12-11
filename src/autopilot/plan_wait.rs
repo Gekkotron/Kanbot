@@ -92,7 +92,11 @@ pub(super) fn plan_waiting(
                 resume = Some(line);
             }
         }
-        _ if snap.stop_episode.is_some() => acts.episode = EpisodeChange::End,
+        // Only a positive signal ends the episode: a question, or a finished turn. An idle
+        // pass with no text (a glitch) leaves it as it is.
+        _ if snap.stop_episode.is_some() && (question.is_some() || snap.last_text.is_some()) => {
+            acts.episode = EpisodeChange::End;
+        }
         _ => {}
     }
     let text = match (question, resume, &message) {
@@ -113,7 +117,7 @@ pub(super) fn plan_waiting(
 /// The waiting episode of a worker stopped on the recoverable `line`: sets `acts.episode` and
 /// the autopilot's notes, and says whether to resume it now. A failure is fresh when the
 /// card has no waiting episode, the episode is another one, or the worker ran since the last
-/// pass; the others only wait for the stored `next_at`.
+/// pass (it was working, or asked for approval or an answer); the others only wait for the stored `next_at`.
 fn plan_stop(
     snap: &Snapshot,
     line: &str,
@@ -129,7 +133,10 @@ fn plan_stop(
         .stop_episode
         .as_ref()
         .filter(|e| e.episode == snap.moved_at);
-    let fresh = last_state != Some("idle") || same.is_none_or(|e| e.next_at.is_none());
+    // Fresh only when the worker really ran since the last pass: a gone or unknown state in
+    // between (an agent-state glitch) is not a run.
+    let ran = matches!(last_state, Some("working" | "approval" | "question"));
+    let fresh = ran || same.is_none_or(|e| e.next_at.is_none());
     let mut ep = same.cloned().unwrap_or_else(|| new_episode(snap, now));
     let next = if fresh {
         let next = next_try(snap, same.is_some(), &mut ep, line, class, at, acts);

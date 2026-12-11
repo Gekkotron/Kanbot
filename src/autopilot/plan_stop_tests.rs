@@ -153,3 +153,49 @@ fn a_comment_goes_alone_while_the_usage_limit_holds_the_resume() {
     assert_eq!(send.text, format!("{MESSAGE_PREFIX}B"));
     assert!(send.message && send.resumed.is_none());
 }
+
+/// A worker that ran once and stopped again on the same error, so the back-off is stored.
+fn backed_off() -> (Snapshot, SyncMemo) {
+    let (mut s, mut m) = (stopped(CONN), memo());
+    pass(&mut s, &mut m, T0);
+    let mut working = snap("working");
+    working.moved_at = s.moved_at.clone();
+    working.stop_episode = s.stop_episode.clone();
+    pass(&mut working, &mut m, &at(10));
+    let again = pass(&mut s, &mut m, &at(60));
+    assert!(again.send.is_none());
+    (s, m)
+}
+
+#[test]
+fn a_gone_flicker_does_not_put_the_resume_off() {
+    let (mut s, mut m) = backed_off();
+    let next_at = s.stop_episode.as_ref().unwrap().next_at.clone();
+    assert_eq!(next_at.as_deref(), Some(at(60 + 300).as_str()));
+    let mut gone = snap("gone");
+    gone.moved_at = s.moved_at.clone();
+    gone.stop_episode = s.stop_episode.clone();
+    pass(&mut gone, &mut m, &at(120));
+    let a = pass(&mut s, &mut m, &at(180));
+    assert!(a.send.is_none() && a.notes.is_empty());
+    assert_eq!(s.stop_episode.as_ref().unwrap().next_at, next_at);
+    let due = pass(&mut s, &mut m, &at(60 + 300));
+    assert_eq!(due.send.unwrap().resumed.as_deref(), Some(CONN));
+}
+
+#[test]
+fn an_idle_pass_without_text_keeps_the_episode() {
+    let (mut s, mut m) = backed_off();
+    let mut blank = snap("idle");
+    blank.moved_at = s.moved_at.clone();
+    blank.stop_episode = s.stop_episode.clone();
+    let a = pass(&mut blank, &mut m, &at(120));
+    assert_eq!(a.episode, EpisodeChange::Keep);
+    s.stop_episode = blank.stop_episode;
+    let a = pass(&mut s, &mut m, &at(180));
+    assert!(a.notes.is_empty(), "no second waiting note");
+    assert_eq!(
+        s.stop_episode.as_ref().unwrap().next_at.as_deref(),
+        Some(at(60 + 300).as_str())
+    );
+}
