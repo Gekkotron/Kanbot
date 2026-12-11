@@ -282,6 +282,14 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   table later, idempotently and without a version bump, so a v14 file from an older kanbot
   gains it on open), `pr_denied` (when the board's GitHub account was last found unable to see
   the card's repository, A.1.3 step 5; added the same way).
+- `recovery` (schema v14; created if missing on every open, so a v14 file from an older kanbot
+  gains it), one row per card and recovery path while a card waits after a transient failure
+  (the state survives a restart): `task_id` (FK, cascade), `path` (`start`, `worker_block` or
+  `worker_stop`; with `task_id` the primary key), `episode` (identifies the failure run),
+  `class` (`network`, `api_outage` or `usage_limit`), `tries` (tries made so far), `error`
+  (last error line), `started_at` (iso, when the episode began), `next_at` (iso of the next
+  try, NULL while a try is running), `noted_at` (iso of the last comment left, for the 6 h
+  "still failing" note), `pending` (0/1, a try is awaiting its outcome).
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,
