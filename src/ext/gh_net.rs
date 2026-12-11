@@ -34,6 +34,7 @@ mod tests {
             "Post \"https://api.github.com/graphql\": unexpected EOF",
             "error connecting to api.github.com",
             "check your internet connection or https://githubstatus.com",
+            "GraphQL: Something went wrong while executing your query on 2026-12-10T17:05:34Z. Please include `ab12` when reporting this issue.",
         ] {
             assert!(is_network_error(text), "{text}");
         }
