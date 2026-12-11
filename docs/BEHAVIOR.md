@@ -652,7 +652,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      and at the start of each dispatcher run, for a card that left `approved | analyst |
      blocked` (the Backlog, say) or that a person moved since the row's `started_at`: a later
      failure then starts a new episode with the first wait. A half-started worktree (step two) that fails on a recoverable error is still blocked as
-     below, and also records the wait.
+     below, and also records the wait. A comment start (step 3, claimed from a column other
+     than Approved) has no persistent wait: all its failures, recoverable or not, take the
+     in-memory back-off below, and it goes back to the column it was claimed from.
    - On any other failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd

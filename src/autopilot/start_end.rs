@@ -143,10 +143,13 @@ fn note_wait(
     Ok(())
 }
 
-/// No worktree. A recoverable error (a network blip, `se` unreachable) puts the card back
-/// to Approved to wait on the persistent back-off, with no strike and no failure comment. Any
-/// other error puts it into the in-memory back-off, and the [`MAX_FAILURES`]th in a row
-/// blocks the card instead.
+/// No worktree. A recoverable error (a network blip, `se` unreachable) of a start from
+/// Approved puts the card back there to wait on the persistent back-off, with no strike and
+/// no failure comment. Any other error, and every failure of a comment start (from another
+/// column, where the persistent wait does not hold: the comment wake reads only the
+/// in-memory back-off, and the sync ends the wait of a card outside `approved | analyst |
+/// blocked`), puts the card into the in-memory back-off, and the [`MAX_FAILURES`]th in a row
+/// blocks it instead.
 pub(super) fn start_failed(
     ctx: &Ctx,
     card_id: &str,
@@ -156,7 +159,7 @@ pub(super) fn start_failed(
     now: DateTime<Utc>,
 ) -> Start {
     let failure = classify(&error);
-    if failure.class.is_recoverable() {
+    if failure.class.is_recoverable() && from == "approved" {
         let wait = |tx: &Connection| note_wait(ctx, tx, card_id, failure, &error, now);
         abandon(ctx, card_id, from, row_id, None, Some(&wait));
         return Start::Failed(error);

@@ -1,9 +1,13 @@
 //! Comment wakes (T-589, docs/BEHAVIOR.md, A.1.8 step 3): which cards a comment starts a
 //! worker on, and with which target branch.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use super::tests::answer_creates;
 use super::wake_tests::{autopilot_comments, board, calls, say, waiting};
 use super::*;
+use crate::autopilot::backoff::Backoff;
 use crate::autopilot::intake::run_intake;
 use crate::domain::comment_route::{Autopilot, STARTED};
 use crate::ext::cmd::CmdOutput;
@@ -77,6 +81,62 @@ fn a_card_the_autopilot_never_worked_on_is_left_to_whoever_works_it() {
             .unwrap()
             .is_none()
     );
+}
+
+/// A card in Testing whose worktree is gone, a comment waiting, and `se worktree create`
+/// failing with a recoverable error.
+fn failing_comment_start() -> super::wake_tests::Board {
+    let b = board("testing");
+    std::fs::remove_dir_all(&b.wt).unwrap();
+    b.f.fake.on(
+        "/fake/bin/se worktree create",
+        CmdOutput::fail(
+            1,
+            "could not configure socket: Invalid argument (os error 22)",
+        ),
+    );
+    say(&b, "please also cover the empty list");
+    b
+}
+
+#[test]
+fn a_comment_start_that_fails_waits_in_the_backoff() {
+    let b = failing_comment_start();
+
+    run_dispatch(&b.f.ctx);
+    assert_eq!(b.f.status(&b.card), "testing", "back where it was");
+    assert_eq!(calls(&b, "worktree create").len(), 1);
+    assert!(b.f.ctx.backoff.skip(&b.card), "in the back-off");
+    assert_eq!(waiting(&b).len(), 1, "the comment still waits");
+
+    run_dispatch(&b.f.ctx);
+    assert_eq!(calls(&b, "worktree create").len(), 1, "not tried again yet");
+    assert_eq!(b.f.status(&b.card), "testing");
+    assert!(
+        !autopilot_comments(&b).iter().any(|t| t.starts_with("↻")),
+        "no persistent-wait comment: {:?}",
+        autopilot_comments(&b)
+    );
+}
+
+#[test]
+fn a_comment_start_failing_three_times_in_a_row_blocks_the_card() {
+    let mut b = failing_comment_start();
+    b.f.ctx.backoff = Arc::new(Backoff::new(Duration::ZERO));
+
+    for pass in 1..=2 {
+        run_dispatch(&b.f.ctx);
+        assert_eq!(b.f.status(&b.card), "testing", "pass {pass}");
+    }
+    run_dispatch(&b.f.ctx);
+
+    assert_eq!(b.f.status(&b.card), "blocked");
+    assert_eq!(calls(&b, "worktree create").len(), 3);
+    let blocked: Vec<String> = autopilot_comments(&b)
+        .into_iter()
+        .filter(|t| t.starts_with("autopilot: could not start a worker 3 times in a row"))
+        .collect();
+    assert_eq!(blocked.len(), 1);
 }
 
 #[test]
