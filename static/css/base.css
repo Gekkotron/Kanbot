@@ -40,6 +40,9 @@
   --card-bg:  #FFFFFF;
   --card-bg-2:#F7F9FC;
   --card-line:#E5E9F0;
+  --card-line-strong: rgba(15, 31, 61, 0.24);   /* hover borders on the sheet */
+  --field-bg: #FFFFFF;                          /* inputs inside popups */
+  --ink:      #0F1F3D;                          /* mixed into status colours for text */
   --text:     #0F1F3D;
   --muted:    #5C6B82;
   --shadow:   0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(10, 25, 50, 0.10);

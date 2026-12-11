@@ -1,0 +1,177 @@
+/* ============ Dialogs: themed surfaces and the Settings layout (T-521) ============
+ * Popups used the white card sheet in every theme, which glared on the dark boards.
+ * In the dark theme the card-surface variables are redefined inside .modal__panel, so
+ * every dialog (task, new task, project, settings, statistics, agents) takes a dark,
+ * raised surface in the theme style's colours. The light theme keeps white sheets.
+ * Loaded after the other popup sheets so equal-specificity rules here win. */
+
+/* ---------- Every theme: a calmer backdrop and accent-coloured focus ---------- */
+.modal__backdrop { backdrop-filter: blur(4px) saturate(0.9); }
+
+.modal__head .task-id { font-size: 15px; letter-spacing: 0.2px; }
+
+.field input:hover,
+.field textarea:hover,
+.field select:hover { border-color: var(--card-line-strong); }
+
+.field input:focus,
+.field textarea:focus,
+.field select:focus {
+  outline: none;
+  border-color: var(--red);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 24%, transparent);
+}
+
+.modal__panel input[type="checkbox"] {
+  accent-color: var(--red);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+}
+
+/* ---------- Dark theme: the popup surface per theme style ---------- */
+:root:not([data-theme="light"]) .modal__panel {
+  --card-bg:          #13284A;
+  --card-bg-2:        #0F2140;
+  --field-bg:         #0B1B36;
+  --card-line:        rgba(255, 255, 255, 0.10);
+  --card-line-strong: rgba(255, 255, 255, 0.24);
+  --text:             #E6ECF5;
+  --muted:            #A3B1C6;
+  --ink:              #FFFFFF;
+  /* base.css priority inks are for the white sheet (task-detail.css #m-priority);
+   * these clear AA on every profile's dark popup surface. */
+  --prio-crit:        #FF7A8C;
+  --prio-high:        #FF9A5C;
+  --prio-low:         #9AABC4;
+  color-scheme: dark;              /* native selects, spinners and scrollbars follow */
+  border: 1px solid var(--card-line);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.25), 0 28px 70px rgba(0, 0, 0, 0.55);
+}
+
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .modal__panel {
+  --card-bg:          #0E1122;
+  --card-bg-2:        #0A0C18;
+  --field-bg:         #07090F;
+  --card-line:        rgba(0, 240, 255, 0.14);
+  --card-line-strong: rgba(0, 240, 255, 0.36);
+  --text:             #E6F1FF;
+  --muted:            #94A6C8;
+  --ink:              #FFFFFF;
+  border-color: rgba(0, 240, 255, 0.28);
+  box-shadow: 0 0 40px -12px rgba(0, 240, 255, 0.35), 0 28px 70px rgba(0, 0, 0, 0.65);
+}
+
+:root:not([data-theme="light"])[data-profile="horizon"] .modal__panel {
+  --card-bg:          #142838;
+  --card-bg-2:        #102231;
+  --field-bg:         #0C1B27;
+  --card-line:        rgba(201, 129, 82, 0.22);
+  --card-line-strong: rgba(201, 129, 82, 0.45);
+  --text:             #EDE2C8;
+  --muted:            #C2B391;
+  --ink:              #FFF8E8;
+  border-color: rgba(201, 129, 82, 0.35);
+  box-shadow: 0 0 36px -14px rgba(224, 154, 100, 0.40), 0 28px 70px rgba(0, 0, 0, 0.60);
+}
+
+/* The profiles' task sheet was a fixed white/cream; on the dark theme it takes the surface. */
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .modal--task .td {
+  background: linear-gradient(180deg, var(--card-bg), var(--card-bg-2));
+}
+/* Their clip-path cuts a corner off, which would leave the panel border broken there. */
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .modal--task .td,
+:root:not([data-theme="light"])[data-profile="horizon"] .modal--task .td { border: none; }
+:root:not([data-theme="light"])[data-profile="cyberpunk"] .td__rail { background: var(--card-bg-2); }
+:root:not([data-theme="light"])[data-profile="horizon"] .modal--task .td { background: var(--card-bg); }
+:root:not([data-theme="light"])[data-profile="horizon"] .td__rail,
+:root:not([data-theme="light"])[data-profile="horizon"] .modal--task .modal__foot { background: var(--card-bg-2); }
+:root:not([data-theme="light"])[data-profile="horizon"] .modal__panel .btn--ghost { border-color: var(--card-line-strong); }
+
+/* Colours tuned for the white sheet, lifted for the dark one. */
+:root:not([data-theme="light"]) .modal__panel .tl::after { background: var(--card-line-strong); }
+:root:not([data-theme="light"]) .modal__panel .worker__state--working,
+:root:not([data-theme="light"]) .modal__panel .worker__ci--success { color: #4CD39B; }
+:root:not([data-theme="light"]) .modal__panel .worker__state--question,
+:root:not([data-theme="light"]) .modal__panel .worker__ci--pending,
+:root:not([data-theme="light"]) .modal__panel .worker__stale { color: #F2B04E; }
+:root:not([data-theme="light"]) .modal__panel .worker__state--approval,
+:root:not([data-theme="light"]) .modal__panel .worker__ci--failure { color: #F87171; }
+:root:not([data-theme="light"]) .modal__panel .source-hint code { background: rgba(255, 255, 255, 0.08); }
+:root:not([data-theme="light"]) .modal__panel .split__menu { box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55); }
+
+/* ---------- Settings: titled sections ---------- */
+.settings-panel { width: min(600px, 94vw); }
+
+.settings-body {
+  gap: 12px;
+  background: var(--card-bg-2);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--card-line);
+  border-radius: var(--radius);
+}
+
+.settings-section__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: color-mix(in srgb, var(--red) 70%, var(--ink));
+}
+.settings-section__title::before {
+  content: "";
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--red);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.settings-grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.settings-section > .field__hint { margin-top: -6px; }
+
+.settings-status {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--card-bg-2);
+  border: 1px solid var(--card-line);
+  border-radius: var(--radius-sm);
+}
+.settings-status strong { color: var(--text); font-weight: 600; }
+
+.settings-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.settings-action[hidden] { display: none; }
+.settings-action + .settings-action { padding-top: 12px; border-top: 1px solid var(--card-line); }
+.settings-action__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.settings-action__name { font-size: 13px; font-weight: 600; color: var(--text); }
+.settings-action .btn { flex-shrink: 0; }
+
+@media (max-width: 560px) {
+  .settings-grid,
+  .settings-grid--2 { grid-template-columns: 1fr; }
+  .settings-action { flex-direction: column; align-items: stretch; }
+}

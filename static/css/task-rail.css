@@ -55,7 +55,7 @@
 .tl__line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
 .tl__actor { font-weight: 600; }
 .tl__what { color: var(--muted); }
-.tl__st { font-weight: 600; color: color-mix(in srgb, var(--st) 72%, #0F1F3D); }
+.tl__st { font-weight: 600; color: color-mix(in srgb, var(--st) 72%, var(--ink)); }
 .tl__ts {
   margin-left: auto;
   padding-left: 8px;
