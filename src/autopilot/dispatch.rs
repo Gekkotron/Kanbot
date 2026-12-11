@@ -69,15 +69,20 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
     forced.chain(rest.into_iter().map(|c| (c, false))).collect()
 }
 
-/// Reviews running now; none when the store cannot say.
-fn running_reviews(ctx: &Ctx) -> i64 {
-    ctx.store
+/// Reviews (running, queued) now; none when the store cannot say.
+fn reviews(ctx: &Ctx) -> (i64, i64) {
+    let jobs = ctx
+        .store
         .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
-        .map_or(0, |jobs| jobs.iter().filter(|j| j.running).count() as i64)
+        .unwrap_or_default();
+    let running = jobs.iter().filter(|j| j.running).count() as i64;
+    (running, jobs.len() as i64 - running)
 }
 
 /// What a run did, as the status line. `held`: why cards wait for the load to drop, and
-/// how many. `paced`: why the worker total is below the setting (the usage forecast).
+/// how many. `reviews_first`: the queued reviews a card waited for. `paced`: why the worker
+/// total is below the setting (the usage forecast).
+#[allow(clippy::too_many_arguments)]
 fn summary(
     started: &[String],
     cancelled: &[String],
@@ -85,6 +90,7 @@ fn summary(
     blocked: &[String],
     skipped: usize,
     held: Option<(String, usize)>,
+    reviews_first: i64,
     paced: Option<&str>,
 ) -> String {
     let mut parts = Vec::new();
@@ -105,6 +111,11 @@ fn summary(
     }
     if let Some((why, n)) = held.filter(|(_, n)| *n > 0) {
         parts.push(format!("{why} ({n} card(s) waiting)"));
+    }
+    if reviews_first > 0 {
+        parts.push(format!(
+            "waiting for {reviews_first} queued review(s) first"
+        ));
     }
     if let Some(text) = paced.filter(|_| !parts.is_empty()) {
         parts.push(format!("usage: {text}"));
@@ -183,10 +194,15 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         .usage
         .cap(&settings, caps.total)
         .filter(|_| hold.is_none());
+    // The cap counts workers and reviews: the running reviews take their share, and the
+    // queued ones come first, since a review finishes a card and a worker starts one (T-603).
+    let mut queued_reviews = 0;
     if let Some(p) = &pace {
-        // The cap counts workers and reviews: the running reviews take their share.
-        caps.total = (p.cap - running_reviews(ctx)).max(0);
+        let (running, queued) = reviews(ctx);
+        queued_reviews = queued;
+        caps.total = (p.cap - running - queued).max(0);
     }
+    let mut reviews_first = 0;
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
@@ -218,6 +234,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
             Start::Started(_) => started.push(cand.card_id.clone()),
             Start::Refused(Refusal::Total(why)) => {
                 tracing::info!("dispatch: {why}");
+                reviews_first = queued_reviews;
                 break;
             }
             Start::Refused(Refusal::Project(why)) => {
@@ -259,6 +276,7 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
         &blocked,
         skipped,
         hold.map(|h| (h, held)),
+        reviews_first,
         pace.as_ref().map(|p| p.text.as_str()),
     );
     PassResult {

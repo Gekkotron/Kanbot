@@ -197,3 +197,81 @@ fn an_empty_queue_says_nothing_about_the_usage() {
     read(&f, answer(20.0, 3 * 3600, 10.0));
     assert_eq!(run_dispatch(&f.ctx).result, "nothing to start");
 }
+
+/// Queue a review of `card`, as the review sweep or the button would.
+fn queue_review(f: &Fixture, card: &str) {
+    f.ctx
+        .store
+        .write(|tx| {
+            crate::store::command_ops::insert_queued(
+                tx,
+                crate::review::REVIEW_KEY,
+                card,
+                "review",
+                "{}",
+            )
+        })
+        .unwrap();
+}
+
+#[test]
+fn queued_reviews_go_before_new_workers_under_the_cap() {
+    let f = board();
+    // One worker burnt 20 % in 2 h: a cap of 2 agents (see above).
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    let a = f.card_in("demo", "a", "approved", "normal");
+    let reviewed = f.card_in("demo", "rev", "testing", "normal");
+    queue_review(&f, &reviewed);
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    let r = run_dispatch(&f.ctx);
+    assert!(creates(&f).is_empty(), "the free slot is the review's");
+    assert_eq!(f.status(&a), "approved");
+    assert_eq!(
+        r.result,
+        "waiting for 1 queued review(s) first; usage: 5-hour usage on course for 50% at \
+         the reset (hold 90%, burn 10.0%/h): at most 2 of 4 agents"
+    );
+}
+
+#[test]
+fn a_worker_starts_once_the_queued_reviews_fit() {
+    let f = board();
+    // Cap 2, no worker running: one queued review leaves one slot for a worker.
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("DELETE FROM workers", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let a = f.card_in("demo", "a", "approved", "normal");
+    let reviewed = f.card_in("demo", "rev", "testing", "normal");
+    queue_review(&f, &reviewed);
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 1, "{}", r.result);
+    assert!(
+        r.result.starts_with(&format!("started {a}")),
+        "{}",
+        r.result
+    );
+}
+
+#[test]
+fn without_the_pace_rule_queued_reviews_do_not_hold_workers() {
+    let f = board();
+    f.settings(&[("usage_pace", 0)]);
+    let busy = f.card_in("demo", "busy", "in_progress", "normal");
+    f.worker(&busy, "demo", WorkerState::Running, Some("/wt/busy"));
+    for i in 0..4 {
+        f.card_in("demo", &format!("c{i}"), "approved", "normal");
+    }
+    let reviewed = f.card_in("demo", "rev", "testing", "normal");
+    queue_review(&f, &reviewed);
+    read(&f, answer(20.0, 3 * 3600, 10.0));
+    let r = run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 3, "up to the total of 4: {}", r.result);
+}
