@@ -108,6 +108,10 @@ mod tests {
             "error: Your local changes to the following files would be overwritten by merge",
             "fatal: Not possible to fast-forward, aborting.",
             "test store::tests::x ... FAILED",
+            // git prints this prefix before every HTTPS fetch failure, not only network ones.
+            "fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: self signed certificate in certificate chain",
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 404",
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 407",
         ] {
             assert!(!is_transient(&lines(text)), "{text}");
         }

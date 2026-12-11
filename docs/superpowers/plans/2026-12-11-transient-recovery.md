@@ -109,7 +109,7 @@ Each PR branches from the latest `origin/main`: `feat/transient-<n>-<slug>`.
    - `Network`:
      - kind `sleep`: `went to sleep`;
      - kind `timeout`: `timed out|tls handshake timeout|i/o timeout`, plus the bare `timeout` only on a line that starts with `API Error` (settled #8);
-     - kind `connection`: `connection (error|reset|refused|lost|closed)|econnreset|socket hang up|fetch failed|network error|network is unreachable|unexpected eof|broken pipe|error connecting to \S|check your internet connection|fatal: unable to access`;
+     - kind `connection`: `connection (error|reset|refused|lost|closed)|econnreset|socket hang up|fetch failed|network error|network is unreachable|unexpected eof|broken pipe|error connecting to \S|check your internet connection|failed to connect to \S` (not git's bare `fatal: unable to access` prefix, which also fronts certificate problems and HTTP 404/407);
      - kind `dns`: `could not resolve host|no such host`;
      - kind `socket`: `could not configure socket`.
 3. Otherwise `Permanent`, kind `unknown`.
