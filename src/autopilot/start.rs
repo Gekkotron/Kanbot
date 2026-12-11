@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
 use super::brief::{BriefInput, render};
@@ -157,16 +158,44 @@ pub fn start_card(
     project: &ProjectInfo,
     cand: &Candidate,
 ) -> Start {
-    start(ctx, Some(Gate { caps, high }), project, cand)
+    start_card_at(ctx, caps, high, project, cand, Utc::now())
+}
+
+/// [`start_card`] with the time of the pass, which dates a recoverable failure's wait.
+pub fn start_card_at(
+    ctx: &Ctx,
+    caps: &Caps,
+    high: &[String],
+    project: &ProjectInfo,
+    cand: &Candidate,
+    now: DateTime<Utc>,
+) -> Start {
+    start(ctx, Some(Gate { caps, high }), project, cand, now)
 }
 
 /// A start a person asked for (`POST /api/tasks/{id}/start`): the same as [`start_card`]
 /// without the caps and the hold rule.
 pub fn start_forced(ctx: &Ctx, project: &ProjectInfo, cand: &Candidate) -> Start {
-    start(ctx, None, project, cand)
+    start_forced_at(ctx, project, cand, Utc::now())
 }
 
-fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate) -> Start {
+/// [`start_forced`] with the time of the pass.
+pub fn start_forced_at(
+    ctx: &Ctx,
+    project: &ProjectInfo,
+    cand: &Candidate,
+    now: DateTime<Utc>,
+) -> Start {
+    start(ctx, None, project, cand, now)
+}
+
+fn start(
+    ctx: &Ctx,
+    gate: Option<Gate>,
+    project: &ProjectInfo,
+    cand: &Candidate,
+    now: DateTime<Utc>,
+) -> Start {
     let card_id = cand.card_id.as_str();
     if project.se_project.is_none() || project.se_workspace.is_none() {
         return Start::Skipped("no super.engineering project or workspace".into());
@@ -222,13 +251,13 @@ fn start(ctx: &Ctx, gate: Option<Gate>, project: &ProjectInfo, cand: &Candidate)
             record_started(ctx, card_id, row_id, &label, model.as_deref(), l);
             Start::Started(label)
         }
-        Err(LaunchError::Create(e)) => start_failed(ctx, card_id, row_id, e),
+        Err(LaunchError::Create(e)) => start_failed(ctx, card_id, row_id, e, now),
         Err(LaunchError::Refused(e)) => {
             abandon(ctx, card_id, row_id, None);
             Start::SeRefused(e)
         }
         Err(LaunchError::Launch { worktree, error }) => {
-            block_half_started(ctx, card_id, row_id, &label, &worktree, &error)
+            block_half_started(ctx, card_id, row_id, &label, &worktree, &error, now)
         }
     }
 }

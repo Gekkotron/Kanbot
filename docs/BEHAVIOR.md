@@ -526,7 +526,22 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
      and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
      model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
-   - On failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
+   - On a recoverable failure of step one (the classifier of A.1.7: a network blip, an API
+     outage, a usage limit, so `could not configure socket` and the other transient `se` texts):
+     the card moves `analyst -> approved` and the row is deleted, with no `could not start a
+     worker` comment and no strike. The card waits on a persistent back-off kept in the
+     `recovery` table (path `start`, episode `start`, B.1.1): `next_at` is 5, 10, 20, 40, then 60
+     min after each failure (a usage limit waits for its reset when known); the first failure
+     leaves `↻ waiting: <class> — <error>; next try <time>`, and a still-failing note follows at
+     most every 6 h. A pass skips the card while `next_at` is in the future, however many passes
+     run, unless a person moved the card since the episode began (then the wait ends and the card
+     starts at once). A forced start (below) ignores the wait. A pass that finds `next_at` past
+     tries the start again: that counts a try, and a new failure moves `next_at` on. The wait
+     survives a restart, and such errors never block the card, however long `se` is down. It
+     ends (the row is deleted) when the worker starts, or on a failure that is not recoverable.
+     A half-started worktree (step two) that fails on a recoverable error is still blocked as
+     below, and also records the wait.
+   - On any other failure of step one or of the path lookup: move `analyst -> approved` with `autopilot:
      could not start a worker: <error>`, delete the row, record the error in
      `status.last_error`, and leave the card alone for 10 minutes (back-off, in memory). The 3rd
      failure in a row moves it to `blocked` with `autopilot: could not start a worker 3 times
@@ -1778,7 +1793,7 @@ runs (A.2.8).
 (A.2.2).
 `task_agent_status`(task_id PK FK CASCADE, state, detail, worktree, pr_url, pr_number INT, ci,
 source, updated_at). Ephemeral worker status; never written to history.
-`workers`, `worker_sync` (v14; see A.1.5).
+`workers`, `worker_sync`, `recovery` (v14; see A.1.5).
 `review_usage` (Kanbot, v14, additive): one row per review-runner claude call (A.2.4): id
 INTEGER PK, task_id FK CASCADE, ts, kind review|fix|merge, round, model NULL, input_tokens,
 output_tokens, cache_read_tokens, cache_creation_tokens (INT NN 0), cost_usd REAL NULL,
@@ -1810,7 +1825,8 @@ num_turns NULL; indexes (task_id), (ts).
   way `worker_sync.pr_denied`, `workers.model`, `projects.auto_refill` (INT NN 0),
   `projects.refill_min` (INT NN 5) and `command_runs.last_reviewer` (TEXT NULL). Nullable or
   defaulted columns only: an older server ignores them. Also created on every open, version
-  unchanged (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
+  unchanged: the `recovery` table (A.1.5; created if missing, so a v14 file from an older
+  kanbot gains it) and (Kanbot, for `GET /api/stats`, A.3.3): `idx_history_action` on
   `task_history(action, id)` and the partial `idx_history_merged` on `task_history(id) WHERE
   comment LIKE '✅ merged #%'`. An older server or agent-kanban simply maintains them.
 - A v13 database opens in place and the chain is a no-op up to v14; the version is never lowered.

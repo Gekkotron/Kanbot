@@ -3,15 +3,23 @@
 
 use std::path::Path;
 
+use chrono::{DateTime, Utc};
+use rusqlite::Connection;
+
 use super::backoff::MAX_FAILURES;
 use super::launch::Launched;
 use super::start::Start;
 use super::{Ctx, basename};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::time::now_iso;
+use crate::domain::transient::{Failure, classify, error_line};
 use crate::domain::worker::WorkerState;
 use crate::ext::git;
-use crate::store::{StoreError, task_ops, worker_ops};
+use crate::store::recovery::{self, PATH_START};
+use crate::store::{Result, StoreError, task_ops, worker_ops};
+
+/// The episode of every [`PATH_START`] row: a start's failures are one run.
+const START_EPISODE: &str = "start";
 
 /// Undo a claim: the row goes, and the card goes `analyst -> approved` (unless someone moved
 /// it meanwhile), with the reason as a comment when there is one.
@@ -66,6 +74,7 @@ pub(super) fn record_started(
             label,
         )?;
         worker_ops::set_model(tx, row_id, model)?;
+        recovery::end(tx, card_id, PATH_START)?;
         task_ops::comment(tx, card_id, &comment, AUTOPILOT_ACTOR)
     });
     if let Err(e) = stored {
@@ -73,9 +82,68 @@ pub(super) fn record_started(
     }
 }
 
-/// No worktree: back to Approved with the reason, and into the back-off. The
-/// [`MAX_FAILURES`]th failure in a row blocks the card instead.
-pub(super) fn start_failed(ctx: &Ctx, card_id: &str, row_id: i64, error: String) -> Start {
+/// More writes for the transaction of [`block`].
+type Also<'a> = dyn Fn(&Connection) -> Result<()> + 'a;
+
+/// A recoverable failure of a start (docs/BEHAVIOR.md, A.1.8, step 4): when the dispatcher
+/// made this try after the row's `next_at`, it counts as a try; then the failure moves
+/// `next_at` along the back-off and posts the waiting or still-failing comment. A row whose
+/// `next_at` is empty already counted its try.
+fn note_wait(
+    ctx: &Ctx,
+    tx: &Connection,
+    card_id: &str,
+    failure: Failure,
+    error: &str,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    if recovery::get(tx, card_id, PATH_START)?.is_some_and(|r| r.next_at.is_some()) {
+        recovery::tried(tx, card_id, PATH_START, false)?;
+    }
+    let reset = ctx
+        .usage
+        .five_hour_resets_at()
+        .and_then(|t| DateTime::from_timestamp(t, 0));
+    recovery::failed(
+        tx,
+        card_id,
+        PATH_START,
+        START_EPISODE,
+        false,
+        failure,
+        &error_line(error),
+        now,
+        reset,
+        AUTOPILOT_ACTOR,
+    )?;
+    Ok(())
+}
+
+/// No worktree. A recoverable error (a network blip, `se` unreachable) puts the card back
+/// to Approved to wait on the persistent back-off, with no strike and no failure comment. Any
+/// other error puts it into the in-memory back-off, and the [`MAX_FAILURES`]th in a row
+/// blocks the card instead.
+pub(super) fn start_failed(
+    ctx: &Ctx,
+    card_id: &str,
+    row_id: i64,
+    error: String,
+    now: DateTime<Utc>,
+) -> Start {
+    let failure = classify(&error);
+    if failure.class.is_recoverable() {
+        let noted = ctx
+            .store
+            .write(|tx| note_wait(ctx, tx, card_id, failure, &error, now));
+        if let Err(e) = noted {
+            tracing::error!("dispatch: {card_id}: cannot record the wait: {e}");
+        }
+        abandon(ctx, card_id, row_id, None);
+        return Start::Failed(error);
+    }
+    if let Err(e) = ctx.store.write(|tx| recovery::end(tx, card_id, PATH_START)) {
+        tracing::error!("dispatch: {card_id}: cannot end the wait: {e}");
+    }
     if ctx.backoff.record_failure(card_id) < MAX_FAILURES {
         let comment = format!("autopilot: could not start a worker: {error}");
         abandon(ctx, card_id, row_id, Some(&comment));
@@ -84,7 +152,7 @@ pub(super) fn start_failed(ctx: &Ctx, card_id: &str, row_id: i64, error: String)
     ctx.backoff.clear(card_id);
     let comment =
         format!("autopilot: could not start a worker {MAX_FAILURES} times in a row: {error}");
-    block(ctx, card_id, row_id, &comment, None);
+    block(ctx, card_id, row_id, &comment, None, None);
     Start::Blocked(error)
 }
 
@@ -98,10 +166,23 @@ pub(super) fn block_half_started(
     label: &str,
     worktree: &str,
     error: &str,
+    now: DateTime<Utc>,
 ) -> Start {
     let comment =
         format!("autopilot: worktree {worktree} was created but the worker did not start: {error}");
-    block(ctx, card_id, row_id, &comment, Some((worktree, label)));
+    // A recoverable error also starts (or continues) the persistent wait, written with the
+    // block, so a person who unblocks the card finds the episode.
+    let failure = classify(error);
+    let wait = |tx: &Connection| note_wait(ctx, tx, card_id, failure, error, now);
+    let wait: Option<&Also<'_>> = failure.class.is_recoverable().then_some(&wait);
+    block(
+        ctx,
+        card_id,
+        row_id,
+        &comment,
+        Some((worktree, label)),
+        wait,
+    );
     Start::HalfStarted(format!("worktree {worktree}: {error}"))
 }
 
@@ -113,6 +194,7 @@ pub(super) fn block(
     row_id: i64,
     comment: &str,
     worktree: Option<(&str, &str)>,
+    also: Option<&Also<'_>>,
 ) {
     let done = ctx.store.write(|tx| {
         if let Some((worktree, label)) = worktree {
@@ -140,7 +222,7 @@ pub(super) fn block(
             AUTOPILOT_ACTOR,
             &now_iso(),
         )?;
-        Ok(())
+        also.map_or(Ok(()), |f| f(tx))
     });
     if let Err(e) = done {
         tracing::error!("dispatch: {card_id}: cannot block the card: {e}");
