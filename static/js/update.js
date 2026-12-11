@@ -22,6 +22,12 @@ export function behindLine(st) {
   return `${n} merged change${n === 1 ? "" : "s"} not running`;
 }
 
+// Why "Update automatically when idle" will not start the update; "" when nothing holds it.
+export function holdLine(st) {
+  if (!st || !st.held) return "";
+  return `Automatic updates are held: ${st.held_reason}. Click Update to try again.`;
+}
+
 // The header button: the line and what a click does; "" hides it.
 export function behindButton(st) {
   const line = behindLine(st);
@@ -93,6 +99,12 @@ function paintBehind(st) {
   line.hidden = !line.textContent;
 }
 
+function paintHold(st) {
+  const line = $("#s-update-held");
+  line.textContent = holdLine(st);
+  line.hidden = !line.textContent;
+}
+
 // The header button, on load and every few minutes.
 async function refreshBehind() {
   try {
@@ -110,6 +122,7 @@ export async function refreshUpdate() {
   $("#s-update-source").textContent = updateSourceLine(status);
   $("#s-auto-update").checked = !!status.auto_update;
   paintBehind(status);
+  paintHold(status);
   if (pollTimer) return;
   button().disabled = status.state === "running";
   showProgress(status.state === "running" ? "An update is running…" : "");
@@ -128,6 +141,7 @@ async function start() {
     return;
   }
   btn.textContent = "Updating…";
+  paintHold(null);
   showProgress("Updating… the board reloads when the new version answers.");
   watch(startedAt);
 }
@@ -152,6 +166,7 @@ function watch(startedAt) {
     }
     stop();
     status = st;
+    if (st) paintHold(st);
     disarm();
     button().disabled = false;
     showProgress(out.phase === "failed" ? `${out.text} (log: ${st.log})` : "");
@@ -174,6 +189,7 @@ async function toggleAuto() {
   try {
     const s = await api("PATCH", "/api/settings", { auto_update: want });
     box.checked = !!s.auto_update;
+    refreshUpdate();
   } catch (e) {
     box.checked = !want;
     toast(httpErrorMessage(e), "err");

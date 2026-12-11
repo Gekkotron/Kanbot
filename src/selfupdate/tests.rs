@@ -282,7 +282,7 @@ fn an_update_restarts_the_gap() {
     assert!(up.since_last(std::time::Instant::now()) < std::time::Duration::from_secs(60));
 }
 
-/// `here` for [`Updater::failed_unchanged`], counting its calls.
+/// `here` for [`Updater::held`], counting its calls.
 fn reads(state: &'static str, n: &std::cell::Cell<u32>) -> impl FnOnce() -> Option<String> {
     move || {
         n.set(n.get() + 1);
@@ -299,30 +299,30 @@ fn a_failure_holds_until_the_checkout_changes_or_an_update_starts() {
     let up = Updater::new(String::new());
     let n = std::cell::Cell::new(0);
     // Nothing failed: the checkout is not even read.
-    assert!(!up.failed_unchanged(reads("feature@c1", &n)));
+    assert!(!up.held(&log, reads("feature@c1", &n)));
     let pid = up.start(&fake, &test_plan(), &log).unwrap();
-    assert!(!up.failed_unchanged(reads("feature@c1", &n)));
+    assert!(!up.held(&log, reads("feature@c1", &n)));
     assert_eq!(n.get(), 0);
     // A failed update by hand is remembered with the checkout as the failure left it.
     fake.release(pid, Some(1));
     up.wait();
-    assert!(up.failed_unchanged(reads("feature@c1", &n)));
-    assert!(up.failed_unchanged(reads("feature@c1", &n)));
+    assert!(up.held(&log, reads("feature@c1", &n)));
+    assert!(up.held(&log, reads("feature@c1", &n)));
     // Unreadable: still held.
-    assert!(up.failed_unchanged(|| None));
+    assert!(up.held(&log, || None));
     // Switched to main: may try again.
-    assert!(!up.failed_unchanged(reads("main@c2", &n)));
+    assert!(!up.held(&log, reads("main@c2", &n)));
     // A new start forgets the failure; its own failure records the checkout afresh.
     let pid = up.start_auto(&fake, &test_plan(), &log).unwrap();
     fake.release(pid, Some(1));
     up.wait();
-    assert!(up.failed_unchanged(reads("main@c2", &n)));
-    assert!(!up.failed_unchanged(reads("main@c3", &n)));
+    assert!(up.held(&log, reads("main@c2", &n)));
+    assert!(!up.held(&log, reads("main@c3", &n)));
     // A finished update holds nothing.
     let pid = up.start(&fake, &test_plan(), &log).unwrap();
     fake.release(pid, Some(0));
     up.wait();
-    assert!(!up.failed_unchanged(reads("main@c3", &n)));
+    assert!(!up.held(&log, reads("main@c3", &n)));
 }
 
 #[test]
@@ -361,4 +361,33 @@ fn an_automatic_update_never_truncates_a_log_written_by_hand() {
     let text = std::fs::read_to_string(&log).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(!text.trim_end().ends_with(" by itself"), "{text}");
+}
+
+#[test]
+fn a_network_failure_never_holds_and_never_reads_the_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("logs/u.log");
+    let fake = FakeCmd::new();
+    fake.hold_detached();
+    let up = Updater::new(String::new());
+    let n = std::cell::Cell::new(0);
+    for output in [
+        "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
+        "ssh: connect to host github.com port 22: Operation timed out",
+        "warning: spurious network error (3 tries remaining): [28] Timeout was reached",
+        "Caused by:\n  [7] Couldn't connect to server (Failed to connect to index.crates.io port 443)",
+    ] {
+        let pid = up.start_auto(&fake, &test_plan(), &log).unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+        writeln!(f, "{output}").unwrap();
+        fake.release(pid, Some(1));
+        up.wait();
+        assert!(!up.held(&log, reads("main@c1", &n)), "{output}");
+    }
+    assert_eq!(n.get(), 0);
+    // Stopped by a signal: held, whatever the log says.
+    let pid = up.start_auto(&fake, &test_plan(), &log).unwrap();
+    fake.release(pid, None);
+    up.wait();
+    assert!(up.held(&log, reads("main@c1", &n)));
 }

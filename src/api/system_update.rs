@@ -17,6 +17,7 @@ use super::errors::{ApiError, ApiResult};
 use crate::ext::git;
 use crate::selfupdate::auto::{Moment, refusal};
 use crate::selfupdate::behind::{COUNT_FRESH, Drift, FETCH_EVERY};
+use crate::selfupdate::hold::HELD;
 use crate::selfupdate::{LOG_FILE, RunState, Source, StartError, describe, log_tail, plan};
 use crate::store::settings as store_settings;
 use crate::store::workers;
@@ -72,7 +73,8 @@ fn checkout_state(st: &AppState, dir: &std::path::Path) -> Option<String> {
 
 /// One pass of the update tick (`kanbot serve`, every minute): fetch `origin/main` when
 /// due, count, and start the update when `auto_update` is on, automation is not paused
-/// and the board is idle ([`refusal`]). The pid of the update it started, else why it did not.
+/// and the board is idle ([`refusal`]), then when no failed update holds it (checked last:
+/// it reads the checkout). The pid of the update it started, else why it did not.
 pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
     let env = &st.cfg.update;
     let Source::Checkout(dir) = env.source() else {
@@ -99,15 +101,18 @@ pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
         workers,
         jobs,
         since_last: st.updater.since_last(now),
-        failed_here: st.updater.failed_unchanged(|| checkout_state(st, &dir)),
     };
     if let Some(why) = refusal(&moment) {
         return Err(why.into());
     }
+    let log = log_path(st);
+    if st.updater.held(&log, || checkout_state(st, &dir)) {
+        return Err(HELD.into());
+    }
     let plan = plan(env)?;
     let pid = st
         .updater
-        .start_auto(&*st.cmd, &plan, &log_path(st))
+        .start_auto(&*st.cmd, &plan, &log)
         .map_err(|e| start_error(e).1)?;
     tracing::info!(
         pid,
@@ -121,11 +126,19 @@ pub fn auto_tick(st: &AppState, now: Instant) -> Result<u32, String> {
 pub async fn update_status(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     state
         .blocking(|st| {
-            let (method, source) = describe(&st.cfg.update.source());
+            let from = st.cfg.update.source();
+            let (method, source) = describe(&from);
             let run = st.updater.state();
             let log = log_path(st);
             let drift = drift(st, Instant::now(), COUNT_FRESH).unwrap_or_default();
             let s = st.store.read(store_settings::current)?;
+            // Only an automatic update can be held; with it off the checkout is not read.
+            let held = match &from {
+                Source::Checkout(dir) if s.auto_update => {
+                    st.updater.held(&log, || checkout_state(st, dir))
+                }
+                _ => false,
+            };
             Ok(Json(json!({
                 "version": st.cfg.version,
                 "started_at": st.updater.started_at,
@@ -136,6 +149,8 @@ pub async fn update_status(State(state): State<AppState>) -> ApiResult<Json<Valu
                 "behind_checked_at": st.updater.behind.checked_at(),
                 "behind_error": drift.error,
                 "auto_update": s.auto_update,
+                "held": held,
+                "held_reason": held.then_some(HELD),
                 "state": run.word(),
                 "exit_code": run.exit_code(),
                 "log": log.to_string_lossy(),

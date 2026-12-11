@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { updateSourceLine, updateOutcome, lastLogLine, behindLine, behindButton, UPDATE_ARM_MS } from "./update.js";
+import { updateSourceLine, updateOutcome, lastLogLine, behindLine, behindButton, holdLine, UPDATE_ARM_MS } from "./update.js";
 
 test("updateSourceLine names the version and where the update comes from", () => {
   assert.equal(
@@ -74,4 +74,13 @@ test("behindButton offers the update only when main is ahead", () => {
   assert.equal(behindButton({ behind: 3 }), "3 merged changes not running \u2014 Update");
   assert.equal(behindButton({ behind: 0 }), "");
   assert.equal(behindButton(undefined), "");
+});
+
+test("holdLine says why the automatic update waits for a click", () => {
+  assert.equal(
+    holdLine({ held: true, held_reason: "the last update failed and the checkout has not changed since" }),
+    "Automatic updates are held: the last update failed and the checkout has not changed since. Click Update to try again.",
+  );
+  assert.equal(holdLine({ held: false, held_reason: null }), "");
+  assert.equal(holdLine(null), "");
 });

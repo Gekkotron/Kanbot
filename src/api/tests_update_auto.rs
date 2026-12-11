@@ -148,3 +148,80 @@ async fn a_failing_update_by_hand_waits_for_the_checkout_or_a_click() {
     assert_eq!(tail[1], "update: on branch feature, not main");
     assert!(tail[2].ends_with(" by itself"), "{tail:?}");
 }
+
+/// An update by hand that fails with `output` in its log.
+async fn fail_by_hand(h: &super::Harness, fake: &crate::ext::FakeCmd, output: &str) {
+    let (code, body) = h.post("/api/system/update", json!({})).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let pid = u32::try_from(body["pid"].as_u64().unwrap()).unwrap();
+    let log = h.state.cfg.data_dir.join("logs/kanbot-update.log");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    std::io::Write::write_all(&mut f, output.as_bytes()).unwrap();
+    fake.release(pid, Some(1));
+    h.state.updater.wait();
+}
+
+/// Whether the source checkout's branch or commit was read (the hold's git calls).
+fn read_checkout(fake: &crate::ext::FakeCmd, repo: &str) -> bool {
+    let branch = format!("git -C {repo} rev-parse --abbrev-ref HEAD");
+    let head = format!("git -C {repo} rev-parse HEAD");
+    fake.calls().iter().any(|c| *c == branch || *c == head)
+}
+
+#[tokio::test]
+async fn a_network_failure_does_not_hold_the_automatic_update() {
+    let (h, fake, repo, _) = checkout_board();
+    auto_update_on(&h).await;
+    fail_by_hand(
+        &h,
+        &fake,
+        "fatal: unable to access 'https://github.com/o/kanbot/': Could not resolve host: github.com\n",
+    )
+    .await;
+    let (_, status) = h.get("/api/system/update").await;
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["held"], false);
+    assert!(status["held_reason"].is_null());
+    // Tried again at the next eligible tick: 30 min after the click.
+    assert_eq!(
+        auto_tick(&h.state, Instant::now()).unwrap_err(),
+        "the last update was less than 30 min ago"
+    );
+    auto_tick(&h.state, later()).unwrap();
+    assert_eq!(updates(&fake, &repo), 2);
+    assert!(!read_checkout(&fake, &repo));
+}
+
+#[tokio::test]
+async fn a_build_failure_holds_and_the_route_says_so() {
+    let (h, fake, repo, _) = checkout_board();
+    fail_by_hand(
+        &h,
+        &fake,
+        "error[E0308]: mismatched types\nerror: could not compile `kanbot` due to 1 previous error\n",
+    )
+    .await;
+    // Automatic updates off: nothing is held, and neither the route nor the tick reads the
+    // checkout.
+    let (_, status) = h.get("/api/system/update").await;
+    assert_eq!(status["held"], false);
+    assert_eq!(
+        auto_tick(&h.state, later()).unwrap_err(),
+        "automatic updates are off"
+    );
+    auto_update_on(&h).await;
+    // Within 30 min of the click: the cheaper refusal answers first.
+    assert_eq!(
+        auto_tick(&h.state, Instant::now()).unwrap_err(),
+        "the last update was less than 30 min ago"
+    );
+    assert!(!read_checkout(&fake, &repo));
+
+    let held = "the last update failed and the checkout has not changed since";
+    let (_, status) = h.get("/api/system/update").await;
+    assert_eq!(status["state"], "failed");
+    assert_eq!(status["held"], true);
+    assert_eq!(status["held_reason"], held);
+    assert_eq!(auto_tick(&h.state, later()).unwrap_err(), held);
+    assert_eq!(updates(&fake, &repo), 1);
+}

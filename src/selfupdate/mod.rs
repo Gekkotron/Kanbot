@@ -16,6 +16,7 @@ use crate::ext::{Cmd, CmdSpec, Detached};
 
 pub mod auto;
 pub mod behind;
+pub mod hold;
 
 /// The update's output, under `<data dir>/logs/`.
 pub const LOG_FILE: &str = "kanbot-update.log";
@@ -248,13 +249,19 @@ impl Updater {
         now.saturating_duration_since(*self.last.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The last update (automatic or by hand) failed and the source checkout is still as
-    /// it was when the failure was first seen. `here` reads the checkout's state now; it
-    /// runs only after a failure, and the first call after one records it. An unreadable
-    /// state (`None`) counts as unchanged.
-    pub fn failed_unchanged(&self, here: impl FnOnce() -> Option<String>) -> bool {
-        if !matches!(self.state(), RunState::Failed(_)) {
-            return false;
+    /// The automatic update is held ([`hold::HELD`]): the last update (automatic or by
+    /// hand) failed for another reason than the network ([`hold::is_transient`] on the end
+    /// of its `log`), and the source checkout is still as it was when the failure was first
+    /// seen. `here` reads the checkout's state now; it runs only after such a failure, and
+    /// the first call after one records it. An unreadable state (`None`) counts as
+    /// unchanged; an update a signal stopped holds whatever its log says.
+    pub fn held(&self, log: &Path, here: impl FnOnce() -> Option<String>) -> bool {
+        match self.state() {
+            RunState::Failed(Some(_)) if hold::is_transient(&hold::last_run(log)) => {
+                return false;
+            }
+            RunState::Failed(_) => {}
+            _ => return false,
         }
         let Some(now) = here() else {
             return true;
