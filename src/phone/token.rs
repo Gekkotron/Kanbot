@@ -75,8 +75,13 @@ pub fn presented(headers: &HeaderMap) -> Vec<&str> {
 }
 
 /// The `Set-Cookie` value that pairs a phone with `token`.
+///
+/// `SameSite=Lax`, not `Strict`: a scanned QR code is opened from the camera app, a
+/// cross-site navigation, and a `Strict` cookie is then left off the 303 to `/`, so the
+/// phone landed on the "not valid" page (T-587). Lax still keeps the cookie off cross-site
+/// subresources, frames and POSTs; every LAN GET route only reads.
 pub fn set_cookie(token: &str) -> String {
-    format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
+    format!("{COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={COOKIE_MAX_AGE}")
 }
 
 #[cfg(test)]
@@ -148,7 +153,7 @@ mod tests {
     fn the_pairing_cookie_has_its_flags() {
         assert_eq!(
             set_cookie("t0k"),
-            "kb_phone=t0k; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000"
+            "kb_phone=t0k; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000"
         );
     }
 }

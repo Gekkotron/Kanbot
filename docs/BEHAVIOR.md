@@ -2086,7 +2086,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | GET /api/phone-access/qr.svg | | the pairing URL as an SVG QR code (`image/svg+xml`, `Cache-Control: no-store`) (Kanbot) | 409 `phone access is not listening`. Loopback only |
 | PATCH /api/phone-access | `{enabled: bool}` (strict) | same as GET (Kanbot) | 403 `only a person can change phone access` when the actor is not `KANBAN_ACTOR`; 409 with the reason when the board does not listen on a loopback host with a fixed port (nothing stored). On: a new token (kept if already on), then the LAN listener; a missing address or a bind failure leaves it on with `error` set. Off: closes the LAN listener, ends its WebSocket clients, deletes the token. Loopback only |
 | POST /api/phone-access/rotate | none | same as GET (Kanbot) | Disconnect phones: a new token, paired phones and their WebSocket clients cut off, the listener stays. 403 as PATCH; 409 `phone access is off`. Loopback only |
-| GET /pair | q: token | 303 to `/` with `Set-Cookie: kb_phone=<t>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` (Kanbot, B.7) | LAN listener only (404 on loopback). A bad or missing token: 401 page "This pairing code is no longer valid. Scan the QR code in Kanbot › Settings again." |
+| GET /pair | q: token | 303 to `/` with `Set-Cookie: kb_phone=<t>; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000` (Kanbot, B.7) | LAN listener only (404 on loopback). A bad or missing token: 401 page "This pairing code is no longer valid. Scan the QR code in Kanbot › Settings again." |
 | GET /ws | websocket | see B.2.5 | |
 | /mcp | streamable HTTP | the 16 `kanban_*` tools | see B.2.6 |
 
@@ -2384,10 +2384,14 @@ user accounts, one shared token. Off by default.
   keeps the stored token. Accepted as the cookie `kb_phone` (set by `/pair`) or as
   `Authorization: Bearer <token>`, compared in constant time.
 - **Pairing.** `GET /pair?token=<t>` on the LAN listener: a valid token sets
-  `kb_phone=<t>; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` and answers 303 to `/`
+  `kb_phone=<t>; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000` and answers 303 to `/`
   (with `Cache-Control: no-store`, `Referrer-Policy: no-referrer`), so the token does not stay
   in the address bar. A bad or missing token answers the 401 page "This pairing code is no
   longer valid. Scan the QR code in Kanbot › Settings again."
+  The cookie is `Lax`, not `Strict`: the camera app opens the scanned URL as a cross-site
+  navigation, and a `Strict` cookie would be left off the redirect to `/`, so the first
+  page would be the 401 page. Lax keeps it off cross-site subresources, frames and POSTs;
+  the LAN GET routes only read, and the Host and Origin guard still covers writes.
 - **Every other LAN request** without a valid token answers 401 (`WWW-Authenticate: Bearer
   realm="kanbot"`, `Cache-Control: no-store`): a request that accepts `text/html` gets that
   page, anything else `{"detail": "<the same text>"}`. `/ws` is checked before the upgrade.
