@@ -1206,6 +1206,19 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - After 5 retries the card stays blocked, and the comment `review: still failing after
   automatic retries (<reason>, 5 retries): move the card to Testing and click Review & merge to
   try again` is posted once for that block.
+- (Kanbot, T-592) The cap of 5 applies by block kind. A block whose class (`domain::transient`)
+  is recoverable has no cap: `review: network error` (network), `review: CI never got a GitHub
+  runner` (API outage), and a checkout failure whose text classifies as network, outage or usage
+  limit. A timeout block, and a checkout failure that classifies as permanent (for example `HTTP
+  401: Bad credentials`) or that nothing matches, keep the cap and the text above. The delay of
+  retry N stays 5, 10, 20, 40, then 60 minutes. An uncapped retry moves the card with `review:
+  retrying after a transient failure (<reason>), attempt N` (no `of 5`).
+- (Kanbot, T-592) An uncapped episode with at least one retry whose first block (the first move
+  into `blocked` by `agent:review` after the episode start) is 6 hours old gets, in the sweep
+  that finds no comment by `agent:review` starting with `↻ still failing` or `review: retrying`
+  in the last 6 hours, the comment `↻ still failing: <class> — <error line>; <N> tries since
+  <first block, UTC>; next try <due time, UTC>` (actor `agent:review`), and the same sweep then
+  goes on to the retry if it is due. So it recurs about every 6 hours while the failure lasts.
 - (Kanbot, T-573) An auto run that ends in Testing. Exit 75 (try again later) is not counted
   as a run and leaves the card in Testing, and so does a crash that Blocks nothing. The
   retries above only look at Blocked cards, so such a card would wait for a click.

@@ -2,8 +2,9 @@
 //! review runner blocked a card because claude timed out, the PR branch could not be
 //! checked out (except a branch gone from the remote), CI never got a GitHub runner or a
 //! GitHub network error outlasted the `gh` retries, the card goes back to Testing with a
-//! new review after a growing delay, at most [`MAX_RETRIES`] times per episode. An episode
-//! ends when a person or a worker moves the card to Testing.
+//! new review after a growing delay. A timeout or a permanent checkout failure is retried at
+//! most [`MAX_RETRIES`] times per episode; a recoverable block (network error, runner outage)
+//! never gives up, and says every 6 h that it is still failing. An episode ends when a person or a worker moves the card to Testing.
 
 use chrono::{DateTime, Utc};
 
@@ -14,8 +15,11 @@ use super::start::MISSING_REMOTE_REF;
 use super::{Mode, REVIEW_KEY, auto::pr_url_for};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::provider::Provider;
-use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
+use crate::domain::retry::{
+    MAX_RETRIES, STILL_FAILING_SECS, retry_delay_secs, still_failing_comment,
+};
 use crate::domain::time::parse_iso;
+use crate::domain::transient::{Class, classify, error_line};
 use crate::store::history::{self, HistoryRow};
 use crate::store::tasks::{ListQuery, Task};
 use crate::store::{Result, StoreError, command_ops, projects, settings, task_ops, tasks};
@@ -30,6 +34,7 @@ fn is_timeout_block(comment: &str) -> bool {
 const CHECKOUT_BLOCK_PREFIX: &str = "review: could not check out the PR branch";
 const RETRY_PREFIX: &str = "review: retrying after a transient failure";
 const GIVE_UP_PREFIX: &str = "review: still failing after automatic retries";
+const STILL_FAILING_PREFIX: &str = "↻ still failing";
 
 /// What to do with a blocked card.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,17 +44,39 @@ pub(super) enum Plan {
     GiveUp {
         reason: String,
     },
-    /// Retry number `attempt` once `block_ts` is `retry_delay_secs(attempt)` old.
+    /// Retry number `attempt` once `block_ts` is `retry_delay_secs(attempt)` old. `capped`
+    /// is false for a recoverable block: there is no limit on the tries. `note` is the
+    /// "still failing" comment to post first, when one is due.
     Retry {
         reason: String,
         attempt: u32,
         block_ts: String,
+        capped: bool,
+        note: Option<String>,
     },
 }
 
 /// The comment of the move back to Testing for retry `attempt`.
-pub(super) fn retry_comment(reason: &str, attempt: u32) -> String {
-    format!("{RETRY_PREFIX} ({reason}), attempt {attempt} of {MAX_RETRIES}")
+pub(super) fn retry_comment(reason: &str, attempt: u32, capped: bool) -> String {
+    if capped {
+        format!("{RETRY_PREFIX} ({reason}), attempt {attempt} of {MAX_RETRIES}")
+    } else {
+        format!("{RETRY_PREFIX} ({reason}), attempt {attempt}")
+    }
+}
+
+/// What waiting can do for a block: a network error or a runner outage is recoverable, a
+/// timeout or a checkout failure that is not a network one is not.
+fn block_class(comment: &str) -> Class {
+    if comment.starts_with(NETWORK_BLOCK) {
+        Class::Network
+    } else if comment.starts_with(NO_RUNNER_BLOCK) {
+        Class::ApiOutage
+    } else if comment.starts_with(CHECKOUT_BLOCK_PREFIX) {
+        classify(comment).class
+    } else {
+        Class::Permanent
+    }
 }
 
 fn is_move(r: &HistoryRow, to: &str) -> bool {
@@ -76,7 +103,7 @@ pub(super) fn transient_block(rows: &[HistoryRow]) -> Option<(&HistoryRow, Strin
 }
 
 /// Read the episode of a blocked card from its history (oldest first).
-pub(super) fn plan(rows: &[HistoryRow]) -> Plan {
+pub(super) fn plan(rows: &[HistoryRow], now: DateTime<Utc>) -> Plan {
     let Some((block, reason)) = transient_block(rows) else {
         return Plan::Skip;
     };
@@ -95,7 +122,9 @@ pub(super) fn plan(rows: &[HistoryRow]) -> Plan {
                 && starts_with(r, RETRY_PREFIX)
         })
         .count() as u32;
-    if done >= MAX_RETRIES {
+    let class = block_class(block.comment.as_deref().unwrap_or(""));
+    let capped = !class.is_recoverable();
+    if capped && done >= MAX_RETRIES {
         let said = rows
             .iter()
             .any(|r| r.id > block.id && r.action == "comment" && starts_with(r, GIVE_UP_PREFIX));
@@ -105,11 +134,54 @@ pub(super) fn plan(rows: &[HistoryRow]) -> Plan {
             Plan::GiveUp { reason }
         };
     }
+    let attempt = done + 1;
+    let note = (!capped)
+        .then(|| still_failing_note(rows, episode_start, class, &reason, done, block, now))
+        .flatten();
     Plan::Retry {
         reason,
-        attempt: done + 1,
+        attempt,
         block_ts: block.ts.clone(),
+        capped,
+        note,
     }
+}
+
+/// The "still failing" comment of an uncapped episode: after a retry, when its first block
+/// is six hours old and neither a note nor a retry was posted in the last six hours.
+fn still_failing_note(
+    rows: &[HistoryRow],
+    episode_start: i64,
+    class: Class,
+    reason: &str,
+    done: u32,
+    block: &HistoryRow,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let first = rows
+        .iter()
+        .find(|r| r.id > episode_start && r.actor == REVIEW_ACTOR && is_move(r, "blocked"))?;
+    let since = parse_iso(&first.ts)?;
+    if done < 1 || (now - since).num_seconds() < STILL_FAILING_SECS {
+        return None;
+    }
+    let said_lately = rows.iter().any(|r| {
+        r.actor == REVIEW_ACTOR
+            && (starts_with(r, STILL_FAILING_PREFIX) || starts_with(r, RETRY_PREFIX))
+            && parse_iso(&r.ts).is_some_and(|t| (now - t).num_seconds() < STILL_FAILING_SECS)
+    });
+    if said_lately {
+        return None;
+    }
+    let block_at = parse_iso(&block.ts)?;
+    let next_at = block_at + chrono::TimeDelta::seconds(retry_delay_secs(done + 1));
+    Some(still_failing_comment(
+        class,
+        &error_line(reason),
+        done,
+        since,
+        next_at,
+    ))
 }
 
 impl ReviewService {
@@ -158,7 +230,7 @@ impl ReviewService {
     /// `true` when the card was moved back to Testing.
     fn retry_one(&self, id: &str, now: DateTime<Utc>) -> Result<bool> {
         let rows = self.store.read(|c| history::for_task(c, id, None))?;
-        match plan(&rows) {
+        match plan(&rows, now) {
             Plan::Skip => Ok(false),
             Plan::GiveUp { reason } => {
                 let text = format!(
@@ -173,13 +245,19 @@ Testing and click Review & merge to try again"
                 reason,
                 attempt,
                 block_ts,
+                capped,
+                note,
             } => {
+                if let Some(note) = note {
+                    self.store
+                        .write(|tx| task_ops::comment(tx, id, &note, REVIEW_ACTOR))?;
+                }
                 let due = parse_iso(&block_ts)
                     .is_some_and(|t| (now - t).num_seconds() >= retry_delay_secs(attempt));
                 if !due {
                     return Ok(false);
                 }
-                self.retry_review(id, &retry_comment(&reason, attempt))
+                self.retry_review(id, &retry_comment(&reason, attempt, capped))
             }
         }
     }
@@ -254,3 +332,6 @@ Testing and click Review & merge to try again"
 #[cfg(test)]
 #[path = "retry_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "retry_uncapped_tests.rs"]
+mod uncapped_tests;
