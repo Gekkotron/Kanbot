@@ -2,6 +2,10 @@
 //! (docs/BEHAVIOR.md, A.1.8 step 5 and A.2.7): at most [`MAX_RETRIES`] per episode, each one
 //! waiting longer than the one before so a card that keeps failing does not flood the board.
 
+use chrono::{DateTime, TimeDelta, Utc};
+
+use super::transient::Class;
+
 /// Automatic retries of one episode (resumes of a gone worker, or reviews after a
 /// transient block).
 pub const MAX_RETRIES: u32 = 5;
@@ -18,21 +22,84 @@ pub fn retry_delay_secs(attempt: u32) -> i64 {
     (FIRST_DELAY_SECS << doublings).min(MAX_DELAY_SECS)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Seconds a usage-limit retry waits after the reset, so the first try lands after it.
+pub const USAGE_RESET_GRACE_SECS: i64 = 120;
 
-    #[test]
-    fn delays_double_from_five_minutes_up_to_an_hour() {
-        let minutes: Vec<i64> = (1..=MAX_RETRIES + 2)
-            .map(|n| retry_delay_secs(n) / 60)
-            .collect();
-        assert_eq!(minutes, [5, 10, 20, 40, 60, 60, 60]);
-    }
+/// A card still failing this long after its last noted try gets a "still failing" comment.
+pub const STILL_FAILING_SECS: i64 = 6 * 3600;
 
-    #[test]
-    fn attempt_zero_and_huge_attempts_stay_in_range() {
-        assert_eq!(retry_delay_secs(0), 5 * 60);
-        assert_eq!(retry_delay_secs(u32::MAX), 60 * 60);
+/// Failures closer together than this belong to one episode.
+pub const EPISODE_GAP_SECS: i64 = 2 * 3600;
+
+/// When try `attempt` (1-based) is due after a failure at `failed_at`.
+///
+/// A usage limit waits for the reset (the board's `usage_reset` when it is after the
+/// failure, else the reset named in the text) plus [`USAGE_RESET_GRACE_SECS`], but never
+/// less than the backoff. Other classes have only the backoff.
+pub fn next_try_at(
+    class: Class,
+    attempt: u32,
+    failed_at: DateTime<Utc>,
+    usage_reset: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+    let base = failed_at + TimeDelta::seconds(retry_delay_secs(attempt));
+    let Class::UsageLimit { resets_at } = class else {
+        return base;
+    };
+    let reset = usage_reset
+        .filter(|r| *r > failed_at)
+        .or_else(|| resets_at.and_then(|s| DateTime::from_timestamp(s, 0)));
+    match reset {
+        Some(r) => base.max(r + TimeDelta::seconds(USAGE_RESET_GRACE_SECS)),
+        None => base,
     }
 }
+
+/// Whether a card's last noted try is old enough for a "still failing" comment.
+pub fn note_due(noted_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now - noted_at >= TimeDelta::seconds(STILL_FAILING_SECS)
+}
+
+/// The comment left when a failing card is queued for a later try.
+pub fn waiting_comment(class: Class, error_line: &str, next_at: DateTime<Utc>) -> String {
+    format!(
+        "↻ waiting: {} — {}; next try {}",
+        class.name(),
+        clip(error_line),
+        clock(next_at)
+    )
+}
+
+/// The comment left when try `attempt` starts after a failure.
+pub fn try_comment(attempt: u32, error_line: &str) -> String {
+    format!("↻ trying again (try {attempt}) after: {}", clip(error_line))
+}
+
+/// The comment left while a card keeps failing across tries.
+pub fn still_failing_comment(
+    class: Class,
+    error_line: &str,
+    tries: u32,
+    since: DateTime<Utc>,
+    next_at: DateTime<Utc>,
+) -> String {
+    format!(
+        "↻ still failing: {} — {}; {tries} tries since {}; next try {}",
+        class.name(),
+        clip(error_line),
+        clock(since),
+        clock(next_at)
+    )
+}
+
+fn clip(error_line: &str) -> String {
+    error_line.chars().take(200).collect()
+}
+
+fn clock(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+#[cfg(test)]
+#[path = "retry_tests.rs"]
+mod tests;

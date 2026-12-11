@@ -1,0 +1,102 @@
+use super::*;
+use chrono::{TimeZone, Utc};
+
+fn t0() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 11, 10, 0, 0).unwrap()
+}
+
+fn mins(d: TimeDelta) -> i64 {
+    d.num_minutes()
+}
+
+#[test]
+fn delays_double_from_five_minutes_up_to_an_hour() {
+    let minutes: Vec<i64> = (1..=MAX_RETRIES + 2)
+        .map(|n| retry_delay_secs(n) / 60)
+        .collect();
+    assert_eq!(minutes, [5, 10, 20, 40, 60, 60, 60]);
+}
+
+#[test]
+fn attempt_zero_and_huge_attempts_stay_in_range() {
+    assert_eq!(retry_delay_secs(0), 5 * 60);
+    assert_eq!(retry_delay_secs(u32::MAX), 60 * 60);
+}
+
+#[test]
+fn backoff_has_no_cap() {
+    let waits: Vec<i64> = (1..=8)
+        .map(|n| mins(next_try_at(Class::Network, n, t0(), None) - t0()))
+        .collect();
+    assert_eq!(waits, [5, 10, 20, 40, 60, 60, 60, 60]);
+}
+
+#[test]
+fn usage_limit_waits_for_the_reset() {
+    let class = Class::UsageLimit { resets_at: None };
+    let reset = t0() + TimeDelta::hours(3);
+    assert_eq!(
+        next_try_at(class, 1, t0(), Some(reset)),
+        reset + TimeDelta::minutes(2)
+    );
+}
+
+#[test]
+fn usage_limit_falls_back_in_order() {
+    let text_reset = t0() + TimeDelta::hours(1);
+    let class = Class::UsageLimit {
+        resets_at: Some(text_reset.timestamp()),
+    };
+    // A stale reset from the board is ignored; the text's reset is used.
+    let stale = t0() - TimeDelta::hours(1);
+    assert_eq!(
+        next_try_at(class, 1, t0(), Some(stale)),
+        text_reset + TimeDelta::minutes(2)
+    );
+    // Neither reset known: the plain backoff.
+    let bare = Class::UsageLimit { resets_at: None };
+    assert_eq!(
+        next_try_at(bare, 1, t0(), None),
+        t0() + TimeDelta::minutes(5)
+    );
+}
+
+#[test]
+fn still_failing_every_six_hours() {
+    assert!(!note_due(
+        t0(),
+        t0() + TimeDelta::hours(5) + TimeDelta::minutes(59)
+    ));
+    assert!(note_due(t0(), t0() + TimeDelta::hours(6)));
+}
+
+#[test]
+fn comment_texts() {
+    let next = t0() + TimeDelta::minutes(5);
+    assert_eq!(
+        waiting_comment(Class::Network, "error connecting to api.github.com", next),
+        "↻ waiting: network error — error connecting to api.github.com; next try 2026-12-11 10:05 UTC"
+    );
+    assert_eq!(
+        try_comment(2, "API Error: 529 overloaded"),
+        "↻ trying again (try 2) after: API Error: 529 overloaded"
+    );
+    assert_eq!(
+        still_failing_comment(
+            Class::ApiOutage,
+            "API Error: 503",
+            4,
+            t0(),
+            t0() + TimeDelta::minutes(60)
+        ),
+        "↻ still failing: API outage — API Error: 503; 4 tries since 2026-12-11 10:00 UTC; next try 2026-12-11 11:00 UTC"
+    );
+}
+
+#[test]
+fn error_line_in_comments_is_cut_to_200_chars() {
+    let long = "é".repeat(250);
+    let text = try_comment(1, &long);
+    let line = text.strip_prefix("↻ trying again (try 1) after: ").unwrap();
+    assert_eq!(line.chars().count(), 200);
+}
