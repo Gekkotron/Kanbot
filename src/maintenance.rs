@@ -31,6 +31,11 @@ const SPAM_WINDOW_SECS: i64 = 5 * 60;
 pub enum MaintenanceError {
     #[error("database not found: {}", .0.display())]
     NotFound(PathBuf),
+    #[error(
+        "--prune-archived-days {0} reaches back past the earliest date Kanbot handles; \
+         use a smaller number of days"
+    )]
+    PruneDaysOutOfRange(u32),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

@@ -132,3 +132,23 @@ fn zero_days_prunes_every_archived_card() {
     let r = vacuum_with(&path, Some(0), now()).unwrap();
     assert_eq!(r.pruned.unwrap().cards, 3);
 }
+
+#[test]
+fn a_cutoff_before_the_earliest_date_is_an_error_and_changes_nothing() {
+    let (_d, path) = board();
+    let err = vacuum_with(&path, Some(u32::MAX), now()).unwrap_err();
+    assert!(
+        matches!(err, MaintenanceError::PruneDaysOutOfRange(u32::MAX)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("4294967295"), "{err}");
+    assert_eq!(count(&path, "SELECT COUNT(*) FROM task_history"), 24);
+    assert_eq!(count(&path, "SELECT COUNT(*) FROM workers"), 7);
+}
+
+#[test]
+fn a_large_cutoff_still_in_range_prunes_nothing() {
+    let (_d, path) = board();
+    let r = vacuum_with(&path, Some(90_000_000), now()).unwrap();
+    assert_eq!(r.pruned.unwrap().cards, 0);
+}

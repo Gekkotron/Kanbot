@@ -8,11 +8,11 @@
 
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use rusqlite::{Connection, Transaction};
 use serde::Serialize;
 
-use super::{Result, file_size, open, round1};
+use super::{MaintenanceError, Result, file_size, open, round1};
 use crate::domain::time::format_iso;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -37,13 +37,13 @@ pub fn vacuum_with(
     prune_archived_days: Option<u32>,
     now: DateTime<Utc>,
 ) -> Result<VacuumReport> {
+    let cutoff = prune_archived_days
+        .map(|days| cutoff(now, days).map(format_iso))
+        .transpose()?;
     let store = open(db)?;
     let before = file_size(db);
-    let pruned = match prune_archived_days {
-        Some(days) => {
-            let cutoff = format_iso(now - chrono::Duration::days(i64::from(days)));
-            Some(store.write(|tx| archived_before(tx, &cutoff))?)
-        }
+    let pruned = match cutoff {
+        Some(cutoff) => Some(store.write(|tx| archived_before(tx, &cutoff))?),
         None => None,
     };
     store.read(|c| {
@@ -56,6 +56,14 @@ pub fn vacuum_with(
         after_mb: round1(file_size(db) as f64 / 1_048_576.0),
         pruned,
     })
+}
+
+/// `days` days before `now`; an error, before the database is touched, when that is past
+/// the earliest time chrono represents (about 96 million days back).
+fn cutoff(now: DateTime<Utc>, days: u32) -> Result<DateTime<Utc>> {
+    TimeDelta::try_days(i64::from(days))
+        .and_then(|d| now.checked_sub_signed(d))
+        .ok_or(MaintenanceError::PruneDaysOutOfRange(days))
 }
 
 fn checkpoint(c: &Connection) -> crate::store::Result<()> {
