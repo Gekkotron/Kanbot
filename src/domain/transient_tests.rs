@@ -221,6 +221,40 @@ fn every_wording_keeps_its_class() {
         ("429", "usage_limit", "rate_limit"),
         // overnight texts
         ("Claude usage limit reached", "usage_limit", "usage_limit"),
+        ("API Error: 400 bad", "permanent", "bad_request"),
+        ("HTTP 400", "permanent", "bad_request"),
+        ("The requested URL returned error: 401", "permanent", "auth"),
+        (
+            "CONFLICT (content): Merge conflict in a.rs",
+            "permanent",
+            "merge_conflict",
+        ),
+        (
+            "error[E0308]: mismatched types",
+            "permanent",
+            "test_failure",
+        ),
+        ("could not compile kanbot", "permanent", "test_failure"),
+        (
+            "the PR branch x is missing on the remote",
+            "permanent",
+            "missing_ref",
+        ),
+        ("Could not resolve host: github.com", "network", "dns"),
+        ("503 Service Unavailable", "api_outage", "server"),
+        (
+            "se layout run tabs failed (4): could not configure socket: Invalid argument (os error 22)",
+            "network",
+            "socket",
+        ),
+        ("HTTP 429", "usage_limit", "rate_limit"),
+        (
+            "Error: Request failed with status code 429",
+            "usage_limit",
+            "rate_limit",
+        ),
+        ("HTTP 5000", "permanent", "unknown"),
+        ("T-429 is done", "permanent", "unknown"),
         // settled #8
         (
             "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 403",
@@ -293,6 +327,23 @@ fn strict_ignores_prose() {
         Class::Permanent
     );
     assert_eq!(
+        classify_strict("fixed line 429 in src/x.rs").class,
+        Class::Permanent
+    );
+    for line in [
+        "HTTP 503",
+        "429 Too Many Requests",
+        "Claude usage limit reached",
+        "error connecting to api.github.com",
+    ] {
+        assert!(classify_strict(line).class.is_recoverable(), "{line}");
+    }
+    // a prose line next to a machine line: only the machine line is classified
+    assert_eq!(
+        classify_strict("tests failed, stopping\nAPI Error: Connection error.").class,
+        Class::Network
+    );
+    assert_eq!(
         classify_strict("Blocked.\nAPI Error: Connection error.\nWill retry").class,
         Class::Network
     );
@@ -309,6 +360,7 @@ fn reset_times_are_read() {
         Some(1797001200)
     );
     assert_eq!(parse_reset("resets 3pm"), None);
+    assert_eq!(parse_reset("usage limit reached|17654508000"), None);
 }
 
 #[test]

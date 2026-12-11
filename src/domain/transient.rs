@@ -79,7 +79,7 @@ fn permanent() -> &'static [(&'static str, Regex)] {
             ("missing_ref", re("couldn't find remote ref|is missing on the remote")),
             (
                 "repo_denied",
-                re("could not resolve to a repository|http 404|repository not found"),
+                re("could not resolve to a repository|http 404\\b|repository not found"),
             ),
             (
                 "bad_request",
@@ -125,18 +125,18 @@ fn recoverable() -> &'static [(Class, &'static str, Regex)] {
             (
                 limit,
                 "rate_limit",
-                re("\\b429\\b|too many requests|rate[ _]limit(ed)?[ _](error|exceeded)|rate limit exceeded"),
+                re(&format!("{STATUS}429\\b|\\b429 too many requests|(?m:^\\s*429\\s*$)|too many requests|rate[ _]limit(ed)?[ _](error|exceeded)|rate limit exceeded")),
             ),
             (
                 limit,
                 "usage_limit",
                 re("usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|resource_exhausted|quota exceeded"),
             ),
-            (Class::ApiOutage, "overloaded", re("overloaded|\\b529\\b")),
+            (Class::ApiOutage, "overloaded", re(&format!("overloaded|{STATUS}529\\b|\\b529 overloaded"))),
             (
                 Class::ApiOutage,
                 "server",
-                re("http 5\\d\\d|\\b5\\d\\d (bad gateway|service unavailable|gateway timeout|internal server error)|bad gateway|service unavailable|gateway timeout|internal server error"),
+                re("http 5\\d\\d\\b|\\b5\\d\\d (bad gateway|service unavailable|gateway timeout|internal server error)|bad gateway|service unavailable|gateway timeout|internal server error"),
             ),
             (Class::ApiOutage, "se", re("could not verify app instance")),
             (Class::Network, "sleep", re("went to sleep")),
@@ -223,7 +223,7 @@ pub fn classify(text: &str) -> Failure {
 fn markers() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        re("api error|error connecting to|fatal: unable to access|could not resolve host|http 5\\d\\d|\\b429\\b|could not configure socket|usage limit reached")
+        re(&format!("api error|error connecting to|fatal: unable to access|could not resolve host|http 5\\d\\d\\b|{STATUS}429\\b|\\b429 too many requests|(?m:^\\s*429\\s*$)|could not configure socket|usage limit reached"))
     })
 }
 
@@ -253,7 +253,7 @@ pub fn error_line(text: &str) -> String {
 pub fn parse_reset(text: &str) -> Option<i64> {
     static PIPE: OnceLock<Regex> = OnceLock::new();
     static RFC: OnceLock<Regex> = OnceLock::new();
-    let pipe = PIPE.get_or_init(|| re("usage limit reached\\|(\\d{10})"));
+    let pipe = PIPE.get_or_init(|| re("usage limit reached\\|(\\d{10})\\b"));
     if let Some(c) = pipe.captures(text) {
         return c[1].parse().ok();
     }
