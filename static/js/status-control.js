@@ -41,11 +41,15 @@ export function statusEventAction(type, { key, keyed } = {}) {
 }
 
 // Whether a refresh of the open card leaves the status select as it is. While
-// the server still has the status the dialog shows, a held keyboard choice
-// (`pending`) is kept, and so is a focused select: rebuilding its options could
-// close a dropdown the user has open. A new status always replaces both.
-export function keepStatusControl(shown, next, { pending, focused }) {
-  return next === shown && (pending || focused);
+// the server still has the status the dialog shows, the control is kept when it
+// shows the choice it holds (`held`: a keyboard choice waiting for Enter, or the
+// move in flight), and a focused select showing that status is kept too:
+// rebuilding its options could close a dropdown the user has open. A select
+// showing anything else (a pick dropped while a move ran) gets the real status,
+// and so does every control when the status changed.
+export function keepStatusControl(shown, next, { value, held, focused }) {
+  if (next !== shown) return false;
+  return held ? value === held : focused && value === shown;
 }
 
 // `fn` one call at a time: a call made while one runs is dropped and resolves
@@ -62,5 +66,48 @@ export function oneAtATime(fn) {
     } finally {
       busy = false;
     }
+  };
+}
+
+// The status select's move, one at a time (see oneAtATime). `io` is the dialog:
+// open() the card it shows, post(t, to) sends the move, paint(s) shows s in the
+// control, reload(id) refreshes the open card, toast(text, kind). A move only
+// paints the control while the dialog still shows its card. A commit dropped
+// because a move runs is shown no longer: the card's POST in flight repaints the
+// control when it answers, otherwise the control gets the card's status back.
+export function statusMover(io) {
+  let posting = null; // { id, to } of the move whose POST is in flight
+  const run = oneAtATime(async (t, to) => {
+    posting = { id: t.id, to };
+    try {
+      await io.post(t, to);
+      io.toast(`${t.id} → ${STATUS_TITLE[to] || to}`);
+      const open = io.open();
+      if (open && open.id === t.id) {
+        open.status = to;
+        io.paint(to);
+      }
+    } catch (e) {
+      io.toast(moveErrorText(t.id, e), "err");
+      const open = io.open();
+      if (open && open.id === t.id) io.paint(t.status);
+    } finally {
+      posting = null;
+    }
+    await io.reload(t.id);
+  });
+  return {
+    async commit(t, to) {
+      if (await run(t, to)) return true;
+      const open = io.open();
+      if (open && open.id === t.id && !(posting && posting.id === t.id) && to !== open.status) {
+        io.paint(open.status);
+      }
+      return false;
+    },
+    // The status a move of card `id` is sending, while its POST is in flight.
+    sending(id) {
+      return posting && posting.id === id ? posting.to : null;
+    },
   };
 }

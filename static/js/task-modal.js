@@ -5,7 +5,7 @@ import { $, $$, STATUS_TITLE, state, api, toast, httpErrorMessage, trapFocus, re
 import { cancelDictation } from "./mic.js";
 import { parseTaskRoute } from "./router.js";
 import {
-  keepStatusControl, moveErrorText, oneAtATime, statusEventAction, statusOptions, statusOptionsHTML,
+  keepStatusControl, statusEventAction, statusMover, statusOptions, statusOptionsHTML,
 } from "./status-control.js";
 import { loadProjects } from "./sidebar.js";
 import { resetPainted, paintTaskSections, renderLinks, renderHistory } from "./task-sections.js";
@@ -129,8 +129,11 @@ export async function reloadOpenTask(id) {
   const top = body.scrollTop;
   const active = document.activeElement;
   const sel = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  const status = $("#m-status");
   const keep = keepStatusControl(state.modalTask.status, t.status, {
-    pending: "pending" in $("#m-status-pill").dataset, focused: active === $("#m-status"),
+    value: status.value,
+    held: "pending" in $("#m-status-pill").dataset ? status.value : moveStatus.sending(id),
+    focused: active === status,
   });
   // Keep the editable-field baseline (assignee) so saveModal's diff stays correct.
   state.modalTask = { ...t, assignee: state.modalTask.assignee };
@@ -210,26 +213,21 @@ export async function approveTask() {
 // actor header like a drag, guarded by the status the dialog shows. The dialog
 // stays open with unsaved edits kept; the board catches up when it closes. The
 // dialog shows the new status as soon as the move is accepted, and a second commit
-// (a blur right after Enter) is dropped until the reload has finished.
-const sendMove = oneAtATime(async (t, to) => {
-  try {
-    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, { to_status: to, expected_from: t.status });
-    toast(`${t.id} → ${STATUS_TITLE[to] || to}`);
-    if (state.modalTask && state.modalTask.id === t.id) {
-      state.modalTask.status = to;
-      paintStatus(to);
-    }
-  } catch (e) {
-    toast(moveErrorText(t.id, e), "err");
-    paintStatus(t.status);
-  }
-  await reloadOpenTask(t.id);
+// (a blur right after Enter, a second pick) is dropped until the reload has
+// finished, and the control shows the card's real status again (statusMover).
+const moveStatus = statusMover({
+  open: () => state.modalTask,
+  post: (t, to) =>
+    api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, { to_status: to, expected_from: t.status }),
+  paint: paintStatus,
+  reload: (id) => reloadOpenTask(id),
+  toast,
 });
 export async function moveFromModal() {
   const t = state.modalTask;
   const to = $("#m-status").value;
   if (!t || to === t.status) return;
-  if (!(await sendMove(t, to))) return;
+  if (!(await moveStatus.commit(t, to))) return;
   await loadBoard();
   await loadProjects();
 }
