@@ -296,6 +296,24 @@ fn every_wording_keeps_its_class() {
             "permanent",
             "test_failure",
         ),
+        ("2 tests failed", "permanent", "test_failure"),
+        ("test failed: store::claims", "permanent", "test_failure"),
+        // "tests? failed" and "test result: failed" only as whole words
+        (
+            "503 Service Unavailable: the latest failed",
+            "api_outage",
+            "server",
+        ),
+        (
+            "connection reset by peer; fastest failed",
+            "network",
+            "connection",
+        ),
+        (
+            "503 Service Unavailable; latest result: failed",
+            "api_outage",
+            "server",
+        ),
         ("the build timeout was raised", "permanent", "unknown"),
         ("API Error: Request timeout", "network", "timeout"),
     ];
