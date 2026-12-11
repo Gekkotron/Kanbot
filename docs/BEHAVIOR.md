@@ -723,8 +723,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      resolve host x; needs a human` is never taken for an error) must call the block's comment
      recoverable. An error marker counts at the start of a line, behind a markdown prefix
      (`- `, `> `, a backtick) and a timestamp (`2026-12-11T10:00:00Z `), or right after a
-     `: ` / `; `, with an optional tool error code in between (`curl: (6) Could not resolve
-     host: x`, `[6] ...`); `could not resolve host` also counts right after a `(` (cargo's
+     `: ` / `; `; only `could not resolve host` may have a tool error code in between
+     (`curl: (6) Could not resolve host: x`, `[6] ...`), so a numbered list in prose
+     (`two issues: (1) HTTP 503 from staging`) is not an error line; `could not resolve host`
+     also counts right after a `(` (cargo's
      `[6] Couldn't resolve host name (Could not resolve host: x)`). A leading `Blocked:` (any case) is dropped from each line, so the error line
      is `API Error: Connection error.`. The card waits on the
      `worker_block` row of `recovery` (B.1.1); the episode id is the block's history row id.
@@ -1971,9 +1973,10 @@ The strict form (`classify_strict`, for a worker's own words in a block comment)
 the lines in a machine format: a line that starts (blanks aside), or has right after a `: `
 or `; ` separator, `API Error`, `error connecting to`, `fatal: unable to access`, an HTTP 5xx
 or 429 status, `429 Too Many Requests` or `could not resolve host` (so `error: RPC failed;
-HTTP 503 ...` and `Error: API Error: 529 overloaded` count). A markdown prefix, a timestamp
-and a tool's error code (`(6) `, `[6] `) may come before the marker (`curl: (6) Could not
-resolve host: x`), and `could not resolve host` also counts right after a `(`. A line that
+HTTP 503 ...` and `Error: API Error: 529 overloaded` count). A markdown prefix and a timestamp
+may come before the marker, a tool's error code (`(6) `, `[6] `) only before `could not
+resolve host` (`curl: (6) Could not resolve host: x`; `two issues: (1) HTTP 503 from
+staging` is prose), and `could not resolve host` also counts right after a `(`. A line that
 is just `429` counts, and so does one holding `could not configure socket` or `usage limit
 reached`. The same words inside
 a sentence (`Blocked: repeated API errors from the staging DB; needs a human`, `staging
