@@ -100,3 +100,33 @@ fn a_board_refusal_is_a_comment_and_the_merge_stands() {
         "review: could not file the open findings of PR #7 as a follow-up card: board: down"
     );
 }
+
+#[test]
+fn the_comment_counts_only_the_findings_that_have_a_summary() {
+    let h = Harness::new();
+    h.world().reviews = [r#"{"structured_output":{"findings":[
+        {"severity":"nit","file":"a.rs","line":null,"summary":"style"},
+        {"severity":"nit","file":"b.rs","line":2,"summary":"  "}]}}"#
+        .to_string()]
+    .into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(filed(&h).len(), 1);
+    assert_eq!(
+        h.comments().last().unwrap(),
+        "📝 1 open finding of PR #7 filed as T-002"
+    );
+}
+
+#[test]
+fn findings_without_a_summary_file_nothing() {
+    let h = Harness::new();
+    h.world().reviews = [
+        r#"{"structured_output":{"findings":[{"severity":"nit","file":"a.rs","line":null,"summary":""}]}}"#
+            .to_string(),
+    ]
+    .into();
+    assert_eq!(h.run(Mode::Auto), 0);
+    assert_eq!(h.moves()[0].0, "done");
+    assert!(filed(&h).is_empty());
+    assert!(!h.comments().iter().any(|c| c.contains("open finding")));
+}

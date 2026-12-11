@@ -21,7 +21,8 @@ pub fn routes() -> Router<AppState> {
 #[utoipa::path(post, path = "/api/tasks/{id}/review-followup", responses(
     (status = 201, description = "The follow-up card is filed: {id, created: true}"),
     (status = 200, description = "One was filed before for this PR: {id, created: false}"),
-    (status = 400, description = "A bad pr_url, no findings, or a finding without a file or summary"),
+    (status = 400, description = "A bad pr_url, no findings, or no finding with a summary \
+(a blank file is a PR-wide finding; a blank summary is left out)"),
     (status = 404, description = "No such card"),
 ))]
 pub async fn file_followup(
