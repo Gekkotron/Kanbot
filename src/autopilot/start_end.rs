@@ -32,13 +32,14 @@ pub(super) fn start_blocked_prefix() -> String {
 /// Between the worktree and the error in the comment of a half-started worker.
 pub(super) const HALF_STARTED: &str = " was created but the worker did not start: ";
 
-/// Undo a claim: the row goes, and the card goes `analyst -> approved` (unless someone moved
-/// it meanwhile), with the reason as a comment when there is one. `also` writes in the same
+/// Undo a claim: the row goes, and the card goes `analyst -> <from>` (Approved, or where a
+/// comment start took it from; unless someone moved it meanwhile), with the reason as a comment when there is one. `also` writes in the same
 /// transaction, after the move, and only when the move happened (a card a person moved
 /// meanwhile gets nothing more).
 pub(super) fn abandon(
     ctx: &Ctx,
     card_id: &str,
+    from: &str,
     row_id: i64,
     comment: Option<&str>,
     also: Option<&Also<'_>>,
@@ -47,7 +48,7 @@ pub(super) fn abandon(
         let moved = match task_ops::move_to(
             tx,
             card_id,
-            "approved",
+            from,
             AUTOPILOT_ACTOR,
             comment,
             None,
@@ -149,6 +150,7 @@ fn note_wait(
 pub(super) fn start_failed(
     ctx: &Ctx,
     card_id: &str,
+    from: &str,
     row_id: i64,
     error: String,
     now: DateTime<Utc>,
@@ -156,7 +158,7 @@ pub(super) fn start_failed(
     let failure = classify(&error);
     if failure.class.is_recoverable() {
         let wait = |tx: &Connection| note_wait(ctx, tx, card_id, failure, &error, now);
-        abandon(ctx, card_id, row_id, None, Some(&wait));
+        abandon(ctx, card_id, from, row_id, None, Some(&wait));
         return Start::Failed(error);
     }
     if let Err(e) = ctx.store.write(|tx| recovery::end(tx, card_id, PATH_START)) {
@@ -164,7 +166,7 @@ pub(super) fn start_failed(
     }
     if ctx.backoff.record_failure(card_id) < MAX_FAILURES {
         let comment = format!("{START_FAILED}{error}");
-        abandon(ctx, card_id, row_id, Some(&comment), None);
+        abandon(ctx, card_id, from, row_id, Some(&comment), None);
         return Start::Failed(error);
     }
     ctx.backoff.clear(card_id);

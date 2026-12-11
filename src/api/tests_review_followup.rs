@@ -100,3 +100,16 @@ async fn bad_requests_are_refused() {
         .await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn the_openapi_400_text_matches_the_checks() {
+    let h = Harness::new();
+    let (_, doc) = h.get("/openapi.json").await;
+    let text =
+        &doc["paths"]["/api/tasks/{id}/review-followup"]["post"]["responses"]["400"]["description"];
+    assert_eq!(
+        text,
+        "A bad pr_url, no findings, or no finding with a summary \
+(a blank file is a PR-wide finding; a blank summary is left out)"
+    );
+}

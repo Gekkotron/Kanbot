@@ -145,6 +145,7 @@ fn forecast_json(f: &Forecast) -> Value {
             Kind::FiveHour => "5-hour",
             Kind::Week => "weekly",
         }),
+        "estimated": f.estimated,
         "readings": f.readings.iter().map(|(at, pct)| json!({"at": iso(*at), "pct": round(*pct, 1)})).collect::<Vec<_>>(),
     })
 }

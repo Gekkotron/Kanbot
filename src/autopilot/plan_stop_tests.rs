@@ -160,7 +160,8 @@ fn a_comment_goes_alone_while_the_usage_limit_holds_the_resume() {
     let mut m = memo();
     m.q_key = Some(question_key(s.last_text.as_deref(), ""));
     m.q_at = Some(at(-3600));
-    s.history = vec![user_comment(3, &at(-60), "B")];
+    s.pending = vec![user_comment(3, &at(-60), "B")];
+    m.waiting = vec![3];
     let send = pass(&mut s, &mut m, T0).send.unwrap();
     assert_eq!(send.text, format!("{MESSAGE_PREFIX}B"));
     assert!(send.message && send.resumed.is_none());

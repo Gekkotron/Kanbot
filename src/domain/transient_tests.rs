@@ -44,11 +44,31 @@ fn every_wording_keeps_its_class() {
             "server",
         ),
         ("HTTP 504: Gateway Timeout", "api_outage", "server"),
-        // `fatal: unable to access` is listed before the dns phrase, so it reads as a connection
+        // git's `fatal: unable to access` prefix is not a class: the cause after it decides
         (
             "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
             "network",
+            "dns",
+        ),
+        (
+            "fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 75001 ms: Couldn't connect to server",
+            "network",
             "connection",
+        ),
+        (
+            "fatal: unable to access 'https://github.com/o/r/': SSL certificate problem: self signed certificate in certificate chain",
+            "permanent",
+            "unknown",
+        ),
+        (
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 404",
+            "permanent",
+            "unknown",
+        ),
+        (
+            "fatal: unable to access 'https://github.com/o/r/': The requested URL returned error: 407",
+            "permanent",
+            "unknown",
         ),
         (
             "Post \"https://api.github.com/graphql\": unexpected EOF",
@@ -275,6 +295,24 @@ fn every_wording_keeps_its_class() {
             "test result: FAILED. 3 passed; 1 failed",
             "permanent",
             "test_failure",
+        ),
+        ("2 tests failed", "permanent", "test_failure"),
+        ("test failed: store::claims", "permanent", "test_failure"),
+        // "tests? failed" and "test result: failed" only as whole words
+        (
+            "503 Service Unavailable: the latest failed",
+            "api_outage",
+            "server",
+        ),
+        (
+            "connection reset by peer; fastest failed",
+            "network",
+            "connection",
+        ),
+        (
+            "503 Service Unavailable; latest result: failed",
+            "api_outage",
+            "server",
         ),
         ("the build timeout was raised", "permanent", "unknown"),
         ("API Error: Request timeout", "network", "timeout"),

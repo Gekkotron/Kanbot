@@ -4,13 +4,12 @@
 use chrono::{DateTime, Utc};
 
 use super::plan::{Actions, EpisodeChange, Send, Snapshot};
-use crate::domain::question::{
-    MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, question_key, relay_text,
-};
+use crate::domain::question::{MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, question_key};
 use crate::domain::retry::{next_try_at, note_due, still_failing_comment, waiting_comment};
 use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt, stop_error};
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::transient::{Class, classify};
+use crate::store::history::HistoryRow;
 use crate::store::recovery::{Episode, PATH_WORKER_STOP};
 use crate::store::worker_sync::SyncMemo;
 
@@ -24,8 +23,8 @@ fn status_label(status: &str) -> &str {
 }
 
 /// A worker that waits: on a question, or idle (finished, or stopped on an error). One
-/// episode per last message: a question is commented once and the human's comments since the
-/// episode began are sent once. A worker stopped on a recoverable error (a network error, an
+/// episode per last message: a question is commented once and the human's queued comments
+/// (whenever they were written, even while it worked) are sent once. A worker stopped on a recoverable error (a network error, an
 /// API outage or a usage limit) is resumed on the shared back-off, every time it stops again,
 /// and a usage limit waits for the reset and for the usage hold; a permanent error is never
 /// resumed. Comments and resumes go only to a running worker.
@@ -58,11 +57,25 @@ pub(super) fn plan_waiting(
     if question.is_none() && !snap.running {
         return;
     }
+    // A queued comment that is no longer on the card (deleted) waits for nothing.
+    m.waiting
+        .retain(|id| snap.pending.iter().any(|r| r.id == *id));
     let mut message = None;
-    if !m.delivered
-        && let Some((text, ids)) = relay_text(&snap.history, m.q_at.as_deref(), &m.relayed)
-    {
-        m.relayed.extend(ids);
+    let mut ids: Vec<i64> = Vec::new();
+    if !m.delivered && !m.waiting.is_empty() {
+        let rows: Vec<&HistoryRow> = snap
+            .pending
+            .iter()
+            .filter(|r| m.waiting.contains(&r.id))
+            .collect();
+        ids = rows.iter().map(|r| r.id).collect();
+        let text = rows
+            .iter()
+            .map(|r| r.comment.clone().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        m.relayed.extend(&ids);
+        m.waiting.retain(|id| !ids.contains(id));
         m.delivered = true;
         message = Some(text);
     }
@@ -81,6 +94,7 @@ pub(super) fn plan_waiting(
             message: message.is_some(),
             resumed: None,
             block_resume: true,
+            ids,
         });
         return;
     }
@@ -118,6 +132,7 @@ pub(super) fn plan_waiting(
         message: message.is_some(),
         resumed: resume.map(str::to_string),
         block_resume: false,
+        ids,
     });
 }
 

@@ -182,10 +182,62 @@ fn layout_run_tabs_passes_the_model_when_there_is_one() {
     se.layout_run_tabs("/wt/a", Some("haiku"), "T-1 Title", "Do it")
         .unwrap();
     assert_eq!(
-        fake.calls()[0],
-        "/bin/se layout run tabs --worktree /wt/a --provider claude --model haiku \
+        fake.calls(),
+        [
+            "/bin/se chat providers --json",
+            "/bin/se layout run tabs --worktree /wt/a --provider claude --model haiku \
+             --label T-1 Title --prompt Do it --output json"
+        ],
+        "a catalog that cannot be read passes the model through"
+    );
+}
+
+const PROVIDERS: &str = r#"{"kind":"providers","providers":[{"provider_key":"claude",
+    "models":[{"id":"claude-opus-5-5"},{"id":"claude-haiku-5-5"},{"id":"claude-haiku-4-5"}]}]}"#;
+
+fn launch_on(model: &str) -> String {
+    let fake = FakeCmd::new();
+    fake.on("/bin/se chat providers", CmdOutput::ok(PROVIDERS));
+    fake.on(
+        "/bin/se layout run tabs",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    se.layout_run_tabs("/wt/a", Some(model), "T-1 Title", "Do it")
+        .unwrap();
+    fake.calls().pop().unwrap()
+}
+
+#[test]
+fn layout_run_tabs_maps_an_alias_to_the_newest_catalog_id() {
+    assert_eq!(
+        launch_on("haiku"),
+        "/bin/se layout run tabs --worktree /wt/a --provider claude \
+         --model claude-haiku-5-5 --label T-1 Title --prompt Do it --output json"
+    );
+    assert!(launch_on("claude-haiku-4-5").contains(" --model claude-haiku-4-5 "));
+}
+
+#[test]
+fn layout_run_tabs_drops_a_model_the_catalog_does_not_list() {
+    assert_eq!(
+        launch_on("sonnet"),
+        "/bin/se layout run tabs --worktree /wt/a --provider claude \
          --label T-1 Title --prompt Do it --output json"
     );
+}
+
+#[test]
+fn layout_run_tabs_without_a_model_does_not_read_the_catalog() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "/bin/se layout run tabs",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    se.layout_run_tabs("/wt/a", None, "T-1 Title", "Do it")
+        .unwrap();
+    assert_eq!(fake.calls().len(), 1);
 }
 
 #[test]

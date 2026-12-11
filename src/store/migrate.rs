@@ -53,7 +53,9 @@ CREATE TABLE IF NOT EXISTS worker_sync (
     pr_number   INTEGER,
     ci          TEXT,
     resumed     TEXT,
-    pr_denied   TEXT
+    pr_denied   TEXT,
+    waiting     TEXT NOT NULL DEFAULT '[]',
+    waiting_note TEXT
 );
 INSERT OR IGNORE INTO settings(key, value) VALUES ('automation_paused', '0');
 CREATE TABLE IF NOT EXISTS review_usage (
@@ -156,6 +158,9 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     // Added to a v14 table after v14 shipped: a v14 file from an older kanbot gains it.
     add_column(&tx, "worker_sync", "resumed", "TEXT")?;
     add_column(&tx, "worker_sync", "pr_denied", "TEXT")?;
+    // Human comments waiting for a worker (A.1.4, A.1.8 comment wakes).
+    add_column(&tx, "worker_sync", "waiting", "TEXT NOT NULL DEFAULT '[]'")?;
+    add_column(&tx, "worker_sync", "waiting_note", "TEXT")?;
     add_column(&tx, "workers", "model", "TEXT")?;
     // The reviewer a person chose for a card's last review run, for its A.2.8 retry.
     add_column(&tx, "command_runs", "last_reviewer", "TEXT")?;

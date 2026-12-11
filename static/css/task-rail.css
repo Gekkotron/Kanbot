@@ -200,12 +200,28 @@
 .agents__muted { color: var(--muted); font-variant-numeric: tabular-nums; }
 .agents__empty { color: var(--muted); font-size: 13px; }
 .agents__hold { margin-bottom: 14px; padding: 8px 10px; border: 1px dashed #d97706; border-radius: 8px; font-size: 13px; }
-.agents__usage { margin-bottom: 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.agents__forecast { margin: -4px 0 10px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.usage-spark { display: block; margin-top: 4px; max-width: 100%; overflow: visible; }
-.usage-spark__used { fill: none; stroke: var(--green); stroke-width: 1.5; }
-.usage-spark__proj { stroke: var(--green); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: 0.7; }
-.usage-spark__hold { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 2 2; }
+.agents__usage { margin-bottom: 14px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.agents__sec.agents__usage { color: var(--text); font-size: 13px; }
+/* Usage meters (T-596): used now, the forecast at the reset (hatched) and the hold tick. */
+.usage-meters { display: flex; flex-direction: column; gap: 12px; }
+.usage-meter { --meter: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.usage-meter--ok { --meter: var(--green); }
+.usage-meter--warn { --meter: var(--amber); }
+.usage-meter--held { --meter: var(--prio-crit); }
+.usage-meter__head, .usage-meter__foot { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.usage-meter__label { font-weight: 600; }
+.usage-meter__reset { color: var(--muted); font-size: 12px; }
+.usage-meter__bar { position: relative; height: 10px; margin: 4px 0 16px; border-radius: 5px; background: color-mix(in srgb, var(--muted) 18%, transparent); }
+.usage-meter__used, .usage-meter__proj { position: absolute; top: 0; left: 0; height: 100%; border-radius: 5px; background: var(--meter); }
+.usage-meter__proj { border-radius: 0 5px 5px 0; opacity: 0.6; background: repeating-linear-gradient(135deg, var(--meter) 0 3px, transparent 3px 6px); }
+.usage-meter__hold { position: absolute; top: -4px; width: 2px; height: 18px; margin-left: -1px; background: var(--text); }
+.usage-meter__hold-label { position: absolute; top: 16px; transform: translateX(-50%); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.usage-meter__hold-label--end { transform: translateX(calc(-100% + 1px)); }
+.usage-meter__hold-label--start { transform: translateX(-1px); }
+.usage-meter__status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.usage-meter__status::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--meter); }
+.usage-pacing { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--card-line, rgba(127, 127, 127, 0.3)); color: var(--muted); font-size: 12px; text-wrap: pretty; }
+.usage-pacing__burn { white-space: nowrap; }
 .agents__error { color: var(--red); font-size: 12px; word-break: break-word; }
 .agents__question { color: #d97706; font-size: 12px; margin-top: 4px; }
 .chip--elapsed {

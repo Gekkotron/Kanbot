@@ -17,7 +17,7 @@ use crate::domain::time::{now_iso, parse_iso};
 use crate::domain::worker::WorkerState;
 use crate::ext::se::{is_refusal, parse_created};
 use crate::store::workers::Worker;
-use crate::store::{StoreError, history, task_ops, tasks, worker_ops, workers};
+use crate::store::{StoreError, history, task_ops, tasks, worker_ops, worker_sync, workers};
 
 /// How the comment of a resume starts; resumes are counted from these comments.
 const RESUMED: &str = "autopilot: the worker was gone, resumed it in ";
@@ -88,9 +88,9 @@ fn working(ctx: &Ctx, task_id: &str) -> Result<bool, String> {
 }
 
 /// What the resume prompt says about the lost agent's open question, if it had one: the
-/// question, then the human's answer or a request to ask again. `true` when it holds an
-/// answer.
-fn open_question(ctx: &Ctx, w: &Worker) -> Result<Option<(String, bool)>, String> {
+/// question, then the human's answer or a request to ask again, with the history ids of
+/// the answer (empty without one).
+fn open_question(ctx: &Ctx, w: &Worker) -> Result<Option<(String, Vec<i64>)>, String> {
     let rows = ctx
         .store
         .read(|c| history::for_task(c, &w.task_id, None))
@@ -109,7 +109,7 @@ fn open_question(ctx: &Ctx, w: &Worker) -> Result<Option<(String, bool)>, String
              starting with `{MARKER}` and the question again."
         )),
     }
-    Ok(Some((text, p.answer.is_some())))
+    Ok(Some((text, p.answer_ids)))
 }
 
 /// The prompt of a resumed agent: what happened, where the card is, the first brief, then
@@ -141,7 +141,7 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     let wt = w.worktree.as_deref().unwrap_or_default();
     let question = open_question(ctx, w)?;
     let text = prompt(ctx, &w.task_id, question.as_ref().map(|q| q.0.as_str()));
-    let answered = question.is_some_and(|q| q.1);
+    let answer_ids = question.map(|q| q.1).unwrap_or_default();
     // The same model as the lost agent: the card was started on it.
     let model = w.model.as_deref();
     let answer = match ctx.se().layout_run_tabs(wt, model, &w.label, &text) {
@@ -165,8 +165,17 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
                 return Ok(false);
             }
             task_ops::comment(tx, &w.task_id, &comment, AUTOPILOT_ACTOR)?;
-            if answered {
+            if !answer_ids.is_empty() {
                 task_ops::comment(tx, &w.task_id, SENT_ON_RESUME, AUTOPILOT_ACTOR)?;
+                // The answer went out in the prompt: the relay must not send it again.
+                worker_sync::update(tx, &w.task_id, |m| {
+                    m.waiting.retain(|id| !answer_ids.contains(id));
+                    for id in &answer_ids {
+                        if !m.relayed.contains(id) {
+                            m.relayed.push(*id);
+                        }
+                    }
+                })?;
             }
             Ok(true)
         })

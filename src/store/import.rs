@@ -206,6 +206,8 @@ fn memo_row(card: &str, entry: &Value) -> Option<SyncMemo> {
         ci: text(e, "ci"),
         resumed: None,
         pr_denied: None,
+        waiting: Vec::new(),
+        waiting_note: None,
     })
 }
 

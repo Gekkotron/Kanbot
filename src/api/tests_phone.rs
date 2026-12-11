@@ -1,7 +1,7 @@
 //! Phone access on the loopback listener: `/api/phone-access*`, the switch, the token and
 //! the LAN listener's lifecycle (docs/BEHAVIOR.md, B.7).
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::http::StatusCode;
@@ -11,21 +11,21 @@ use super::testutil::{Harness, keys};
 use crate::phone::{PhoneAccess, addr};
 use crate::store::phone as stored;
 
-/// A port nothing listens on right now.
-pub(crate) fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// A board whose phone access listens on 127.0.0.1 (standing in for the LAN address) at a
-/// free port, the board itself "listening" on `host` at that port.
+/// A board whose phone access listens on 127.0.0.1 (standing in for the LAN address), the
+/// board itself "listening" on `host` at the same port. The port is bound here, before phone
+/// access exists, and held until phone access listens on it: no other test can take it.
 pub(crate) fn board_on(host: &str) -> (Harness, u16) {
-    let port = free_port();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .unwrap();
+    let port = socket.local_addr().unwrap().port();
     let mut h = Harness::new();
-    let phone = PhoneAccess::new(&format!("{host}:{port}"), addr::fixed(Ipv4Addr::LOCALHOST));
+    let phone = PhoneAccess::with_reserved(
+        &format!("{host}:{port}"),
+        addr::fixed(Ipv4Addr::LOCALHOST),
+        socket,
+    );
     h.state = h.state.clone().with_phone(Arc::new(phone));
     (h, port)
 }
@@ -86,6 +86,20 @@ async fn turning_on_makes_a_token_and_listens() {
         Some(json!({"enabled": false})),
     )
     .await;
+}
+
+#[tokio::test]
+async fn the_port_is_held_from_the_start_until_phone_access_listens() {
+    // Another socket cannot take the board's port between the test picking it and phone
+    // access binding it: that race made the phone LAN tests fail on CI.
+    let (h, port) = board_on("127.0.0.1");
+    assert!(
+        std::net::TcpListener::bind(("127.0.0.1", port)).is_err(),
+        "port {port} is taken by the test board, not free"
+    );
+    let body = turn_on(&h).await;
+    assert_eq!(body["listening_on"], format!("127.0.0.1:{port}"));
+    assert_eq!(body["error"], Value::Null);
 }
 
 #[tokio::test]
@@ -170,8 +184,15 @@ async fn a_non_loopback_host_refuses_to_turn_on() {
 
 #[tokio::test]
 async fn a_bind_failure_is_shown_and_not_retried() {
-    let (h, port) = board_on("127.0.0.1");
-    let _taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    // Another listener holds the port before phone access starts.
+    let _taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = _taken.local_addr().unwrap().port();
+    let mut h = Harness::new();
+    let phone = PhoneAccess::new(
+        &format!("127.0.0.1:{port}"),
+        addr::fixed(Ipv4Addr::LOCALHOST),
+    );
+    h.state = h.state.clone().with_phone(Arc::new(phone));
     let body = turn_on(&h).await;
     assert_eq!(body["enabled"], true);
     assert_eq!(body["listening_on"], Value::Null);
@@ -191,7 +212,8 @@ async fn a_bind_failure_is_shown_and_not_retried() {
 async fn no_lan_address_is_shown() {
     let mut h = Harness::new();
     let none: addr::LanIp = Arc::new(|| Err(addr::NO_LAN.to_string()));
-    let phone = PhoneAccess::new(&format!("127.0.0.1:{}", free_port()), none);
+    // Never bound: the missing LAN address stops the start first.
+    let phone = PhoneAccess::new("127.0.0.1:7777", none);
     h.state = h.state.clone().with_phone(Arc::new(phone));
     let body = turn_on(&h).await;
     assert_eq!(body["enabled"], true);

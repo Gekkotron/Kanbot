@@ -13,6 +13,7 @@ pub mod config;
 pub mod discover;
 pub mod dispatch;
 pub mod forced;
+pub mod intake;
 pub mod launch;
 pub mod model;
 pub mod pass_log;
@@ -34,6 +35,8 @@ pub mod start_end;
 pub mod sync;
 mod sync_recovery;
 mod sync_util;
+pub mod wake;
+pub mod wake_deliver;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

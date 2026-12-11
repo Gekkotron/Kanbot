@@ -6,8 +6,9 @@ use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_s
 use super::relay::{self, Answer};
 use super::sync_recovery::{after_send, apply_stop, fill};
 use super::sync_util::{clip, notify};
-use super::{Ctx, cleanup_run, es, pr_lookup, release, reopen};
+use super::{Ctx, cleanup_run, es, intake, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
+use crate::domain::comment_route::Autopilot;
 use crate::domain::question::extract_question;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
@@ -18,8 +19,6 @@ use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
 use crate::store::{StoreError, history, projects, task_ops, tasks, worker_ops};
 
-/// Rows of history read when a worker waits (asks a question or is idle).
-const HISTORY_ROWS: usize = 100;
 /// Characters of the first card error kept in the pass message.
 const FIRST_ERROR_CHARS: usize = 200;
 
@@ -116,7 +115,7 @@ fn process_card(
         pr_url: None,
         pr_number: None,
         ci: "none".into(),
-        history: Vec::new(),
+        pending: Vec::new(),
         last_text: None,
         running: w.state == WorkerState::Running,
         moved_at: card.moved_at.clone(),
@@ -170,10 +169,10 @@ fn process_card(
     snap.pr_number = pr_number;
     snap.ci = ci.clone();
     snap.last_text = text;
-    if matches!(state, "question" | "idle") {
-        snap.history = ctx
+    if matches!(state, "question" | "idle") && !memo.waiting.is_empty() {
+        snap.pending = ctx
             .store
-            .read(|c| history::for_task(c, &w.task_id, Some(HISTORY_ROWS)))
+            .read(|c| history::human_comments_in(c, &w.task_id, &memo.waiting))
             .map_err(es)?;
     }
     let mut acts = plan_card(&snap, &memo, now);
@@ -268,6 +267,13 @@ fn execute(
             record_push(&mut memo, put, now);
             memo.last_state = Some(put.state.clone());
         }
+        if !delivered && send.message {
+            // The worker moved on: the comments wait for its next idle, never dropped.
+            memo.relayed.retain(|id| !send.ids.contains(id));
+            memo.waiting.extend(&send.ids);
+            memo.waiting.sort_unstable();
+            memo.delivered = false;
+        }
     }
     apply_stop(ctx, &w.task_id, acts, delivered)?;
     if let Some(msg) = &acts.notify {
@@ -289,6 +295,10 @@ fn preflight(ctx: &Ctx) -> Result<(), String> {
 pub fn run_sync(ctx: &Ctx) -> String {
     if let Err(e) = preflight(ctx) {
         return format!("skip: board or super.engineering not reachable ({e})");
+    }
+    // The comment intake (A.1.3 step 2): this pass already relays the new comments.
+    if let Err(e) = intake::run_intake(ctx, Autopilot::On) {
+        tracing::warn!("sync: comment intake failed: {e}");
     }
     let now = now_iso();
     // Before the cards are read, so this pass already relays to a re-opened worker.

@@ -319,3 +319,36 @@ fn the_last_written_session_is_read_before_an_old_long_one() {
     assert_eq!(log.entries.last().unwrap().text, "resumed");
     assert!(log.partial);
 }
+
+#[test]
+fn an_out_of_order_line_does_not_drop_a_newer_entry() {
+    // T-586: the newest entries by time are kept, not the last ones by line position.
+    let tmp = tempfile::tempdir().unwrap();
+    write_session(
+        tmp.path(),
+        "aaaaaaaa.jsonl",
+        &[
+            said("2026-12-09T10:00:10Z", "newest"),
+            said("2026-12-09T10:00:01Z", "m1"),
+            said("2026-12-09T10:00:02Z", "m2"),
+        ],
+    );
+    let log = read(tmp.path(), WT, "2026-12-09T00:00:00+00:00", 2).unwrap();
+    let texts: Vec<&str> = log.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["m2", "newest"]);
+}
+
+#[test]
+fn a_shuffled_session_keeps_its_newest_entries_by_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lines: Vec<_> = (0..50)
+        .map(|i| {
+            let s = (i * 7) % 50;
+            said(&format!("2026-12-09T10:00:{s:02}Z"), &format!("m{s:02}"))
+        })
+        .collect();
+    write_session(tmp.path(), "aaaaaaaa.jsonl", &lines);
+    let log = read(tmp.path(), WT, "2026-12-09T00:00:00+00:00", 3).unwrap();
+    let texts: Vec<&str> = log.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!(texts, ["m47", "m48", "m49"]);
+}

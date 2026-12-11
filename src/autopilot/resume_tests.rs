@@ -333,3 +333,35 @@ fn a_question_already_handed_to_the_worker_is_left_out() {
     assert!(!resume_prompt(&g).contains("which db?"));
     assert!(g.f.comments(&g.card).pop().unwrap().1.starts_with(RESUMED));
 }
+
+#[test]
+fn an_answer_sent_in_the_resume_prompt_is_not_relayed_again() {
+    let g = gone(16 * MIN);
+    answer_launch(&g);
+    say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
+    say(&g, "user", "sqlite", 20 * MIN);
+    let (answer, other) = g
+        .f
+        .ctx
+        .store
+        .write(|tx| {
+            let answer: i64 = tx.query_row(
+                "SELECT MAX(id) FROM task_history WHERE actor='user'",
+                [],
+                |r| r.get(0),
+            )?;
+            // The intake queued the answer for the relay; an unrelated id stays queued.
+            crate::store::worker_sync::update(tx, &g.card, |m| m.waiting = vec![answer, 999_999])?;
+            Ok((answer, 999_999))
+        })
+        .unwrap();
+    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    let memo =
+        g.f.ctx
+            .store
+            .read(|c| crate::store::worker_sync::get(c, &g.card))
+            .unwrap()
+            .unwrap();
+    assert_eq!(memo.waiting, vec![other], "the answer left the queue");
+    assert!(memo.relayed.contains(&answer), "{memo:?}");
+}

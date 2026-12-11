@@ -23,7 +23,7 @@ fn snap(state: &'static str) -> Snapshot {
         pr_url: None,
         pr_number: None,
         ci: "none".into(),
-        history: Vec::new(),
+        pending: Vec::new(),
         last_text: None,
         running: true,
         block_resume: None,
@@ -153,9 +153,9 @@ fn an_answer_is_relayed_once_per_episode() {
     let mut s = snap("question");
     s.question = Some("which db?".into());
     s.last_text = Some("QUESTION FOR HUMAN: which db?".into());
-    let asked = plan_card(&s, &memo(), NOW).memo;
-    s.history = vec![
-        user_comment(1, "2026-12-08T09:59:00+00:00", "before"),
+    let mut asked = plan_card(&s, &memo(), NOW).memo;
+    asked.waiting = vec![2, 3];
+    s.pending = vec![
         user_comment(2, "2026-12-08T10:00:30+00:00", "sqlite"),
         user_comment(3, "2026-12-08T10:00:40+00:00", "and wal"),
     ];
@@ -166,8 +166,10 @@ fn an_answer_is_relayed_once_per_episode() {
         "Answer from the human (via the board) to your question: sqlite\n\nand wal"
     );
     assert!(send.message && send.resumed.is_none());
+    assert_eq!(send.ids, [2, 3]);
     assert!(a.memo.delivered);
     assert_eq!(a.memo.relayed, [2, 3]);
+    assert!(a.memo.waiting.is_empty(), "handed over");
     let after = plan_card(&s, &a.memo, "2026-12-08T10:02:00+00:00");
     assert!(after.send.is_none(), "the delivered latch holds");
 }
@@ -211,7 +213,9 @@ fn a_gone_worker_keeps_its_question_and_gets_the_answer_when_it_comes_back() {
         (&asked.q_key, &asked.q_at, false)
     );
     // the human answers while it is gone, then the same conversation comes back
-    s.history = vec![user_comment(7, "2026-12-08T10:02:00+00:00", "sqlite")];
+    s.pending = vec![user_comment(7, "2026-12-08T10:02:00+00:00", "sqlite")];
+    let mut gone = gone;
+    gone.waiting = vec![7];
     let back = plan_card(&s, &gone, "2026-12-08T10:30:00+00:00");
     assert!(
         back.comments.is_empty(),
@@ -317,12 +321,12 @@ fn a_released_worker_is_neither_resumed_nor_sent_comments() {
     s.running = false;
     let first = plan_card(&s, &memo(), NOW);
     assert!(first.send.is_none());
-    s.history = vec![user_comment(1, "2026-12-08T10:00:30+00:00", "hello")];
-    assert!(
-        plan_card(&s, &first.memo, "2026-12-08T10:01:00+00:00")
-            .send
-            .is_none()
-    );
+    s.pending = vec![user_comment(1, "2026-12-08T10:00:30+00:00", "hello")];
+    let mut m = first.memo;
+    m.waiting = vec![1];
+    let a = plan_card(&s, &m, "2026-12-08T10:01:00+00:00");
+    assert!(a.send.is_none());
+    assert_eq!(a.memo.waiting, [1], "left for a comment wake (A.1.8)");
 }
 
 #[test]
@@ -335,15 +339,20 @@ fn a_comment_reaches_an_idle_worker_once() {
         Some(NOW),
         "the waiting episode starts"
     );
-    s.history = vec![
+    s.pending = vec![
         user_comment(1, "2026-12-08T09:59:00+00:00", "before it stopped"),
         user_comment(2, "2026-12-08T10:00:30+00:00", "B"),
     ];
-    let a = plan_card(&s, &first.memo, "2026-12-08T10:01:00+00:00");
+    let mut m = first.memo;
+    m.waiting = vec![1, 2];
+    let a = plan_card(&s, &m, "2026-12-08T10:01:00+00:00");
     let send = a.send.unwrap();
-    assert_eq!(send.text, "Message from the human (via the board): B");
+    assert_eq!(
+        send.text, "Message from the human (via the board): before it stopped\n\nB",
+        "a comment written while it worked goes too"
+    );
     assert!(send.message && send.resumed.is_none());
-    assert_eq!(a.memo.relayed, [2]);
+    assert_eq!(a.memo.relayed, [1, 2]);
     let after = plan_card(&s, &a.memo, "2026-12-08T10:02:00+00:00");
     assert!(after.send.is_none(), "the delivered latch holds");
 }
@@ -354,7 +363,8 @@ fn a_comment_and_a_resume_go_out_together() {
     let mut m = memo();
     m.q_key = Some(crate::domain::question::sha1_hex(SLEEP));
     m.q_at = Some("2026-12-08T09:00:00+00:00".into());
-    s.history = vec![user_comment(4, "2026-12-08T09:30:00+00:00", "B")];
+    m.waiting = vec![4];
+    s.pending = vec![user_comment(4, "2026-12-08T09:30:00+00:00", "B")];
     let send = plan_card(&s, &m, NOW).send.unwrap();
     assert_eq!(
         send.text,
@@ -369,3 +379,28 @@ mod block;
 
 #[path = "plan_stop_tests.rs"]
 mod stop;
+#[test]
+fn a_comment_written_while_the_worker_works_waits_for_its_next_idle() {
+    let mut m = memo();
+    m.waiting = vec![9];
+    let busy = plan_card(&snap("working"), &m, NOW);
+    assert!(busy.send.is_none());
+    assert_eq!(busy.memo.waiting, [9], "kept while it works");
+    let mut s = stopped("Done for now.");
+    s.pending = vec![user_comment(9, "2026-12-08T09:59:00+00:00", "also do X")];
+    let idle = plan_card(&s, &busy.memo, "2026-12-08T10:05:00+00:00");
+    assert_eq!(
+        idle.send.unwrap().text,
+        "Message from the human (via the board): also do X"
+    );
+    assert!(idle.memo.waiting.is_empty());
+}
+
+#[test]
+fn a_queued_comment_no_longer_on_the_card_is_dropped() {
+    let mut m = memo();
+    m.waiting = vec![5];
+    let a = plan_card(&stopped("Done."), &m, NOW);
+    assert!(a.send.is_none());
+    assert!(a.memo.waiting.is_empty());
+}

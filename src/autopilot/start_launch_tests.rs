@@ -160,20 +160,19 @@ fn a_refusal_from_se_puts_the_card_back_silently() {
     );
 }
 
+const CONFLICT: &str = "worktree name 'kb-t-1-x' already exists; open the existing worktree with \
+                        `se worktree open PATH` instead of creating another one (conflict)";
+
 #[test]
 fn a_worktree_left_by_an_earlier_attempt_is_reused() {
     let c = case("Add the thing");
     let name = format!("kb-{}-add-the-thing", c.cand.card_id.to_lowercase());
-    c.f.fake.on(
-        "/fake/bin/se worktree create",
-        CmdOutput::fail(
-            3,
-            "worktree name 'kb-t-1-x' already exists; open the existing worktree with \
-             `se worktree open PATH` instead of creating another one (conflict)",
-        ),
-    );
+    c.f.fake
+        .on("/fake/bin/se worktree create", CmdOutput::fail(3, CONFLICT));
     c.f.fake
         .on("/fake/bin/se workspace list", listing(&c, &name));
+    c.f.fake
+        .on("/fake/bin/se worktree open", CmdOutput::ok("{}"));
     launched(&c);
     c.f.fake.on("git -C", CmdOutput::ok("kb-branch"));
     assert!(
@@ -181,8 +180,80 @@ fn a_worktree_left_by_an_earlier_attempt_is_reused() {
         "the old worktree is used"
     );
     let calls = c.f.fake.calls();
-    assert!(calls[2].starts_with(&format!("/fake/bin/se layout run tabs --worktree {}", c.wt)));
+    assert!(calls[3].starts_with(&format!("/fake/bin/se layout run tabs --worktree {}", c.wt)));
     assert_eq!(rows(&c)[0].worktree.as_deref(), Some(c.wt.as_str()));
+}
+
+#[test]
+fn a_closed_worktree_left_by_an_earlier_attempt_is_reopened_before_the_launch() {
+    let c = case("Add the thing");
+    let name = format!("kb-{}-add-the-thing", c.cand.card_id.to_lowercase());
+    c.f.fake
+        .on("/fake/bin/se worktree create", CmdOutput::fail(3, CONFLICT));
+    c.f.fake
+        .on("/fake/bin/se workspace list", listing(&c, &name));
+    c.f.fake
+        .on("/fake/bin/se worktree open", CmdOutput::ok("{}"));
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("kb-branch"));
+    assert!(matches!(start(&c), Start::Started(_)));
+    let calls = c.f.fake.calls();
+    // create refused -> existing found -> open -> launch; no second create, no delete/close
+    assert!(calls[0].contains("worktree create"), "{calls:?}");
+    assert!(calls[1].ends_with("workspace list --json"), "{calls:?}");
+    assert!(
+        calls[2].starts_with(&format!("/fake/bin/se worktree open {}", c.wt))
+            && calls[2].contains("--label"),
+        "{calls:?}"
+    );
+    assert!(
+        calls[3].starts_with(&format!("/fake/bin/se layout run tabs --worktree {}", c.wt)),
+        "{calls:?}"
+    );
+    assert_eq!(calls_with(&c, "worktree delete"), 0);
+    assert_eq!(calls_with(&c, "worktree close"), 0);
+    assert_eq!(calls_with(&c, "worktree create"), 1);
+}
+
+#[test]
+fn a_fresh_worktree_is_not_reopened() {
+    let c = case("Add the thing");
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    launched(&c);
+    c.f.fake.on("git -C", CmdOutput::ok("b"));
+    assert!(matches!(start(&c), Start::Started(_)));
+    assert_eq!(calls_with(&c, "worktree open"), 0);
+}
+
+#[test]
+fn when_the_reopen_fails_the_card_blocks_with_that_error() {
+    let c = case("Add the thing");
+    let name = format!("kb-{}-add-the-thing", c.cand.card_id.to_lowercase());
+    c.f.fake
+        .on("/fake/bin/se worktree create", CmdOutput::fail(3, CONFLICT));
+    c.f.fake
+        .on("/fake/bin/se workspace list", listing(&c, &name));
+    c.f.fake.on(
+        "/fake/bin/se worktree open",
+        CmdOutput::fail(2, "worktree is not registered with this project"),
+    );
+    launched(&c);
+    let out = start(&c);
+    assert!(matches!(out, Start::HalfStarted(_)), "{out:?}");
+    let id = &c.cand.card_id;
+    assert_eq!(c.f.status(id), "blocked");
+    let row = &rows(&c)[0];
+    assert_eq!(row.state, WorkerState::Blocked);
+    assert_eq!(row.worktree.as_deref(), Some(c.wt.as_str()));
+    let comment = c.f.comments(id).pop().unwrap().1;
+    assert!(comment.contains(&c.wt), "{comment}");
+    assert!(
+        comment
+            .contains("se worktree open failed (2): worktree is not registered with this project"),
+        "{comment}"
+    );
+    assert_eq!(calls_with(&c, "layout run"), 0, "nothing launched in it");
+    assert_eq!(calls_with(&c, "worktree create"), 1);
 }
 
 #[test]

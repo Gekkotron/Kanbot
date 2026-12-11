@@ -138,3 +138,39 @@ fn an_unknown_parent_or_no_findings_is_refused() {
         .unwrap_err();
     assert_eq!(err.to_string(), "findings must not be empty");
 }
+
+#[test]
+fn a_trailing_slash_url_and_a_pr_wide_finding_still_file_the_card() {
+    let (_dir, store) = temp_store();
+    add_task(&store, "T-522");
+    let mut odd = req();
+    odd.pr_url = format!("{URL}/");
+    odd.findings.insert(
+        0,
+        OpenFinding {
+            severity: "nit".into(),
+            file: String::new(),
+            line: None,
+            summary: "the whole change".into(),
+        },
+    );
+    odd.findings.push(OpenFinding {
+        severity: "nit".into(),
+        file: "src/c.rs".into(),
+        line: None,
+        summary: " ".into(),
+    });
+    let (id, created) = store.write(|tx| file(tx, "T-522", &odd, ACTOR)).unwrap();
+    assert!(created);
+    assert_eq!(
+        links(&store, &id),
+        vec![("url".to_string(), URL.to_string())]
+    );
+    let (title, _, _, _, _) = row(&store, &id);
+    assert_eq!(title, "Review follow-up: 3 open findings of PR #72 (T-522)");
+    let (_, again) = store.write(|tx| file(tx, "T-522", &req(), ACTOR)).unwrap();
+    assert!(
+        !again,
+        "the slash-less URL finds the card filed with the slash"
+    );
+}

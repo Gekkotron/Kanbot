@@ -87,6 +87,8 @@ fn board() -> Board {
             CmdOutput::fail(4, SOCKET)
         }
     });
+    // a reused worktree is registered again before the agent runs in it
+    f.fake.on("/fake/bin/se worktree open", CmdOutput::ok("{}"));
     f.fake.on("git -C", CmdOutput::ok("b"));
     Board {
         f,

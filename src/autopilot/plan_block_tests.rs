@@ -20,7 +20,7 @@ fn a_pending_block_resume_is_sent_with_the_column_and_the_error() {
 fn a_block_resume_carries_the_persons_comments() {
     let mut s = stopped("Blocked: API Error: Connection error.");
     s.block_resume = Some(BLOCK_ERR.into());
-    s.history = vec![user_comment(
+    s.pending = vec![user_comment(
         5,
         "2026-12-08T10:00:30+00:00",
         "check the proxy",
@@ -28,6 +28,7 @@ fn a_block_resume_carries_the_persons_comments() {
     let mut m = memo();
     m.q_key = Some(question_key(s.last_text.as_deref(), ""));
     m.q_at = Some("2026-12-08T09:00:00+00:00".into());
+    m.waiting = vec![5];
     let send = plan_card(&s, &m, NOW).send.unwrap();
     assert_eq!(
         send.text,

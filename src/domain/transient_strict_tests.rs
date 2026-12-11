@@ -71,7 +71,7 @@ fn strict_keeps_prefixed_machine_lines() {
     assert_eq!(classify_strict(git_rpc).class, Class::ApiOutage);
     assert_eq!(classify_strict(git_rpc).kind, "server");
     let push = "git push: fatal: unable to access 'https://example.com/r.git/': \
-                The requested URL returned error: 502";
+                Failed to connect to example.com port 443 after 75001 ms: Couldn't connect to server";
     assert!(classify_strict(push).class.is_recoverable());
     assert_eq!(
         classify_strict("Error: API Error: 529 overloaded").class,

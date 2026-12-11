@@ -96,7 +96,7 @@ Each PR branches from the latest `origin/main`: `feat/transient-<n>-<slug>`.
    - `bad_request`: a status 400 in the same style, `invalid_request_error|prompt is too long`;
    - `content_filter`: `content filtering policy|violate our usage policy`;
    - `merge_conflict`: `merge conflict|conflict \(content\)|not mergeable`;
-   - `test_failure`: `test result: failed|tests? failed|could not compile|error\[e\d{4}\]|compilation failed`.
+   - `test_failure`: `\btest result: failed|\btests? failed|could not compile|error\[e\d{4}\]|compilation failed`.
 2. **Then the first match, in this order:**
    - `UsageLimit`:
      - kind `rate_limit`: `\b429\b|too many requests|rate[ _]limit(ed)?[ _](error|exceeded)|rate limit exceeded`;
@@ -109,7 +109,7 @@ Each PR branches from the latest `origin/main`: `feat/transient-<n>-<slug>`.
    - `Network`:
      - kind `sleep`: `went to sleep`;
      - kind `timeout`: `timed out|tls handshake timeout|i/o timeout`, plus the bare `timeout` only on a line that starts with `API Error` (settled #8);
-     - kind `connection`: `connection (error|reset|refused|lost|closed)|econnreset|socket hang up|fetch failed|network error|network is unreachable|unexpected eof|broken pipe|error connecting to \S|check your internet connection|fatal: unable to access`;
+     - kind `connection`: `connection (error|reset|refused|lost|closed)|econnreset|socket hang up|fetch failed|network error|network is unreachable|unexpected eof|broken pipe|error connecting to \S|check your internet connection|failed to connect to \S` (not git's bare `fatal: unable to access` prefix, which also fronts certificate problems and HTTP 404/407);
      - kind `dns`: `could not resolve host|no such host`;
      - kind `socket`: `could not configure socket`.
 3. Otherwise `Permanent`, kind `unknown`.

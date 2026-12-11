@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::start::{Start, start_card_at, start_forced_at};
-use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume};
+use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
 use crate::domain::settings::Settings;
 use crate::domain::time::parse_iso;
 use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
@@ -73,15 +73,23 @@ fn ordered(ctx: &Ctx, queue: Vec<Candidate>) -> Vec<(Candidate, bool)> {
     forced.chain(rest.into_iter().map(|c| (c, false))).collect()
 }
 
-/// Reviews running now; none when the store cannot say.
-fn running_reviews(ctx: &Ctx) -> i64 {
-    ctx.store
+/// Reviews now: (running, queued ones that could start now); none when the store cannot
+/// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
+/// limit cannot take a slot yet and holds none.
+fn reviews(ctx: &Ctx, max_reviewers: i64) -> (i64, i64) {
+    let jobs = ctx
+        .store
         .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
-        .map_or(0, |jobs| jobs.iter().filter(|j| j.running).count() as i64)
+        .unwrap_or_default();
+    let running = jobs.iter().filter(|j| j.running).count() as i64;
+    let queued = jobs.len() as i64 - running;
+    (running, queued.min((max_reviewers - running).max(0)))
 }
 
 /// What a run did, as the status line. `held`: why cards wait for the load to drop, and
-/// how many. `paced`: why the worker total is below the setting (the usage forecast).
+/// how many. `reviews_first`: the queued reviews a card waited for. `paced`: why the worker
+/// total is below the setting (the usage forecast).
+#[allow(clippy::too_many_arguments)]
 fn summary(
     started: &[String],
     cancelled: &[String],
@@ -89,6 +97,7 @@ fn summary(
     blocked: &[String],
     skipped: usize,
     held: Option<(String, usize)>,
+    reviews_first: i64,
     paced: Option<&str>,
 ) -> String {
     let mut parts = Vec::new();
@@ -109,6 +118,11 @@ fn summary(
     }
     if let Some((why, n)) = held.filter(|(_, n)| *n > 0) {
         parts.push(format!("{why} ({n} card(s) waiting)"));
+    }
+    if reviews_first > 0 {
+        parts.push(format!(
+            "waiting for {reviews_first} queued review(s) first"
+        ));
     }
     if let Some(text) = paced.filter(|_| !parts.is_empty()) {
         parts.push(format!("usage: {text}"));
@@ -152,7 +166,7 @@ fn hold_and_pace(
     ctx: &Ctx,
     settings: &Settings,
     caps: &mut Caps,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, i64) {
     let hold = ctx
         .load
         .check(settings)
@@ -163,11 +177,16 @@ fn hold_and_pace(
         .usage
         .cap(settings, caps.total)
         .filter(|_| hold.is_none());
+    // The cap counts workers and reviews: the running reviews take their share, and the
+    // queued ones that can start now come first, since a review finishes a card and a
+    // worker starts one (T-603).
+    let mut queued_reviews = 0;
     if let Some(p) = &pace {
-        // The cap counts workers and reviews: the running reviews take their share.
-        caps.total = (p.cap - running_reviews(ctx)).max(0);
+        let (running, queued) = reviews(ctx, settings.max_reviewers);
+        queued_reviews = queued;
+        caps.total = (p.cap - running - queued).max(0);
     }
-    (hold, pace.map(|p| p.text))
+    (hold, pace.map(|p| p.text), queued_reviews)
 }
 
 /// One dispatcher run. Never fails: problems become the result text, and the first start
@@ -225,7 +244,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     // Before the recoveries, on purpose: a card coming back from a worker block asks the same
     // hold and the same paced total as a start (its `Room`). Reading them first has no other
     // effect: the pace only lowers `caps.total`, which no recovery before this point reads.
-    let (hold, pace) = hold_and_pace(ctx, &settings, &mut caps);
+    let (hold, pace, queued_reviews) = hold_and_pace(ctx, &settings, &mut caps);
     let recovered = recover::recover_start_blocks(ctx, now);
     let room = recover_worker::Room {
         caps: &caps,
@@ -253,6 +272,14 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         }
     };
     let high = high_candidates(&projects);
+    // Comments first: a person waits on them, and they take slots like any start.
+    let gates = wake::Gates {
+        caps: &caps,
+        high: &high,
+        hold: hold.as_deref(),
+    };
+    let wakes = wake::wake_for_comments(ctx, &projects, &gates);
+    let mut reviews_first = 0;
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
     let waits: HashMap<String, Episode> = ctx
@@ -263,7 +290,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         .map(|e| (e.task_id.clone(), e))
         .collect();
     let mut closed_projects: HashSet<String> = HashSet::new();
-    let (mut started, mut skipped, mut error) = (Vec::new(), 0, None);
+    let (mut started, mut skipped, mut error) = (Vec::new(), 0, wakes.error.clone());
     for (cand, forced) in ordered(ctx, queue(&projects)) {
         if !forced && hold.is_some() {
             held += 1;
@@ -300,6 +327,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
             Start::Started(_) => started.push(cand.card_id.clone()),
             Start::Refused(Refusal::Total(why)) => {
                 tracing::info!("dispatch: {why}");
+                reviews_first = queued_reviews;
                 break;
             }
             Start::Refused(Refusal::Project(why)) => {
@@ -341,8 +369,14 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         &blocked,
         skipped,
         hold.map(|h| (h, held)),
+        reviews_first,
         pace.as_deref(),
     );
+    let rest = match wakes.summary() {
+        Some(w) if rest == "nothing to start" => w,
+        Some(w) => format!("{w}; {rest}"),
+        None => rest,
+    };
     PassResult {
         result: with_refills(
             refill::summary(&refilled),
@@ -376,3 +410,9 @@ mod tests;
 #[cfg(test)]
 #[path = "dispatch_usage_tests.rs"]
 mod usage_tests;
+#[cfg(test)]
+#[path = "dispatch_wake_route_tests.rs"]
+mod wake_route_tests;
+#[cfg(test)]
+#[path = "dispatch_wake_tests.rs"]
+mod wake_tests;

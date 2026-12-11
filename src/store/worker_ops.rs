@@ -110,6 +110,40 @@ pub fn reopen(conn: &Connection, id: i64, released_by: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Make a released worker run again for a person's comment (A.1.8, comment wakes): any
+/// released state, any `released_by`, and a cleanup result is forgotten (the worktree is
+/// on disk again, so the next release cleans it up afresh). Only the card's newest row.
+/// `false` when the row is running already or no longer the newest.
+pub fn reawaken(conn: &Connection, id: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE workers SET state='running', ended=NULL, released_by=NULL, gone_since=NULL, \
+         worktree_cleanup=NULL, cleanup_checked=NULL \
+         WHERE id=?1 AND state!='running' AND id=(SELECT MAX(w.id) FROM workers w \
+         WHERE w.task_id=workers.task_id)",
+        [id],
+    )?;
+    Ok(n > 0)
+}
+
+/// Undo [`reawaken`] when the wake failed: the row gets back the release it had (`before`).
+/// `false` when the row is not running any more.
+pub fn restore_release(conn: &Connection, before: &Worker) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE workers SET state=?2, ended=?3, released_by=?4, gone_since=?5, \
+         worktree_cleanup=?6, cleanup_checked=?7 WHERE id=?1 AND state='running'",
+        params![
+            before.id,
+            before.state.as_str(),
+            before.ended,
+            before.released_by,
+            before.gone_since,
+            before.worktree_cleanup,
+            before.cleanup_checked,
+        ],
+    )?;
+    Ok(n > 0)
+}
+
 /// A new agent was started for a running worker: store its target (`None`: the next sync
 /// takes the worktree's claude agent) and restart the gone clock at `now`, so the next
 /// resume waits its full delay. `false` when the row is not running any more.

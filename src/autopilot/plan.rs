@@ -60,8 +60,9 @@ pub struct Snapshot {
     pub pr_url: Option<String>,
     pub pr_number: Option<i64>,
     pub ci: String,
-    /// The card's newest history rows (read only while the worker waits).
-    pub history: Vec<HistoryRow>,
+    /// The human comments queued for the worker (the memo's `waiting`), oldest first; read
+    /// only while the worker waits.
+    pub pending: Vec<HistoryRow>,
     /// The worker's whole last message: it keys the waiting episode.
     pub last_text: Option<String>,
     /// The worker row is still `running` (not released): only then is it resumed or sent
@@ -130,6 +131,8 @@ pub struct Send {
     pub resumed: Option<String>,
     /// It resumes a worker after a block recovery: the sync clears `pending` once sent.
     pub block_resume: bool,
+    /// The history ids of the comments it carries: they wait again if it is not sent.
+    pub ids: Vec<i64>,
 }
 
 fn cap_detail(text: &str) -> String {
@@ -173,7 +176,12 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
             send: None,
             sent: None,
             notify: None,
-            memo: empty,
+            // Comments still waiting are for the comment wakes to note (A.1.8).
+            memo: SyncMemo {
+                waiting: memo.waiting.clone(),
+                waiting_note: memo.waiting_note.clone(),
+                ..empty
+            },
         };
     }
     let mut m = memo.clone();

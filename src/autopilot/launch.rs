@@ -95,11 +95,14 @@ pub fn launch(
     let name = worktree_name(names.0, names.1);
     let card_id = names.0;
     let se = ctx.se();
-    let (mut path, target) = match se.worktree_create(workspace, se_project, label, &name) {
-        Ok(answer) => parse_created(&answer),
+    let (mut path, target, reused) = match se.worktree_create(workspace, se_project, label, &name) {
+        Ok(answer) => {
+            let (path, target) = parse_created(&answer);
+            (path, target, false)
+        }
         // A worktree of that name left by an earlier attempt is reused.
         Err(e) if !is_refusal(&e) => match existing(ctx, se_project, &name) {
-            Some(found) => (Some(found), None),
+            Some(found) => (Some(found), None, true),
             None => return Err(LaunchError::Create(e)),
         },
         Err(e) => return Err(LaunchError::Refused(e)),
@@ -125,6 +128,12 @@ pub fn launch(
             "worktree {name} not found in super.engineering after creating it"
         )));
     };
+    // Sync may have closed the worktree of an earlier attempt (its files are kept, but `se`
+    // no longer runs it): register it again before an agent is launched in it. A failure
+    // here is a start failure of a worktree that exists, so the card blocks with it.
+    if reused && let Err(error) = se.worktree_open(&worktree, Some(label)) {
+        return Err(LaunchError::Launch { worktree, error });
+    }
     match run_agent(ctx, card_id, &worktree, model, label, &prompt) {
         Ok(answer) => Ok(Launched {
             target: parse_created(&answer).1.or(target),

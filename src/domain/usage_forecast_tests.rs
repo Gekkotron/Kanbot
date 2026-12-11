@@ -297,3 +297,60 @@ fn idle_reads_keep_the_per_agent_rate() {
     let after = f.per_agent[0].unwrap();
     assert!(after > 0.0 && after <= before, "{before} -> {after}");
 }
+
+#[test]
+fn the_cap_is_an_estimate_only_once_an_agent_ran() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    run(
+        &mut f,
+        &l,
+        4,
+        60 * MIN,
+        90 * MIN,
+        |t| hours(t) * 10.0,
+        |_| 0,
+    );
+    let fc = f.forecast(&l, 4, T0 + 90 * MIN).unwrap();
+    assert!(
+        !fc.estimated,
+        "no agent ran: the cap is the total by default"
+    );
+    assert_eq!(fc.cap, Some(4));
+    run(
+        &mut f,
+        &l,
+        4,
+        95 * MIN,
+        120 * MIN,
+        |t| hours(t) * 10.0,
+        |_| 1,
+    );
+    assert!(f.forecast(&l, 4, T0 + 120 * MIN).unwrap().estimated);
+}
+
+#[test]
+fn the_estimate_survives_a_five_hour_reset() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    run(&mut f, &l, 4, 0, HOUR, |t| 18.0 * hours(t), |_| 4);
+    assert!(f.per_agent[0].is_some());
+    // 30 s into the next 5-hour window, no week window: neither window has an outlook yet.
+    let at = T0 + WINDOW_SECS + 30;
+    let s = Sample {
+        at,
+        reading: Reading {
+            five_hour: Some(Window {
+                pct: 0.0,
+                resets_at: T0 + 2 * WINDOW_SECS,
+            }),
+            week: None,
+        },
+        agents: 4,
+    };
+    f.record(s, &l, 4);
+    let fc = f.forecast(&l, 4, at).unwrap();
+    assert_eq!((fc.five_hour.as_ref(), fc.week.as_ref()), (None, None));
+    assert!(fc.estimated, "a per-agent rate exists: agents have run");
+    assert_eq!(fc.cap, Some(4));
+}
