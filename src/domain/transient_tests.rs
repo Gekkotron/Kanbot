@@ -357,9 +357,18 @@ fn strict_ignores_prose() {
         "`API Error: 529 overloaded",
         "2026-12-11T10:00:00Z API Error: Connection error.",
         "- 2026-12-11T10:00:00Z could not resolve host: github.com",
+        // a tool's error code, or a quoted curl error, between the anchor and the marker
+        "curl: (6) Could not resolve host: github.com",
+        "Blocked: curl: (6) Could not resolve host: github.com",
+        "[6] Couldn't resolve host name (Could not resolve host: index.crates.io)",
+        "error: [6] Couldn't resolve host name (Could not resolve host: index.crates.io)",
     ] {
         assert!(classify_strict(line).class.is_recoverable(), "{line}");
     }
+    assert_eq!(
+        classify_strict("curl: (6) Could not resolve host: github.com").kind,
+        "dns"
+    );
     // a prose line next to a machine line: only the machine line is classified
     assert_eq!(
         classify_strict("tests failed, stopping\nAPI Error: Connection error.").class,

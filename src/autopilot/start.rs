@@ -12,6 +12,7 @@ use super::brief::{BriefInput, render};
 use super::caps::{Candidate, Caps, Refusal, check_claim, held_slots};
 use super::discover::ProjectInfo;
 use super::launch::{LaunchError, launch};
+use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
@@ -79,30 +80,25 @@ enum Claim {
 }
 
 /// What a claim must respect: the caps and the high-priority projects the hold rule keeps
-/// slots for. A forced start has none. `reserved` are workers that count as running although
-/// their row is not yet: the cards moved back from a worker block this pass, whose rows the
-/// sync re-opens later (A.1.8, "Recovery of worker blocks").
+/// slots for. A forced start has none.
 #[derive(Clone, Copy)]
 pub(super) struct Gate<'a> {
     pub caps: &'a Caps,
     pub high: &'a [String],
-    pub reserved: &'a [workers::Worker],
 }
 
 /// The cap check of a claim, on the `running` workers: the board cap, the project's cap
 /// (`max_workers` overrides the default) and the slots held for high-priority projects. The
-/// gate's reserved workers count as running.
+/// `reserved` workers count as running although their row is not yet: the rows the next sync
+/// re-opens ([`returning`]), such as the cards moved back from a worker block (A.1.8).
 pub(super) fn check_slot(
     running: &[workers::Worker],
+    reserved: &[workers::Worker],
     gate: Gate,
     project_id: &str,
     max_workers: Option<i64>,
 ) -> Result<(), Refusal> {
-    let Gate {
-        caps,
-        high,
-        reserved,
-    } = gate;
+    let Gate { caps, high } = gate;
     let reserved: Vec<&workers::Worker> = reserved
         .iter()
         .filter(|r| running.iter().all(|w| w.task_id != r.task_id))
@@ -142,7 +138,8 @@ fn claim_row(
         let row = NewWorker::claim(card_id, &project.id, &now_iso());
         return Ok(Claim::Row(workers::insert(conn, &row)?));
     };
-    if let Err(refusal) = check_slot(&running, gate, &project.id, project.max_workers) {
+    let reserved = returning(conn)?;
+    if let Err(refusal) = check_slot(&running, &reserved, gate, &project.id, project.max_workers) {
         return Ok(Claim::Refused(refusal));
     }
     let row = NewWorker::claim(card_id, &project.id, &now_iso());
@@ -187,31 +184,19 @@ pub fn start_card(
     project: &ProjectInfo,
     cand: &Candidate,
 ) -> Start {
-    start_card_at(ctx, caps, high, &[], project, cand, Utc::now())
+    start_card_at(ctx, caps, high, project, cand, Utc::now())
 }
 
-/// [`start_card`] with the time of the pass, which dates a recoverable failure's wait, and the
-/// `reserved` workers that count as running (see [`Gate`]).
+/// [`start_card`] with the time of the pass, which dates a recoverable failure's wait.
 pub fn start_card_at(
     ctx: &Ctx,
     caps: &Caps,
     high: &[String],
-    reserved: &[workers::Worker],
     project: &ProjectInfo,
     cand: &Candidate,
     now: DateTime<Utc>,
 ) -> Start {
-    start(
-        ctx,
-        Some(Gate {
-            caps,
-            high,
-            reserved,
-        }),
-        project,
-        cand,
-        now,
-    )
+    start(ctx, Some(Gate { caps, high }), project, cand, now)
 }
 
 /// A start a person asked for (`POST /api/tasks/{id}/start`): the same as [`start_card`]

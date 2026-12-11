@@ -4,12 +4,14 @@
 //! again, so the same pass relays the person's comments to it and a lost agent is resumed
 //! in the same worktree and branch (the PR stays the same).
 
+use rusqlite::{Connection, OptionalExtension};
+
 use super::{Ctx, basename, es};
 use crate::domain::actor::{SYNC_ACTOR, SYNC_RELEASER};
 use crate::domain::time::parse_iso;
 use crate::domain::worker::WorkerState;
 use crate::store::workers::Worker;
-use crate::store::{task_ops, tasks, worker_ops};
+use crate::store::{Result, task_ops, tasks, worker_ops};
 
 /// The card comment of a re-open.
 pub fn reopened_comment(status: &str, worktree: &str) -> String {
@@ -34,6 +36,30 @@ pub fn should_reopen(w: &Worker, card_status: &str, moved_at: &str) -> bool {
         _ => false,
     };
     matches!(card_status, "analyst" | "in_progress") && released_for_reopen(w) && after_release
+}
+
+/// The newest worker rows the next sync will re-open: [`should_reopen`] on a card that is not
+/// archived. They count as running for every cap check until then, so a card moved back to
+/// work (by a person or by the recovery of a worker block, A.1.8) keeps its slot across
+/// dispatcher runs.
+pub fn returning(c: &Connection) -> Result<Vec<Worker>> {
+    let mut rows = Vec::new();
+    for w in worker_ops::tracked(c)? {
+        if w.state == WorkerState::Running {
+            continue;
+        }
+        let card: Option<(String, String)> = c
+            .query_row(
+                "SELECT status, moved_at FROM tasks WHERE id=?1 AND archived_at IS NULL",
+                [&w.task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if card.is_some_and(|(status, moved_at)| should_reopen(&w, &status, &moved_at)) {
+            rows.push(w);
+        }
+    }
+    Ok(rows)
 }
 
 /// Re-open every worker whose card came back to work, each in one transaction with its

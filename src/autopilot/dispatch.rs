@@ -233,9 +233,9 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         projects: &projects,
         held: hold.is_some(),
     };
+    // A card moved back holds its slot until the sync re-opens its worker: every claim counts
+    // the rows the sync will re-open (`reopen::returning`), in this run and the next ones.
     let worker_blocks = recover_worker::recover_worker_blocks(ctx, now, &room);
-    // The cards just moved back hold their slots until the sync re-opens their workers.
-    let reserved = recover_worker::reserved_workers(ctx, &worker_blocks);
     let resumed = resume::resume_gone(ctx);
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
@@ -294,7 +294,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
             tracing::info!("dispatch: {}: forced start", cand.card_id);
             start_forced_at(ctx, project, &cand, now)
         } else {
-            start_card_at(ctx, &caps, &high, &reserved, project, &cand, now)
+            start_card_at(ctx, &caps, &high, project, &cand, now)
         };
         match outcome {
             Start::Started(_) => started.push(cand.card_id.clone()),

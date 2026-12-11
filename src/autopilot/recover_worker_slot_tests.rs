@@ -131,10 +131,11 @@ fn second_blocked(s: &Setup) -> String {
     id
 }
 
+/// What the sync's release writes: the state, the releaser and the end time.
 fn release(tx: &rusqlite::Connection, worker: i64) -> crate::store::Result<()> {
     tx.execute(
-        "UPDATE workers SET state='blocked', released_by='kanban-sync' WHERE id=?1",
-        [worker],
+        "UPDATE workers SET state='blocked', released_by='kanban-sync', ended=?2 WHERE id=?1",
+        rusqlite::params![worker, crate::domain::time::now_iso()],
     )?;
     Ok(())
 }

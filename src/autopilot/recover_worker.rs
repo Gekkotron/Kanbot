@@ -9,7 +9,7 @@ use super::Ctx;
 use super::caps::Caps;
 use super::discover::ProjectInfo;
 use super::recover::{blocked_ids, is_due, latest_block};
-use super::reopen::released_for_reopen;
+use super::reopen::{released_for_reopen, returning};
 use super::start::{Gate, check_slot};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::retry::{EPISODE_GAP_SECS, try_comment};
@@ -35,9 +35,9 @@ pub struct Room<'a> {
 }
 
 /// Whether the card's worker may run now: nothing holds the starts and the caps (the
-/// dispatcher's own check) leave a slot in its project. The `reserved` workers, the cards moved
-/// back earlier in this sweep, count as running: their rows are re-opened only later.
-fn has_room(ctx: &Ctx, id: &str, room: &Room, reserved: &[workers::Worker]) -> Result<bool> {
+/// dispatcher's own check) leave a slot in its project. The rows the next sync re-opens (the
+/// cards moved back earlier, in this sweep or an earlier run) count as running.
+fn has_room(ctx: &Ctx, id: &str, room: &Room) -> Result<bool> {
     if room.held {
         return Ok(false);
     }
@@ -53,12 +53,13 @@ fn has_room(ctx: &Ctx, id: &str, room: &Room, reserved: &[workers::Worker]) -> R
         let gate = Gate {
             caps: room.caps,
             high: room.high,
-            reserved,
         };
+        let mut reserved = returning(c)?;
+        reserved.retain(|r| r.task_id != id);
         // The card's own worker, if still running, already has its slot.
         let mut running = workers::running(c)?;
         running.retain(|r| r.task_id != id);
-        Ok(check_slot(&running, gate, &w.project_id, max).is_ok())
+        Ok(check_slot(&running, &reserved, gate, &w.project_id, max).is_ok())
     })
 }
 
@@ -80,7 +81,6 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
         tracing::warn!("recover worker blocks: cannot end the stale waits: {e}");
     }
     let mut moved = Vec::new();
-    let mut reserved = Vec::new();
     let ids = match ctx.store.read(blocked_ids) {
         Ok(ids) => ids,
         Err(e) => {
@@ -89,31 +89,13 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
         }
     };
     for id in ids {
-        match recover_one(ctx, &id, now, usage_held, room, &reserved) {
-            Ok(true) => {
-                reserved.extend(reserved_workers(ctx, std::slice::from_ref(&id)));
-                moved.push(id);
-            }
+        match recover_one(ctx, &id, now, usage_held, room) {
+            Ok(true) => moved.push(id),
             Ok(false) => {}
             Err(e) => tracing::warn!("recover worker blocks: {id}: {e}"),
         }
     }
     moved
-}
-
-/// The newest worker rows of the cards moved back from a worker block: the slots they will
-/// take once the sync re-opens them. The dispatcher counts them as running for the rest of
-/// its run, so a start does not take a slot a returning worker has.
-pub fn reserved_workers(ctx: &Ctx, moved: &[String]) -> Vec<workers::Worker> {
-    ctx.store
-        .read(|c| {
-            let mut rows = Vec::new();
-            for id in moved {
-                rows.extend(workers::current(c, id)?);
-            }
-            Ok(rows)
-        })
-        .unwrap_or_default()
 }
 
 /// The one test for "this card comes back": its latest block is a recoverable block by its own
@@ -236,7 +218,6 @@ fn recover_one(
     now: DateTime<Utc>,
     usage_held: bool,
     room: &Room,
-    reserved: &[workers::Worker],
 ) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
     let found = ctx.store.read(|c| recoverable(c, id)).map_err(es)?;
@@ -291,7 +272,7 @@ fn recover_one(
         return Ok(false);
     }
     // No free slot: the row is left as it is (no try counted) and a later pass asks again.
-    if !has_room(ctx, id, room, reserved).map_err(es)? {
+    if !has_room(ctx, id, room).map_err(es)? {
         return Ok(false);
     }
     let comment = try_comment(row.tries + 1, &row.error);
