@@ -31,6 +31,8 @@ pub mod se_errors;
 pub mod se_launch;
 pub mod se_workspace;
 pub mod usage;
+pub mod usage_codex;
+pub mod usage_gemini;
 
 pub use cmd::{Cmd, CmdOutput, CmdSpec, Detached, SystemCmd};
 pub use fake::FakeCmd;

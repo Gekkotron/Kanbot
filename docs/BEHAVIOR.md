@@ -505,6 +505,38 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`) and publishes
   live `{"type":"autopilot"}`.
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
+  Other CLIs' sources (Kanbot, T-611; `src/ext/usage_codex.rs`, `src/ext/usage_gemini.rs`, parsers in
+  `src/domain/usage_parse.rs`; same rules as the Claude read: no refresh, token only in the 0600
+  header file, `curl` through the same helper, error texts without the token):
+  - Codex: `GET https://chatgpt.com/backend-api/wham/usage` with `Authorization: Bearer
+    <tokens.access_token>`, `chatgpt-account-id: <tokens.account_id>` (left out when null) and
+    `User-Agent: codex_cli_rs`, using `$CODEX_HOME/auth.json` or `~/.codex/auth.json`.
+    `rate_limit.primary_window` and `secondary_window` (`used_percent`, `limit_window_seconds`,
+    `reset_at` in unix seconds) map by length, not by name: up to 6 h is `five_hour`, from 6 days
+    is `week`, any other is ignored. Only when `auth.json` has a ChatGPT token and `curl` fails
+    with a network error (exit 6, 7, 28, 35, 52, 56, or a timeout) does the read fall back to the
+    last line with `rate_limits` of the newest `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`
+    (`primary`/`secondary`: `used_percent`, `window_minutes` up to 360 is `five_hour`, from 8640
+    is `week`, `resets_at`); an HTTP answer never falls back. Texts: `no Codex login found: log
+    in with codex` (no file, bad JSON or no token), `Codex uses an API key: no plan usage to
+    read` (`auth_mode` `apikey`, or `OPENAI_API_KEY` set and no token).
+  - Gemini: `~/.gemini/oauth_creds.json` (`access_token`, `expiry_date` in ms) and
+    `~/.gemini/settings.json` (`security.auth.selectedType`; any value but `oauth-personal` is the
+    API-key text, a missing one tries the OAuth file). `POST
+    https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` with body
+    `{"project":"<id>"}` and headers `Authorization: Bearer`, `Content-Type: application/json`,
+    `User-Agent: GeminiCLI`. The project is `$GOOGLE_CLOUD_PROJECT`, else
+    `$GOOGLE_CLOUD_PROJECT_ID` (an all-digit value is ignored), else `cloudaicompanionProject` of
+    `POST ...:loadCodeAssist` (body `{"metadata":{"ideType":"IDE_UNSPECIFIED","platform":
+    "PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}`), kept in memory after the first good answer.
+    The bucket of `buckets[]` is the worker model's `modelId`, else `gemini-2.5-pro`, else the one
+    with the lowest `remainingFraction`; `day.pct` is `100 x (1 - remainingFraction)` and
+    `day.resets_at` is its `resetTime`. Texts: `no Gemini login found: log in with gemini`, `the
+    Gemini login has expired; it renews the next time gemini runs` (`expiry_date` at or before
+    now, no request made), `Gemini uses an API key: no quota to read`, `no Gemini Code Assist
+    project found: run gemini once`.
+  - Both parsers answer `unexpected usage answer` for a body that is not a JSON object and
+    `no usage in the answer` when no window can be read.
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
   `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a

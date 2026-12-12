@@ -25,6 +25,7 @@ pub mod stopped;
 pub mod time;
 pub mod transient;
 pub mod usage;
+pub mod usage_parse;
 pub mod worker;
 pub mod worker_settings;
 pub mod zone;
