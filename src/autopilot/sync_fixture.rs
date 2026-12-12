@@ -9,8 +9,13 @@ use crate::store::worker_sync::{self, SyncMemo};
 pub(crate) const PR: &str = "https://github.com/o/r/pull/7";
 
 pub(crate) fn agents(state: &str, id: &str) -> CmdOutput {
+    agents_of("claude", state, id)
+}
+
+/// The agent list of a worktree with one agent of the CLI `provider`.
+pub(crate) fn agents_of(provider: &str, state: &str, id: &str) -> CmdOutput {
     CmdOutput::ok(format!(
-        r#"{{"response":{{"agents":[{{"state":"{state}","provider_key":"claude","stable_target_id":"{id}"}}]}}}}"#
+        r#"{{"response":{{"agents":[{{"state":"{state}","provider_key":"{provider}","stable_target_id":"{id}"}}]}}}}"#
     ))
 }
 
@@ -68,10 +73,15 @@ pub(crate) fn status(s: &Setup) -> Option<agent_status::AgentStatus> {
 }
 
 pub(crate) fn agent_rules(s: &Setup, state: &str, text: &str) {
+    agent_rules_of(s, "claude", state, text);
+}
+
+/// [`agent_rules`] with an agent of the CLI `provider`.
+pub(crate) fn agent_rules_of(s: &Setup, provider: &str, state: &str, text: &str) {
     let wt = &s.wt;
     s.f.fake.on(
         &format!("/fake/bin/se agents list --worktree {wt}"),
-        agents(state, "t:1"),
+        agents_of(provider, state, "t:1"),
     );
     s.f.fake.on(
         &format!("/fake/bin/se agent read --worktree {wt}"),
@@ -101,6 +111,20 @@ pub(crate) fn live_worker(s: &Setup, state: &str, text: &str) -> LiveWorker {
     s.f.fake.on("/fake/bin/se agent send", CmdOutput::ok("{}"));
     s.f.fake.missing("gh");
     now
+}
+
+/// The worker row runs on the CLI `provider` (a `NULL` provider is Claude).
+pub(crate) fn set_provider(s: &Setup, provider: &str) {
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE workers SET provider=?2 WHERE id=?1",
+                rusqlite::params![s.worker, provider],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 }
 
 pub(crate) fn sends(s: &Setup) -> Vec<String> {

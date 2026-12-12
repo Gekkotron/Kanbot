@@ -325,7 +325,10 @@ fn a_worker_released_by_someone_else_is_left_alone() {
 #[test]
 fn recover_matches_the_worker_prefix() {
     let s = setup();
-    idle(&s);
+    // The agent of a codex row is a codex agent.
+    agent_rules_of(&s, "codex", "idle", &format!("Blocked: {ERR}"));
+    s.f.fake.on("/fake/bin/se agent send", CmdOutput::ok("{}"));
+    s.f.fake.missing("gh");
     as_codex(&s);
     blocked_as(
         &s,

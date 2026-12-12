@@ -199,6 +199,9 @@ pub fn basename(p: &str) -> String {
 #[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
+#[path = "sync_codex_tests.rs"]
+mod sync_codex_tests;
+#[cfg(test)]
 pub(crate) mod sync_fixture;
 #[cfg(test)]
 pub(crate) mod testutil;
