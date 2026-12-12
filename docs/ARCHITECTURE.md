@@ -315,6 +315,7 @@ src/
     fake.rs               scripted `Cmd` for tests
     se.rs                 `se`: typed calls
     se_agent.rs           which of a worktree's agents is the worker
+    se_launch.rs          se: start an agent in a worktree, the model catalog, provider refusals
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
     gh_actions.rs         the repo's running Actions jobs, for the review runner

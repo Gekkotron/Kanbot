@@ -56,7 +56,7 @@ pub fn pick_agent(
     label: Option<&str>,
     provider: &str,
 ) -> Option<SeAgent> {
-    let claude: Vec<&SeAgent> = agents
+    let same_provider: Vec<&SeAgent> = agents
         .iter()
         .filter(|a| a.provider_key.as_deref() == Some(provider))
         .collect();
@@ -69,7 +69,7 @@ pub fn pick_agent(
         return Some(a.clone());
     }
     if let Some(word) = label.and_then(card_word) {
-        let named: Vec<&&SeAgent> = claude
+        let named: Vec<&&SeAgent> = same_provider
             .iter()
             .filter(|a| a.label.as_deref().and_then(card_word) == Some(word))
             .collect();
@@ -78,8 +78,8 @@ pub fn pick_agent(
         }
     }
     match target {
-        None => claude.first().map(|a| (*a).clone()),
-        Some(_) => (claude.len() == 1).then(|| claude[0].clone()),
+        None => same_provider.first().map(|a| (*a).clone()),
+        Some(_) => (same_provider.len() == 1).then(|| same_provider[0].clone()),
     }
 }
 

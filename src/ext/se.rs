@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
-use crate::domain::model_id;
 use crate::domain::provider::Provider;
 
 /// Timeout of the agent calls and of the preflight.
@@ -119,9 +118,9 @@ pub fn parse_created(data: &Value) -> (Option<String>, Option<String>) {
 }
 
 /// What `se` answered.
-struct Reply {
-    out: CmdOutput,
-    json: Option<Value>,
+pub(super) struct Reply {
+    pub(super) out: CmdOutput,
+    pub(super) json: Option<Value>,
 }
 
 /// The `se` binary, run through a [`Cmd`].
@@ -138,7 +137,12 @@ impl<'a> Se<'a> {
         }
     }
 
-    fn exec(&self, args: &[&str], json_flag: &[&str], timeout: Duration) -> Result<Reply, String> {
+    pub(super) fn exec(
+        &self,
+        args: &[&str],
+        json_flag: &[&str],
+        timeout: Duration,
+    ) -> Result<Reply, String> {
         let spec = CmdSpec::new(self.bin.as_os_str())
             .args(args.iter().chain(json_flag))
             .env("PATH", tool_path(&self.bin))
@@ -153,7 +157,7 @@ impl<'a> Se<'a> {
 
     /// A failed call's text: `se <a> <b> failed (<code>): <detail>`, or `se <a> <b> failed
     /// (signal): timed out` when Kanbot killed it at its timeout.
-    fn failure(args: &[&str], reply: &Reply) -> String {
+    pub(super) fn failure(args: &[&str], reply: &Reply) -> String {
         let err = reply.json.as_ref().and_then(|j| j.get("error"));
         let field = |k: &str| {
             err.and_then(|e| e.get(k))
@@ -373,64 +377,6 @@ impl<'a> Se<'a> {
             ],
             CREATE_TIMEOUT,
         )
-    }
-
-    /// Step two: start the agent in an existing worktree: `se layout run tabs --worktree
-    /// <path> --provider <provider> [--model <m>] --label <l> --prompt <brief text> --output
-    /// json`. Without a model the provider picks its default; a model is first mapped to an
-    /// id of the provider's catalog ([`model_id::resolve`]), or passed as is when `se` lists
-    /// no catalog for the provider (Gemini). Its `--from-file` takes a
-    /// JSON-lines layout, not a prompt.
-    pub fn layout_run_tabs(
-        &self,
-        worktree: &str,
-        provider: Provider,
-        model: Option<&str>,
-        label: &str,
-        prompt: &str,
-    ) -> Result<Value, String> {
-        let model = model.and_then(|m| self.catalog_model(m, label, provider));
-        let model = model.as_deref();
-        let mut args = vec![
-            "layout",
-            "run",
-            "tabs",
-            "--worktree",
-            worktree,
-            "--provider",
-            provider.as_str(),
-        ];
-        if let Some(m) = model {
-            args.extend(["--model", m]);
-        }
-        args.extend(["--label", label, "--prompt", prompt]);
-        let reply = self.exec(&args, &["--output", "json"], WORKTREE_TIMEOUT)?;
-        match reply.json {
-            Some(j) if reply.out.success() && j.is_object() => Ok(j),
-            _ => Err(Self::failure(&args, &reply)),
-        }
-    }
-
-    /// `model` as `se` accepts it for `provider`, read from `se chat providers --json`. A
-    /// provider the catalog does not list keeps the model unchanged.
-    fn catalog_model(&self, model: &str, label: &str, provider: Provider) -> Option<String> {
-        let reply = self.exec(&["chat", "providers"], &["--json"], AGENT_TIMEOUT);
-        let catalog = match reply {
-            Ok(r) if r.out.success() => r
-                .json
-                .map(|j| model_id::provider_models(&j, provider.as_str())),
-            _ => None,
-        };
-        let catalog = catalog.unwrap_or_default();
-        if catalog.is_empty() {
-            return Some(model.to_string());
-        }
-        let resolved = model_id::resolve(model, &catalog);
-        if resolved.as_deref() != Some(model) {
-            let to = resolved.as_deref().unwrap_or("the provider's default");
-            tracing::warn!("dispatch: {label}: model {model} launched as {to}");
-        }
-        resolved
     }
 }
 
