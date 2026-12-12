@@ -98,7 +98,7 @@ pub fn deliver(
         se.worktree_open(wt, None)?;
     }
     let label = label(w);
-    let agent = se.agent(wt, w.target.as_deref(), Some(label.as_str()))?;
+    let agent = se.agent(wt, w.target.as_deref(), Some(label.as_str()), w.provider())?;
     if let Some(a) = &agent {
         if worker_state(Some(a), None) != "idle" {
             return Ok(Delivered::Busy);
@@ -112,6 +112,6 @@ pub fn deliver(
         }
     }
     let prompt = prompt(ctx, &w.task_id, card_status, moved, text);
-    let answer = se.layout_run_tabs(wt, w.model.as_deref(), &label, &prompt)?;
+    let answer = se.layout_run_tabs(wt, w.provider(), w.model.as_deref(), &label, &prompt)?;
     Ok(Delivered::Launched(parse_created(&answer).1))
 }

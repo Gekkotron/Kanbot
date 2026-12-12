@@ -297,7 +297,15 @@ fn start(
         .map_err(LaunchError::Create)
         .and_then(|brief| {
             let names = (card_id, short.as_str());
-            launch(ctx, project, names, &label, model.as_deref(), &brief)
+            launch(
+                ctx,
+                project,
+                names,
+                &label,
+                Provider::Claude,
+                model.as_deref(),
+                &brief,
+            )
         });
     match launched {
         Ok(l) => {

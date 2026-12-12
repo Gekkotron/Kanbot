@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::provider::Provider;
 use crate::ext::FakeCmd;
 use serde_json::json;
 
@@ -36,7 +37,10 @@ fn agent_call_builds_the_a4_command_line() {
         CmdOutput::ok(r#"{"response":{"agents":[{"state":"idle","provider_key":"claude","stable_target_id":"t:1"}]}}"#),
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
-    let a = se.agent("/wt", Some("t:1"), None).unwrap().unwrap();
+    let a = se
+        .agent("/wt", Some("t:1"), None, Provider::Claude)
+        .unwrap()
+        .unwrap();
     assert_eq!(a.state, "idle");
     assert_eq!(
         fake.calls(),
@@ -64,13 +68,13 @@ fn not_found_means_no_agent_other_failures_are_errors() {
     fake.once("/bin/se agents list", CmdOutput::fail(2, "boom"));
     fake.once("/bin/se agents list", CmdOutput::ok("[1]"));
     let se = Se::new(&fake, Path::new("/bin/se"));
-    assert_eq!(se.agent("/wt", None, None), Ok(None));
+    assert_eq!(se.agent("/wt", None, None, Provider::Claude), Ok(None));
     assert_eq!(
-        se.agent("/wt", None, None).unwrap_err(),
+        se.agent("/wt", None, None, Provider::Claude).unwrap_err(),
         "se agents list failed (2): boom"
     );
     assert_eq!(
-        se.agent("/wt", None, None).unwrap_err(),
+        se.agent("/wt", None, None, Provider::Claude).unwrap_err(),
         "se returned non-JSON output"
     );
 }
@@ -156,11 +160,11 @@ fn layout_run_tabs_launches_the_agent_in_an_existing_worktree() {
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
     let ok = se
-        .layout_run_tabs("/wt/a", None, "T-1 Title", "Do the thing")
+        .layout_run_tabs("/wt/a", Provider::Claude, None, "T-1 Title", "Do the thing")
         .unwrap();
     assert_eq!(parse_created(&ok).1.as_deref(), Some("t:1"));
     assert_eq!(
-        se.layout_run_tabs("/wt/b", None, "T-1 Title", "Do the thing")
+        se.layout_run_tabs("/wt/b", Provider::Claude, None, "T-1 Title", "Do the thing")
             .unwrap_err(),
         "se layout run failed (2): no such tab"
     );
@@ -179,8 +183,14 @@ fn layout_run_tabs_passes_the_model_when_there_is_one() {
         CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
-    se.layout_run_tabs("/wt/a", Some("haiku"), "T-1 Title", "Do it")
-        .unwrap();
+    se.layout_run_tabs(
+        "/wt/a",
+        Provider::Claude,
+        Some("haiku"),
+        "T-1 Title",
+        "Do it",
+    )
+    .unwrap();
     assert_eq!(
         fake.calls(),
         [
@@ -203,7 +213,7 @@ fn launch_on(model: &str) -> String {
         CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
-    se.layout_run_tabs("/wt/a", Some(model), "T-1 Title", "Do it")
+    se.layout_run_tabs("/wt/a", Provider::Claude, Some(model), "T-1 Title", "Do it")
         .unwrap();
     fake.calls().pop().unwrap()
 }
@@ -235,7 +245,7 @@ fn layout_run_tabs_without_a_model_does_not_read_the_catalog() {
         CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
     );
     let se = Se::new(&fake, Path::new("/bin/se"));
-    se.layout_run_tabs("/wt/a", None, "T-1 Title", "Do it")
+    se.layout_run_tabs("/wt/a", Provider::Claude, None, "T-1 Title", "Do it")
         .unwrap();
     assert_eq!(fake.calls().len(), 1);
 }
@@ -358,7 +368,9 @@ fn kanbots_own_kill_reads_as_a_timeout_whatever_the_exit_code() {
             },
         );
         let se = Se::new(&fake, Path::new("/bin/se"));
-        let err = se.layout_run_tabs("/wt", None, "T-1 x", "go").unwrap_err();
+        let err = se
+            .layout_run_tabs("/wt", Provider::Claude, None, "T-1 x", "go")
+            .unwrap_err();
         assert_eq!(err, "se layout run failed (signal): timed out", "{code:?}");
         assert!(is_timeout(&err));
     }
@@ -385,4 +397,66 @@ fn agents_lists_every_agent_of_a_worktree() {
         },
     );
     assert_eq!(Se::new(&gone, Path::new("/bin/se")).agents("/wt"), Ok(None));
+}
+
+fn launch_argv(provider: Provider, model: Option<&str>, catalog: &str) -> Vec<String> {
+    let fake = FakeCmd::new();
+    fake.on("/bin/se chat providers", CmdOutput::ok(catalog));
+    fake.on(
+        "/bin/se layout run tabs",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"t:1"}}"#),
+    );
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    se.layout_run_tabs("/wt/a", provider, model, "T-1 x", "brief")
+        .unwrap();
+    fake.calls()
+}
+
+#[test]
+fn launch_passes_the_provider() {
+    let calls = launch_argv(Provider::Codex, None, PROVIDERS);
+    let line = calls.last().unwrap();
+    assert!(line.contains("--provider codex"), "{line}");
+    assert!(!line.contains("--model"), "{line}");
+}
+
+#[test]
+fn gemini_model_passes_through_without_catalog() {
+    let calls = launch_argv(Provider::Gemini, Some("gemini-2.5-pro"), PROVIDERS);
+    let line = calls.last().unwrap();
+    assert!(line.contains("--provider gemini"), "{line}");
+    assert!(line.contains("--model gemini-2.5-pro"), "{line}");
+}
+
+#[test]
+fn last_text_reads_the_screen_fallback() {
+    let fixture = include_str!("fixtures/se_read_screen.json");
+    let fake = FakeCmd::new();
+    fake.on("/bin/se agent read", CmdOutput::ok(fixture));
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    let text = se.last_text("/wt", "t1").unwrap().unwrap();
+    assert!(text.contains("QUESTION FOR HUMAN:\nWhich one?"), "{text}");
+    let object = r#"{"response":{"targets":[{"screen":{"text":"on screen"}}]}}"#;
+    let fake = FakeCmd::new();
+    fake.on("/bin/se agent read", CmdOutput::ok(object));
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    assert_eq!(
+        se.last_text("/wt", "t1").unwrap().as_deref(),
+        Some("on screen")
+    );
+}
+
+#[test]
+fn agent_lookup_filters_on_the_provider() {
+    let list = r#"{"response":{"agents":[
+        {"state":"idle","provider_key":"claude","stable_target_id":"c","label":"T-1 a"},
+        {"state":"idle","provider_key":"codex","stable_target_id":"x","label":"T-1 a"}]}}"#;
+    let fake = FakeCmd::new();
+    fake.on("/bin/se agents list", CmdOutput::ok(list));
+    let se = Se::new(&fake, Path::new("/bin/se"));
+    let found = se
+        .agent("/wt", None, Some("T-1 a"), Provider::Codex)
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.stable_target_id.as_deref(), Some("x"));
 }

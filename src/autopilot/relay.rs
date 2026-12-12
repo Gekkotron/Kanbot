@@ -5,6 +5,7 @@
 use super::plan::{Send, worker_state};
 use super::sync::{checkpoint, post_comment};
 use super::{Ctx, es};
+use crate::domain::provider::Provider;
 use crate::domain::question::{extract_question, question_key};
 use crate::domain::stopped::resumed_comment;
 use crate::ext::se::Se;
@@ -20,6 +21,8 @@ pub struct Answer<'a> {
     pub stored_target: Option<&'a str>,
     /// The worker's label, to tell it from other tabs in the worktree.
     pub label: Option<&'a str>,
+    /// The worker's CLI: only its agents are looked at.
+    pub provider: Provider,
     /// The agent id to send to.
     pub target_id: &'a str,
     /// The question the worker asked when the plan was made; `None` for an idle worker,
@@ -35,7 +38,7 @@ pub struct Answer<'a> {
 /// so on the card. Returns whether it was sent. Text that is not sent leaves no comment:
 /// its comments wait for the worker's next idle (the caller queues them again).
 pub fn deliver(ctx: &Ctx, se: &Se, a: &Answer) -> Result<bool, String> {
-    let again = se.agent(a.worktree, a.stored_target, a.label)?;
+    let again = se.agent(a.worktree, a.stored_target, a.label, a.provider)?;
     let again_text = match &again {
         Some(agent) => se.last_text(
             a.worktree,

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::Ctx;
 use super::discover::ProjectInfo;
+use crate::domain::provider::Provider;
 use crate::ext::se::{
     AGENT_TIMEOUT, Se, is_refusal, is_timeout, is_transient, parse_created, pick_launched,
 };
@@ -79,6 +80,7 @@ pub fn launch(
     project: &ProjectInfo,
     names: (&str, &str),
     label: &str,
+    provider: Provider,
     model: Option<&str>,
     brief: &Path,
 ) -> Result<Launched, LaunchError> {
@@ -139,7 +141,7 @@ pub fn launch(
             return Err(LaunchError::Launch { worktree, error });
         }
     }
-    match run_agent(ctx, card_id, &worktree, model, label, &prompt) {
+    match run_agent(ctx, card_id, &worktree, provider, model, label, &prompt) {
         Ok(answer) => Ok(Launched {
             target: parse_created(&answer).1.or(target),
             worktree,
@@ -155,13 +157,14 @@ fn run_agent(
     ctx: &Ctx,
     card_id: &str,
     worktree: &str,
+    provider: Provider,
     model: Option<&str>,
     label: &str,
     prompt: &str,
 ) -> Result<serde_json::Value, String> {
     let se = ctx.se();
-    let launch = || se.layout_run_tabs(worktree, model, label, prompt);
-    let timed_out = |e| adopt(&se, worktree, label, e);
+    let launch = || se.layout_run_tabs(worktree, provider, model, label, prompt);
+    let timed_out = |e| adopt(&se, worktree, label, provider, e);
     with_retries(ctx, card_id, label, "launch", launch, timed_out)
 }
 
@@ -205,16 +208,17 @@ fn with_retries<T>(
 
 /// A launch that timed out may have started the agent before `se` was killed: launching
 /// again would put a second worker in the same worktree. The one running agent of this card
-/// that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
+/// of the worker's provider that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
 /// attempt in a reused worktree, nor another tab. Without one the launch failed.
 fn adopt(
     se: &Se<'_>,
     worktree: &str,
     label: &str,
+    provider: Provider,
     error: String,
 ) -> Result<serde_json::Value, String> {
     let agents = se.agents(worktree).map(Option::unwrap_or_default);
-    match agents.map(|all| pick_launched(&all, label)) {
+    match agents.map(|all| pick_launched(&all, label, provider.as_str())) {
         Ok(Some(agent)) => {
             tracing::warn!("dispatch: {label}: launch timed out but the agent runs; using it");
             Ok(serde_json::json!({ "stable_target_id": agent.stable_target_id }))

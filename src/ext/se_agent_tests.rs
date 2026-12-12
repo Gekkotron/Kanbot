@@ -21,7 +21,7 @@ fn the_target_wins() {
         agent("working", "t:b", "claude", Some("T-1 Thing")),
     ];
     assert_eq!(
-        id(pick_agent(&both, Some("t:a"), Some("T-1 Thing"))).as_deref(),
+        id(pick_agent(&both, Some("t:a"), Some("T-1 Thing"), "claude")).as_deref(),
         Some("t:a")
     );
 }
@@ -38,7 +38,13 @@ fn without_a_target_the_worker_is_found_by_its_label_not_a_leftover_tab() {
             Some("T-390 Reduce the quality of co"),
         ),
     ];
-    let picked = pick_agent(&agents, None, Some("T-390 Reduce the quality of cover")).unwrap();
+    let picked = pick_agent(
+        &agents,
+        None,
+        Some("T-390 Reduce the quality of cover"),
+        "claude",
+    )
+    .unwrap();
     assert_eq!(picked.stable_target_id.as_deref(), Some("t:worker"));
     assert_eq!(picked.state, "working");
 }
@@ -50,7 +56,13 @@ fn a_stale_target_is_recovered_by_label_among_several_agents() {
         agent("idle", "t:new", "claude", Some("T-1 Thing")),
     ];
     assert_eq!(
-        id(pick_agent(&agents, Some("t:old"), Some("T-1 Thing"))).as_deref(),
+        id(pick_agent(
+            &agents,
+            Some("t:old"),
+            Some("T-1 Thing"),
+            "claude"
+        ))
+        .as_deref(),
         Some("t:new")
     );
 }
@@ -62,11 +74,11 @@ fn without_a_label_match_the_old_rules_apply() {
         agent("idle", "t:b", "claude", None),
     ];
     assert_eq!(
-        id(pick_agent(&both, None, Some("T-9 X"))).as_deref(),
+        id(pick_agent(&both, None, Some("T-9 X"), "claude")).as_deref(),
         Some("t:a")
     );
     assert_eq!(
-        pick_agent(&both, Some("t:old"), None),
+        pick_agent(&both, Some("t:old"), None, "claude"),
         None,
         "two candidates: no guess"
     );
@@ -75,12 +87,12 @@ fn without_a_label_match_the_old_rules_apply() {
         agent("idle", "t:x", "shell", None),
     ];
     assert_eq!(
-        id(pick_agent(&one, Some("t:old"), None)).as_deref(),
+        id(pick_agent(&one, Some("t:old"), None, "claude")).as_deref(),
         Some("t:new"),
         "restart: the sole claude agent is re-found"
     );
     assert_eq!(
-        pick_agent(&[agent("idle", "t:x", "shell", None)], None, None),
+        pick_agent(&[agent("idle", "t:x", "shell", None)], None, None, "claude"),
         None
     );
 }
@@ -91,7 +103,10 @@ fn two_agents_with_the_same_card_label_are_not_guessed_by_label() {
         agent("idle", "t:a", "claude", Some("T-1 A")),
         agent("working", "t:b", "claude", Some("T-1 B")),
     ];
-    assert_eq!(pick_agent(&agents, Some("t:old"), Some("T-1 A")), None);
+    assert_eq!(
+        pick_agent(&agents, Some("t:old"), Some("T-1 A"), "claude"),
+        None
+    );
 }
 
 #[test]
@@ -116,7 +131,7 @@ fn a_launched_worker_is_a_live_claude_agent_of_the_card() {
             agent(state, "t:w", "claude", Some("T-1 Thing")),
         ];
         assert_eq!(
-            id(pick_launched(&agents, "T-1 Thing")).as_deref(),
+            id(pick_launched(&agents, "T-1 Thing", "claude")).as_deref(),
             Some("t:w"),
             "{state}"
         );
@@ -132,8 +147,8 @@ fn an_exited_agent_an_unlabeled_tab_or_another_card_is_never_launched_worker() {
         agent("working", "t:codex", "codex", Some("T-1 Thing")),
         agent("", "t:blank", "claude", Some("T-1 Thing")),
     ];
-    assert_eq!(pick_launched(&agents, "T-1 Thing"), None);
-    assert_eq!(pick_launched(&[], "T-1 Thing"), None);
+    assert_eq!(pick_launched(&agents, "T-1 Thing", "claude"), None);
+    assert_eq!(pick_launched(&[], "T-1 Thing", "claude"), None);
 }
 
 #[test]
@@ -142,5 +157,36 @@ fn two_live_agents_of_the_card_are_no_guess() {
         agent("working", "t:a", "claude", Some("T-1 Thing")),
         agent("idle", "t:b", "claude", Some("T-1 Thing")),
     ];
-    assert_eq!(pick_launched(&agents, "T-1 Thing"), None);
+    assert_eq!(pick_launched(&agents, "T-1 Thing", "claude"), None);
+}
+
+#[test]
+fn pick_agent_filters_on_provider() {
+    let agents = [
+        agent("idle", "t:c", "claude", Some("T-1 a")),
+        agent("idle", "t:x", "codex", Some("T-1 a")),
+    ];
+    let pick = |p| id(pick_agent(&agents, None, Some("T-1 a"), p));
+    assert_eq!(pick("codex").as_deref(), Some("t:x"));
+    assert_eq!(pick("claude").as_deref(), Some("t:c"));
+    assert_eq!(
+        id(pick_agent(&agents, None, None, "codex")).as_deref(),
+        Some("t:x")
+    );
+}
+
+#[test]
+fn pick_launched_filters_on_provider() {
+    let agents = [
+        agent("working", "t:c", "claude", Some("T-1 a")),
+        agent("working", "t:x", "codex", Some("T-1 a")),
+    ];
+    assert_eq!(
+        id(pick_launched(&agents, "T-1 a", "codex")).as_deref(),
+        Some("t:x")
+    );
+    assert_eq!(
+        id(pick_launched(&agents, "T-1 a", "claude")).as_deref(),
+        Some("t:c")
+    );
 }

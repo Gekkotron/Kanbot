@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use crate::domain::model_id;
+use crate::domain::provider::Provider;
 
 /// Timeout of the agent calls and of the preflight.
 pub const AGENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -249,16 +250,18 @@ impl<'a> Se<'a> {
         Ok(data.as_ref().map(parse_agents))
     }
 
-    /// The worker in `worktree` (see [`pick_agent`]); `None` when there is no workspace.
+    /// The worker of `provider` in `worktree` (see [`pick_agent`]); `None` when there is no
+    /// workspace.
     pub fn agent(
         &self,
         worktree: &str,
         target: Option<&str>,
         label: Option<&str>,
+        provider: Provider,
     ) -> Result<Option<SeAgent>, String> {
         Ok(self
             .agents(worktree)?
-            .and_then(|all| pick_agent(&all, target, label)))
+            .and_then(|all| pick_agent(&all, target, label, provider.as_str())))
     }
 
     /// The worker's last message: `se agent read ... --last 1`.
@@ -277,13 +280,20 @@ impl<'a> Se<'a> {
         else {
             return Ok(None);
         };
-        Ok(data
+        let message = data
             .pointer("/response/targets/0/messages")
             .and_then(Value::as_array)
             .and_then(|m| m.last())
             .and_then(|m| m.get("text"))
             .and_then(Value::as_str)
-            .map(String::from))
+            .map(String::from);
+        // A terminal agent without a recorded transcript answers with its visible screen.
+        Ok(message.or_else(|| {
+            ["screen", "screen/text", "text"]
+                .iter()
+                .find_map(|k| data.pointer(&format!("/response/targets/0/{k}"))?.as_str())
+                .map(String::from)
+        }))
     }
 
     /// `se agent send`; `false` when the workspace is gone.
@@ -366,18 +376,20 @@ impl<'a> Se<'a> {
     }
 
     /// Step two: start the agent in an existing worktree: `se layout run tabs --worktree
-    /// <path> --provider claude [--model <m>] --label <l> --prompt <brief text> --output
+    /// <path> --provider <provider> [--model <m>] --label <l> --prompt <brief text> --output
     /// json`. Without a model the provider picks its default; a model is first mapped to an
-    /// id of the provider's catalog ([`model_id::resolve`]). Its `--from-file` takes a
+    /// id of the provider's catalog ([`model_id::resolve`]), or passed as is when `se` lists
+    /// no catalog for the provider (Gemini). Its `--from-file` takes a
     /// JSON-lines layout, not a prompt.
     pub fn layout_run_tabs(
         &self,
         worktree: &str,
+        provider: Provider,
         model: Option<&str>,
         label: &str,
         prompt: &str,
     ) -> Result<Value, String> {
-        let model = model.and_then(|m| self.catalog_model(m, label));
+        let model = model.and_then(|m| self.catalog_model(m, label, provider));
         let model = model.as_deref();
         let mut args = vec![
             "layout",
@@ -386,7 +398,7 @@ impl<'a> Se<'a> {
             "--worktree",
             worktree,
             "--provider",
-            "claude",
+            provider.as_str(),
         ];
         if let Some(m) = model {
             args.extend(["--model", m]);
@@ -399,14 +411,21 @@ impl<'a> Se<'a> {
         }
     }
 
-    /// `model` as `se` accepts it for Claude, read from `se chat providers --json`.
-    fn catalog_model(&self, model: &str, label: &str) -> Option<String> {
+    /// `model` as `se` accepts it for `provider`, read from `se chat providers --json`. A
+    /// provider the catalog does not list keeps the model unchanged.
+    fn catalog_model(&self, model: &str, label: &str, provider: Provider) -> Option<String> {
         let reply = self.exec(&["chat", "providers"], &["--json"], AGENT_TIMEOUT);
         let catalog = match reply {
-            Ok(r) if r.out.success() => r.json.map(|j| model_id::provider_models(&j, "claude")),
+            Ok(r) if r.out.success() => r
+                .json
+                .map(|j| model_id::provider_models(&j, provider.as_str())),
             _ => None,
         };
-        let resolved = model_id::resolve(model, &catalog.unwrap_or_default());
+        let catalog = catalog.unwrap_or_default();
+        if catalog.is_empty() {
+            return Some(model.to_string());
+        }
+        let resolved = model_id::resolve(model, &catalog);
         if resolved.as_deref() != Some(model) {
             let to = resolved.as_deref().unwrap_or("the provider's default");
             tracing::warn!("dispatch: {label}: model {model} launched as {to}");

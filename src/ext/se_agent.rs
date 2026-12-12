@@ -44,19 +44,21 @@ fn card_word(label: &str) -> Option<&str> {
 
 /// The worker among a worktree's agents:
 /// 1. the one whose id is `target`;
-/// 2. else the `claude` agent whose label starts with the same card id as `label` (the
-///    worker's label): a worktree can also hold other tabs, such as an idle Claude Code tab;
-/// 3. else, with no target, the first `claude` agent; with a target that matches nothing
-///    (super.engineering ids expire when the app restarts) the sole `claude` agent, never a
-///    guess among several.
+/// 2. else the agent of the worker's `provider` (its `se` provider key) whose label starts
+///    with the same card id as `label` (the worker's label): a worktree can also hold other
+///    tabs, such as an idle Claude Code tab;
+/// 3. else, with no target, the first agent of that provider; with a target that matches
+///    nothing (super.engineering ids expire when the app restarts) the sole agent of that
+///    provider, never a guess among several.
 pub fn pick_agent(
     agents: &[SeAgent],
     target: Option<&str>,
     label: Option<&str>,
+    provider: &str,
 ) -> Option<SeAgent> {
     let claude: Vec<&SeAgent> = agents
         .iter()
-        .filter(|a| a.provider_key.as_deref() == Some("claude"))
+        .filter(|a| a.provider_key.as_deref() == Some(provider))
         .collect();
     let target = target.filter(|t| !t.is_empty());
     if let Some(t) = target
@@ -91,13 +93,13 @@ fn is_live(agent: &SeAgent) -> bool {
         || low.contains("permission")
 }
 
-/// The worker a launch that timed out may have started: the one live `claude` agent whose
+/// The worker a launch that timed out may have started: the one live agent of `provider` whose
 /// label starts with the same card id as `label`. Never an exited agent of an earlier
 /// attempt, a tab without that label, or a guess among several.
-pub fn pick_launched(agents: &[SeAgent], label: &str) -> Option<SeAgent> {
+pub fn pick_launched(agents: &[SeAgent], label: &str, provider: &str) -> Option<SeAgent> {
     let word = card_word(label)?;
     let mut found = agents.iter().filter(|a| {
-        a.provider_key.as_deref() == Some("claude")
+        a.provider_key.as_deref() == Some(provider)
             && a.label.as_deref().and_then(card_word) == Some(word)
             && is_live(a)
     });

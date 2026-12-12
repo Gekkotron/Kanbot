@@ -128,7 +128,7 @@ fn process_card(
     }
 
     let label = Some(w.label.as_str()).filter(|l| !l.is_empty());
-    let agent = se.agent(wt, w.target.as_deref(), label)?;
+    let agent = se.agent(wt, w.target.as_deref(), label, w.provider())?;
     let new_id = agent.as_ref().and_then(|a| a.stable_target_id.clone());
     let mut target = w.target.clone();
     // Store the worker's id once found (a launch answer may not give it) or when it changed
@@ -258,6 +258,7 @@ fn execute(
                 worktree: wt,
                 stored_target,
                 label: Some(w.label.as_str()).filter(|l| !l.is_empty()),
+                provider: w.provider(),
                 target_id: tid,
                 question,
                 send,
