@@ -22,11 +22,17 @@ function windowText(label, w, now) {
   return `${label} ${Math.round(w.pct)}%` + (reset ? ` (resets ${reset})` : "");
 }
 
+const CLI_NAMES = { claude: "Claude", codex: "Codex", gemini: "Gemini CLI" };
+// The CLI's display name; a missing or unknown provider is Claude (older server answers).
+export const cliName = (p) => CLI_NAMES[p] || "Claude";
+
 export function usageLine(u, now = new Date()) {
   if (!u) return "";
-  const parts = [windowText("5-hour", u.five_hour, now), windowText("week", u.week, now)].filter(Boolean);
-  if (parts.length) return `Claude usage: ${parts.join(" · ")}`;
-  return u.error ? `Claude usage unknown: ${u.error}` : "";
+  const parts = [windowText("5-hour", u.five_hour, now), windowText("week", u.week, now),
+    windowText("today", u.day, now)].filter(Boolean);
+  const name = cliName(u.provider);
+  if (parts.length) return `${name} usage: ${parts.join(" · ")}`;
+  return u.error ? `${name} usage unknown: ${u.error}` : "";
 }
 
 export function usageNotice(u) {
@@ -92,8 +98,29 @@ export function usageMeters(u, now = new Date()) {
   const l = u.limits || {};
   const five = meterModel("5-hour window", u.five_hour, f.five_hour, l.hold_5h || 0, now);
   const week = meterModel("Week", u.week, f.week, l.hold_week || 0, now);
-  const html = (five ? meterHTML(five, usageChart(u)) : "") + (week ? meterHTML(week) : "");
+  // A CLI with a daily window only (Gemini CLI) shows one "Today" meter, held by `hold_5h`.
+  const day = !u.five_hour ? meterModel("Today", u.day, f.day, l.hold_5h || 0, now) : null;
+  const html = (five ? meterHTML(five, usageChart(u)) : "") + (week ? meterHTML(week) : "") +
+    (day ? meterHTML(day) : "");
   return html ? `<div class="usage-meters">${html}</div>` : "";
+}
+
+const escPacing = (p) => esc(p).replace(/5-hour burn \S+$/, (b) => `<span class="usage-pacing__burn">${b}</span>`);
+
+// One block per CLI: `u` (the worker CLI, with its pacing line) then `u.providers[]`
+// (meters or the error line only). "" without usage.
+export function usageBlocks(u, now = new Date()) {
+  if (!u) return "";
+  return [u, ...(u.providers || [])].map((b, i) => {
+    const meters = usageMeters(b, now);
+    if (meters) {
+      const pace = i === 0 ? pacingLine(b) : "";
+      return `<section class="agents__sec agents__usage"><h3>${esc(cliName(b.provider))} usage</h3>${meters}` +
+        (pace ? `<div class="usage-pacing">${escPacing(pace)}</div>` : "") + `</section>`;
+    }
+    const line = usageLine(b, now);
+    return line ? `<div class="agents__usage">${esc(line)}</div>` : "";
+  }).join("");
 }
 
 // "Pacing: 3 of 4 agents may run · 5-hour burn 14%/h"; "no estimate yet" while no agent ran.

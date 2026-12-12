@@ -7,7 +7,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::cmd::{Cmd, CmdSpec};
+use crate::domain::usage::Reading;
 
 /// The usage endpoint.
 pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -24,11 +25,39 @@ pub const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Most characters of a curl error echoed back.
 const ERR_MAX: usize = 200;
+/// Most bytes read from a small JSON login or settings file.
+pub(crate) const JSON_MAX: u64 = 64 * 1024;
+
+/// A small text file, or `None` when it is missing, unreadable, not UTF-8 or over
+/// [`JSON_MAX`] bytes (treated as malformed).
+pub(crate) fn read_small(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(JSON_MAX + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= JSON_MAX).then_some(text)
+}
+
+/// Makes each header file name unique within the process.
+static HEADER_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// Where the raw usage JSON comes from.
 pub trait UsageSource: Send + Sync {
     /// The raw JSON body of a 200 answer.
     fn fetch(&self) -> Result<String, String>;
+
+    /// The worker model whose quota is read, when the quota is per model (Gemini); `None`
+    /// for the CLI's default. Nothing for the other sources.
+    fn set_model(&self, _model: Option<&str>) {}
+
+    /// Read the usage windows out of what [`fetch`](Self::fetch) returned. Claude's answer
+    /// by default; the Codex and Gemini sources parse their own shapes.
+    fn parse(&self, body: &str) -> Result<Reading, String> {
+        crate::domain::usage::parse(body)
+    }
 }
 
 /// The real source: Claude Code's login token plus `curl`.
@@ -103,76 +132,156 @@ impl ClaudeUsage {
         }
         Ok(token)
     }
-
-    fn request(&self, token: &str) -> Result<String, String> {
-        std::fs::create_dir_all(&self.scratch)
-            .map_err(|e| format!("usage request failed: {}", e.kind()))?;
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let file = self
-            .scratch
-            .join(format!(".usage-hdr-{}-{nanos}", std::process::id()));
-        let wrote = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&file)
-            .and_then(|mut f| {
-                write!(
-                    f,
-                    "Authorization: Bearer {token}\nanthropic-beta: oauth-2025-04-20\n"
-                )
-            });
-        let result = match wrote {
-            Ok(()) => self.curl(&file, token),
-            Err(e) => Err(format!("usage request failed: {}", e.kind())),
-        };
-        let _ = std::fs::remove_file(&file);
-        result
-    }
-
-    fn curl(&self, header_file: &std::path::Path, token: &str) -> Result<String, String> {
-        let spec = CmdSpec::new("curl")
-            .args(["-sS", "--max-time", "15", "-H"])
-            .arg(format!("@{}", header_file.display()))
-            .args(["-w", "\n%{http_code}", USAGE_URL])
-            .timeout(STEP_TIMEOUT);
-        let out = self
-            .cmd
-            .run(&spec)
-            .map_err(|e| failure(&e.to_string(), token))?;
-        if out.timed_out {
-            return Err("usage request failed: timed out".into());
-        }
-        if !out.success() {
-            return Err(failure(out.stderr.lines().next().unwrap_or(""), token));
-        }
-        let (body, code) = out.stdout.trim_end().rsplit_once('\n').unwrap_or(("", ""));
-        if code.trim() == "200" {
-            return Ok(body.to_string());
-        }
-        let mut msg = format!("usage request failed: HTTP {}", code.trim());
-        if let Ok(v) = serde_json::from_str::<Value>(body)
-            && let Some(m) = v.pointer("/error/message").and_then(Value::as_str)
-        {
-            msg.push_str(": ");
-            msg.push_str(&m.replace(token, "[redacted]"));
-        }
-        Err(msg)
-    }
 }
 
 impl UsageSource for ClaudeUsage {
     fn fetch(&self) -> Result<String, String> {
         let token = self.token()?;
-        self.request(&token)
+        curl_with_headers(
+            &*self.cmd,
+            &self.scratch,
+            USAGE_URL,
+            "GET",
+            &[
+                ("Authorization", &format!("Bearer {token}")),
+                ("anthropic-beta", "oauth-2025-04-20"),
+            ],
+            None,
+        )
     }
 }
 
-/// `usage request failed: <text>`, cut short and with the token blanked.
-fn failure(text: &str, token: &str) -> String {
-    let text = text.replace(token, "[redacted]");
+/// Why a [`curl_classified`] call failed.
+#[derive(Debug)]
+pub(crate) struct CurlFail {
+    /// The request never got an answer: DNS, connect, TLS, timeout (curl exit 6, 7, 28, 35,
+    /// 52 or 56, or Kanbot's own timeout), as opposed to an answer that will not change.
+    pub network: bool,
+    /// `usage request failed: ...`, with the token blanked.
+    pub msg: String,
+}
+
+/// Run one request with `curl`. The headers (and so the token) go through a 0600 file in
+/// `scratch` that is deleted afterwards, never through argv; `body` (no secret) goes with
+/// `--data`. Returns the body of a 200 answer.
+pub(crate) fn curl_with_headers(
+    cmd: &dyn Cmd,
+    scratch: &Path,
+    url: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<String, String> {
+    curl_classified(cmd, scratch, url, method, headers, body).map_err(|e| e.msg)
+}
+
+/// [`curl_with_headers`] that also says whether the failure was a network one.
+pub(crate) fn curl_classified(
+    cmd: &dyn Cmd,
+    scratch: &Path,
+    url: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<String, CurlFail> {
+    let other = |msg: String| CurlFail {
+        network: false,
+        msg,
+    };
+    std::fs::create_dir_all(scratch)
+        .map_err(|e| other(format!("usage request failed: {}", e.kind())))?;
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seq = HEADER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file = scratch.join(format!(".usage-hdr-{}-{nanos}-{seq}", std::process::id()));
+    let wrote = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut f| {
+            headers
+                .iter()
+                .try_for_each(|(k, v)| writeln!(f, "{k}: {v}"))
+        });
+    let result = match wrote {
+        Ok(()) => run_curl(cmd, &file, url, method, headers, body),
+        Err(e) => Err(other(format!("usage request failed: {}", e.kind()))),
+    };
+    let _ = std::fs::remove_file(&file);
+    result
+}
+
+/// Curl exit codes that mean the network failed: could not resolve, could not connect,
+/// timed out, TLS connect error, empty reply, receive error.
+const NETWORK_EXITS: [i32; 6] = [6, 7, 28, 35, 52, 56];
+
+fn run_curl(
+    cmd: &dyn Cmd,
+    header_file: &Path,
+    url: &str,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> Result<String, CurlFail> {
+    // The secrets to blank out of anything echoed back: header values, without the scheme.
+    let secrets: Vec<&str> = headers
+        .iter()
+        .map(|(_, v)| v.strip_prefix("Bearer ").unwrap_or(v))
+        .filter(|v| v.len() >= 8)
+        .collect();
+    let mask = |t: &str| {
+        secrets
+            .iter()
+            .fold(t.to_string(), |t, s| t.replace(s, "[redacted]"))
+    };
+    let mut spec = CmdSpec::new("curl")
+        .args(["-sS", "--max-time", "15", "-H"])
+        .arg(format!("@{}", header_file.display()));
+    if method != "GET" {
+        spec = spec.args(["-X", method]);
+    }
+    if let Some(body) = body {
+        spec = spec.args(["--data", body]);
+    }
+    let spec = spec
+        .args(["-w", "\n%{http_code}", url])
+        .timeout(STEP_TIMEOUT);
+    let fail = |network: bool, text: &str| CurlFail {
+        network,
+        msg: failure(&mask(text)),
+    };
+    let out = cmd.run(&spec).map_err(|e| fail(false, &e.to_string()))?;
+    if out.timed_out {
+        return Err(CurlFail {
+            network: true,
+            msg: "usage request failed: timed out".into(),
+        });
+    }
+    if !out.success() {
+        let network = out.code.is_some_and(|c| NETWORK_EXITS.contains(&c));
+        return Err(fail(network, out.stderr.lines().next().unwrap_or("")));
+    }
+    let (body, code) = out.stdout.trim_end().rsplit_once('\n').unwrap_or(("", ""));
+    if code.trim() == "200" {
+        return Ok(body.to_string());
+    }
+    let mut msg = format!("usage request failed: HTTP {}", code.trim());
+    if let Ok(v) = serde_json::from_str::<Value>(body)
+        && let Some(m) = v.pointer("/error/message").and_then(Value::as_str)
+    {
+        msg.push_str(": ");
+        msg.push_str(&mask(m));
+    }
+    Err(CurlFail {
+        network: false,
+        msg,
+    })
+}
+
+/// `usage request failed: <text>`, cut short (the caller blanks the secrets first).
+fn failure(text: &str) -> String {
     let text: String = text.trim().chars().take(ERR_MAX).collect();
     format!("usage request failed: {text}")
 }

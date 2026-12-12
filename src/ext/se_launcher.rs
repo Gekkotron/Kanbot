@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::launcher::{Agent, Created, Inventory, Launcher, WorktreeItem};
 use super::se::{Se, parse_created, primary_pairs, workspace_items};
 use super::se_workspace::{named_worktrees, project_meta};
+use crate::domain::provider::Provider;
 
 impl WorktreeItem {
     /// One item of `se workspace list --json`.
@@ -101,11 +102,12 @@ impl Launcher for Se<'_> {
     fn launch(
         &self,
         worktree: &str,
+        provider: Provider,
         model: Option<&str>,
         label: &str,
         prompt: &str,
     ) -> Result<Created, String> {
-        self.layout_run_tabs(worktree, model, label, prompt)
+        self.layout_run_tabs(worktree, provider, model, label, prompt)
             .map(|a| created(&a))
     }
 
@@ -200,7 +202,9 @@ mod tests {
                 target: None
             })
         );
-        let run = launcher.launch("/wt/a", None, "T-1 x", "go").unwrap();
+        let run = launcher
+            .launch("/wt/a", Provider::Claude, None, "T-1 x", "go")
+            .unwrap();
         assert_eq!(run.target.as_deref(), Some("t:9"));
         assert_eq!(launcher.name(), "super.engineering");
     }

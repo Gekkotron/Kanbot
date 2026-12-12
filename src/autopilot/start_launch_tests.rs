@@ -146,7 +146,7 @@ fn a_refusal_from_se_puts_the_card_back_silently() {
     );
     let out = start(&c);
     assert!(
-        matches!(&out, Start::SeRefused(m) if m.contains("forbidden")),
+        matches!(&out, Start::SeRefused(m, _) if m.contains("forbidden")),
         "{out:?}"
     );
     let id = &c.cand.card_id;

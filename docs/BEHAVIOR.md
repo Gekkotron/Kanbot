@@ -29,7 +29,7 @@ Kanbot-specific behavior in one place:
 | Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 | Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
-| Review providers | the reviewer can be Claude, Codex, Gemini, Groq or NVIDIA and the fixer Claude, Codex or Gemini; `GET/PATCH /api/settings/review`, a `reviewer` field on `POST /api/tasks/{id}/review` (A.2.11) |
+| Review providers | the reviewer can be Claude, Codex, Gemini, Groq or NVIDIA and the fixer Claude, Codex or Gemini; `GET/PATCH /api/settings/review`, a `reviewer` field on `POST /api/tasks/{id}/review`; `worker_provider` and `worker_model` settings choose the worker CLI (A.2.11) |
 | Review follow-up | a merge with review findings still open files them as one follow-up card, once per PR; credential exposure, data loss and regressions are never `nit` in the review prompts (A.2.3, A.2.4) |
 | Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
@@ -64,7 +64,10 @@ Kanbot-specific behavior in one place:
   brief omits the commit-identity line and the review runner's git environment sets no author
   identity.
 - `KANBAN_COAUTHOR` default `Claude <noreply@anthropic.com>`: used in the `Co-Authored-By` line
-  of the worker brief and the review fix prompt.
+  of the worker brief and the review fix prompt. Unset, the default applies to Claude workers
+  only; a Codex or Gemini worker's brief then has no co-author instruction (set explicitly, the
+  value is kept for every CLI).
+- Settings rows `worker_provider` and `worker_model` (A.2.11): the agent CLI of workers; no row = Claude.
 - `KANBAN_AUTOPILOT_EXCLUDE`: comma list of board project ids to skip.
 - `KANBAN_WORKER_MODELS` (Kanbot): the worker's model per card size, as `S=haiku,M=sonnet,
   L=opus,XL=opus` (the default). Entries override the default for the sizes they name; an
@@ -296,7 +299,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   `detail` for `question` (the question) and for `idle` when the worker's last message has a
   stop line (`stop_error`): its first non-empty line, when it starts with `API Error`, or when
   it is a usage-limit line (it classifies as a usage limit and starts with `Claude AI usage
-  limit reached`, `Claude usage limit reached`, `You've hit your` or `You have hit your`). The
+  limit reached`, `Claude usage limit reached`, `You've hit your` (ASCII or curly apostrophe,
+  Codex too), `You have hit your`, `Quota exceeded`, `You have exhausted your` or `Usage limit
+  reached for` (Gemini CLI)). The classifier also knows `exhausted your ... quota` and
+  `QUOTA_EXHAUSTED` as usage limits, and `MODEL_CAPACITY_EXHAUSTED` as an API outage. The
   worker stopped on an error instead of finishing.
 - Resume after a stop on an error or a usage limit (only a `running` worker, idle, whose last
   message has a stop line; T-595). The line is classified (`domain::transient::classify`): a
@@ -356,7 +362,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (running|done|blocked|cancelled), `started`, `ended`, `released_by`, `worktree_cleanup`
   (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`, `model` (the `--model` it was
   launched with, NULL for the provider's default; added to the v14 table later, like
-  `worker_sync.resumed`). A card started again gets a new row; its current worker is its newest
+  `worker_sync.resumed`), `provider` (the CLI it was launched with: `claude`, `codex` or
+  `gemini`; NULL, or an unknown value, reads as Claude; added the same way). A card started again gets a new row; its current worker is its newest
   row.
 - `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
@@ -502,9 +509,60 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     not applied (nothing starts anyway).
   A change of the hold, or of the cap number (not of its wording), is logged (one kanbot.log
   line each: `usage: new workers and reviews wait (<hold>)`, `usage: new workers and reviews
-  may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`) and publishes
+  may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`; the gates of
+  Codex and Gemini CLI say `usage (Codex): ...` and `usage (Gemini CLI): ...`) and publishes
   live `{"type":"autopilot"}`.
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
+  One gate per CLI (Kanbot, T-611; `src/usage_gates.rs`): Claude, Codex and Gemini each have
+  their own gate, readings, forecast and agent cap. The dispatcher holds and caps workers on the
+  gate of the worker agent (`worker_provider`) only: a held Claude gate does not stop Codex
+  workers. A hold of a CLI other than Claude names it in the dispatcher's line: `held: Codex
+  5-hour usage 95% >= 90% (N card(s) waiting)`. The paced total counts per CLI: the running and
+  queued reviews subtracted from the worker CLI's cap are the ones whose reviewer is that CLI
+  (a job's ctx `reviewer`, else the review setting), and the running workers on other CLIs take
+  none of its cap (they still count toward the board total, `max_workers_total`, which also
+  bounds it): total = min(ceiling, cap - reviews on the CLI + running workers on other CLIs).
+  The Gemini quota is read for the current `worker_model` while the worker agent is Gemini CLI
+  (empty: `gemini-2.5-pro`); a change of the setting applies on the next read, with no restart. A review waits when the gate of its reviewer or of its fixer holds (the run's own
+  reviewer, `ctx.reviewer`, wins over the `review_provider` setting; Groq and Nvidia have no
+  gate), and the cap that stops it is the reviewer's gate's (the fixer's when the reviewer has no
+  CLI). The agents a gate's forecast counts are the running workers on that CLI plus the running
+  reviews whose reviewer is that CLI. The 60 s tick reads the settings once and reads only the
+  gates in use: the worker agent, the reviewer, the fixer and the CLIs of running workers. The
+  recovery of blocks caused by a usage limit (A.1.5) still looks at the Claude gate. A Gemini
+  window is the `day` window (its hold is `usage_hold_5h`, its label `daily`).
+  Other CLIs' sources (Kanbot, T-611; `src/ext/usage_codex.rs`, `src/ext/usage_gemini.rs`, parsers in
+  `src/domain/usage_parse.rs`; same rules as the Claude read: no refresh, token only in the 0600
+  header file, `curl` through the same helper, error texts without the token):
+  - Codex: `GET https://chatgpt.com/backend-api/wham/usage` with `Authorization: Bearer
+    <tokens.access_token>`, `chatgpt-account-id: <tokens.account_id>` (left out when null) and
+    `User-Agent: codex_cli_rs`, using `$CODEX_HOME/auth.json` or `~/.codex/auth.json`.
+    `rate_limit.primary_window` and `secondary_window` (`used_percent`, `limit_window_seconds`,
+    `reset_at` in unix seconds) map by length, not by name: up to 6 h is `five_hour`, from 6 days
+    is `week`, any other is ignored. Only when `auth.json` has a ChatGPT token and `curl` fails
+    with a network error (exit 6, 7, 28, 35, 52, 56, or a timeout) does the read fall back to the
+    last line with `rate_limits` of the newest `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*.jsonl`
+    (`primary`/`secondary`: `used_percent`, `window_minutes` up to 360 is `five_hour`, from 8640
+    is `week`, `resets_at`); an HTTP answer never falls back. Texts: `no Codex login found: log
+    in with codex` (no file, bad JSON or no token), `Codex uses an API key: no plan usage to
+    read` (`auth_mode` `apikey`, or `OPENAI_API_KEY` set and no token).
+  - Gemini: `~/.gemini/oauth_creds.json` (`access_token`, `expiry_date` in ms) and
+    `~/.gemini/settings.json` (`security.auth.selectedType`; any value but `oauth-personal` is the
+    API-key text, a missing one tries the OAuth file). `POST
+    https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota` with body
+    `{"project":"<id>"}` and headers `Authorization: Bearer`, `Content-Type: application/json`,
+    `User-Agent: GeminiCLI`. The project is `$GOOGLE_CLOUD_PROJECT`, else
+    `$GOOGLE_CLOUD_PROJECT_ID` (an all-digit value is ignored), else `cloudaicompanionProject` of
+    `POST ...:loadCodeAssist` (body `{"metadata":{"ideType":"IDE_UNSPECIFIED","platform":
+    "PLATFORM_UNSPECIFIED","pluginType":"GEMINI"}}`), kept in memory after the first good answer.
+    The bucket of `buckets[]` is the worker model's `modelId`, else `gemini-2.5-pro`, else the one
+    with the lowest `remainingFraction`; `day.pct` is `100 x (1 - remainingFraction)` and
+    `day.resets_at` is its `resetTime`. Texts: `no Gemini login found: log in with gemini`, `the
+    Gemini login has expired; it renews the next time gemini runs` (`expiry_date` at or before
+    now, no request made), `Gemini uses an API key: no quota to read`, `no Gemini Code Assist
+    project found: run gemini once`.
+  - Both parsers answer `unexpected usage answer` for a body that is not a JSON object and
+    `no usage in the answer` when no window can be read.
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
   `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a
@@ -641,11 +699,13 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer; else `se workspace list --json`, the item of the project with `project_id ==
      <se_project>` and `worktree == <name>`: its `path` and `branch`. The list is read up to 3
      times, 1 s apart.
-   - Launch (step two): `se layout run tabs --worktree <path> --provider claude [--model <model>] --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). Kanbot: the model comes from the card's size when the card is claimed (`KANBAN_WORKER_MODELS`, A.1.1: S haiku, M sonnet, L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else no `--model`, so the provider's default. When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused: first registered again with `se worktree open <path> --label "<label>" --json` (A.4), since sync may have closed it (its files are kept), then launched. Only a reused worktree is opened: a fresh one is not (`se workspace list` does not say whether a reused one is closed, so it is always opened). A transient open failure is tried again like a transient launch failure (below: after 5, 10 and 20 s, stopped when the card leaves `analyst` or the autopilot is turned off or paused). A failed open (any other error at once, a transient one after 4 tries, then `<error>` ends with ` (4 tries)`; an open Kanbot killed at its timeout is not run again) is a launch failure: the card blocks with `worktree <path> was created but the worker did not start: se worktree open failed (<code>): <error>` (below), and no agent is started in it. A launch failure blocks the card (below) and ends the pass.
+   - Launch (step two): `se layout run tabs --worktree <path> --provider <provider> [--model <model>] --label "<label>" --prompt "<brief text>" --output json` (`--from-file` of `layout run` takes a JSON-lines layout). A running worker keeps the CLI stored on its row: changing the setting only affects workers started later. Kanbot: `--provider` and `--model` come from the `worker_provider` and `worker_model` settings (A.2.11; no row = `claude`), read when the card is claimed; the setting's model wins for every CLI, and only Claude without one follows the card's size when the card is claimed (`KANBAN_WORKER_MODELS`, A.1.1: S haiku, M sonnet, L and XL opus); a card not sized yet gets `KANBAN_WORKER_MODEL`, else no `--model`, so the provider's default. When step one fails (not a refusal) and `se workspace list` already holds the worktree `<name>` of that project, it is reused: first registered again with `se worktree open <path> --label "<label>" --json` (A.4), since sync may have closed it (its files are kept), then launched. Only a reused worktree is opened: a fresh one is not (`se workspace list` does not say whether a reused one is closed, so it is always opened). A transient open failure is tried again like a transient launch failure (below: after 5, 10 and 20 s, stopped when the card leaves `analyst` or the autopilot is turned off or paused). A failed open (any other error at once, a transient one after 4 tries, then `<error>` ends with ` (4 tries)`; an open Kanbot killed at its timeout is not run again) is a launch failure: the card blocks with `worktree <path> was created but the worker did not start: se worktree open failed (<code>): <error>` (below), and no agent is started in it. A launch failure blocks the card (below) and ends the pass; its row keeps the CLI and the model (`provider`, `model`), so a comment wake of that blocked card relaunches on the same CLI.
    - On success: store the worktree path, the `stable_target_id` of the launch answer, the
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
      and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
-     model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
+     model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`;
+     a worker on another CLI than Claude adds its name after the label:
+     `(label "<label>", Codex, model <model>)`.
    - On a recoverable failure of step one (the classifier of A.4: a network blip, an API
      outage, a usage limit, so `could not configure socket` and the other transient `se` texts):
      the card moves `analyst -> approved` and the row is deleted, with no `could not start a
@@ -710,7 +770,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      card waits on the `start` row of the `recovery` table (B.1.1); a block that has no row yet
      (made before this existed, or by a 3rd strike) gets one at the block's time, with the first
      `next_at` 5 min after it. When `next_at` has passed (or is empty), and for a usage limit
-     only while the usage hold of A.1.6 is lifted, the card moves `blocked -> approved` (it must
+     only while the usage hold of A.1.6 on the worker setting's CLI (the one the retry starts
+     on) is lifted, the card moves `blocked -> approved` (it must
      still be `blocked`) as `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
      try (`tries` + 1, `next_at` empty), in one transaction. The same run's queue then starts
      it like any Approved card; a worktree the half-started try left is reused (step 4, launch),
@@ -723,7 +784,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      worker starts (the row is deleted).
    - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
      looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
-     the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
+     the card's own worker (the actor is exactly `<the worker's CLI>:<the card id>`, e.g.
+     `claude:T-12`, `codex:T-12`) from `analyst` or
      `in_progress`.
      The classifier's strict form (A.4, `classify_strict`: only the lines in a machine
      format, so worker prose like `tests failed after a timeout` or `the build could not
@@ -745,10 +807,12 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      episode: the id changes, `tries` is kept and `next_at` follows the longer back-off (10
      min after a first try), with no second waiting comment. With a longer gap it starts a
      new episode. When `next_at` has passed, and for a usage limit only while the usage hold
-     is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
+     of the CLI its worker row runs on is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
      `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
      try and sets `pending`, in one transaction. A card moves only when a start would be
-     allowed (the caps, the held slots and the load or usage hold of A.1.6). Until the sync
+     allowed (the caps, the held slots, the load hold and, for the CLI its worker row runs on,
+     the usage hold of A.1.6 and the refusal hold of step 4; the worker setting's CLI does
+     not hold it). Until the sync
      re-opens a moved card's worker, that row counts as running in every cap check (this
      sweep, this run's queue and any later run, step 4 "Claim"), so N due blocks with one free
      slot give one move and no Approved card takes a returning worker's slot. The sync then re-opens the worker (A.1.6,
@@ -772,11 +836,26 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      without a comment (the claim comment stays in its history). No other card is touched and
      nothing is put in back-off. While `se` refuses, each pass costs one claim and one move
      back, so two history rows.
+   - If the launch (step two) fails because the CLI of the worker settings is off or missing in
+     super.engineering (`<error>` contains `is not enabled for this workspace` or `is not
+     installed`, e.g. `provider 'gemini' is not enabled for this workspace
+     (validation_failed)`): handled like the refusal above (the pass stops, the card goes back
+     to `approved`, no comment), but `last_error` is `{Name} is not enabled in
+     super.engineering: install it and turn it on there, or pick another worker agent in
+     Settings` (`{Name}`: `Claude Code`, `Codex` or `Gemini CLI`, from the provider of the refused launch).
+     `<error>` must name the provider (`provider '<p>'`): another tool's `is not installed` is
+     not a provider refusal. The refused CLI is then held in memory for 10 minutes (a
+     restart forgets it): while it holds, the dispatcher claims no card and creates no worktree
+     (forced starts excepted, like any hold), and the run's result and `last_error` carry the
+     `{Name} is not enabled in super.engineering: ...` text (the hold of the load or of the
+     usage gate, when one is on, takes the result line instead). The refused card's own
+     back-off and in-a-row failure count are not touched. After the 10 minutes the next pass
+     tries one card again. The worktree of that try is kept and reused by the next one.
 5. **Gone and dead workers.** Only running workers whose card is still in `analyst` or
    `in_progress` are considered.
    - **Resume.** A worker whose agent is gone (`gone_since` set) and whose worktree is still a
      directory on disk gets a new agent in the same worktree: `se layout run tabs --worktree
-     <wt> --provider claude [--model <row model>] --label "<row label>" --prompt "<resume
+     <wt> --provider <row provider> [--model <row model>] --label "<row label>" --prompt "<resume
      prompt>" --output json`, on the model the row was launched with.
      The prompt says the earlier agent was lost, points to the card and its history
      (`<board>/api/tasks/<card>`) and `git log`, then appends the brief from
@@ -841,8 +920,9 @@ id order. Writes use the actor `autopilot`.
   takes it over) gets the `💬 noted, no worker woken: <why>` note and its comments are
   forgotten; a card now in Approved forgets them (its brief
   carries them).
-- Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load or
-  usage hold (its text without `held: `), the caps and the hold rule (`worker caps full
+- Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load
+  hold, or the usage or refusal hold (step 4) of the CLI the worker runs on: a released
+  worker's own CLI, the worker setting's for a new one (its text without `held: `), the caps and the hold rule (`worker caps full
   (<refusal>)`), or, for a new worker, a project no super.engineering workspace holds (`its
   project cannot start workers: no super.engineering project or workspace`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
   once one can run` and memo `waiting_note=<why>`; later runs say nothing until the comments go
@@ -856,7 +936,7 @@ id order. Writes use the actor `autopilot`.
   after you stopped (it was in <Column>; it is back in In progress). When you are done, move the
   card on as your brief says.\n\nMessage from the human (via the board): <text>`; with no agent
   (or a send that answers `not_found`), a new session starts in the same worktree and branch:
-  `se layout run tabs --worktree <wt> --provider claude [--model <row model>] --label "<row
+  `se layout run tabs --worktree <wt> --provider <row provider> [--model <row model>] --label "<row
   label>" --prompt <prompt> --output json`, the prompt saying the card is picked up again
   because of a comment, pointing to `kanban_get` / `<board>/api/tasks/<T-1>` and `git log`,
   then the brief from `<data dir>/briefs/<card>.md`, then the message; the row's `target`
@@ -919,9 +999,14 @@ newest one always, cut with `…` when it alone is longer), `<target>` (repo tar
 parts come from variables, not constants:
 - the worker commits with `<KANBAN_GIT_NAME>` and `<KANBAN_GIT_EMAIL>` (the commit-identity line
   is omitted when either is unset)
-- the co-author line is `Co-Authored-By: <KANBAN_COAUTHOR>`
+- the co-author line is `Co-Authored-By: <KANBAN_COAUTHOR>` (Codex and Gemini workers: left out
+  unless `KANBAN_COAUTHOR` is set)
+- the PR body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`
+  (Codex: `🤖 Generated with Codex`; Gemini: `🤖 Generated with Gemini CLI`)
+- the brief says "the repo's CLAUDE.md or AGENTS.md" wherever it names the repo's agent docs
 - `GH_TOKEN=$(gh auth token --user <KANBAN_GH_USER>)`
-- the worker sends `X-Kanban-Actor: claude:<T-012>`, moves analyst->in_progress, links the PR,
+- the worker sends `X-Kanban-Actor: <cli>:<T-012>` (`claude`, `codex` or `gemini`, the CLI the
+  worker was started on, A.2.11), moves analyst->in_progress, links the PR,
   moves in_progress->testing, blocks on failure, and ends its turn with `QUESTION FOR HUMAN:`
   when it needs a human.
 
@@ -1083,7 +1168,7 @@ parts come from variables, not constants:
 - `command_runs` is reset (DELETE rows for the task) when a card moves out of `blocked` by a
   non-machine actor or (Kanbot) by an interactive agent session, actor exactly `claude` (the MCP
   default when `KANBAN_ACTOR` is unset): such a session acts on a person's request, as when an
-  owner asks Claude to fix and unblock a card. Workers (`claude:T-…`, `codex*`), `agent:*` and
+  owner asks Claude to fix and unblock a card. Workers (`claude:T-…`, `codex*`, `gemini*`), `agent:*` and
   the other machine actors never reset it, so nothing automatic can loop the review. Kanbot
   `resets_review_budget`; agent-kanban reset only for non-machine actors. Also reset (Kanbot)
   when a person clicks Review & merge on a card with no job queued or running: in the submit
@@ -1653,6 +1738,8 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 | `fix_provider` | `claude`, `codex`, `gemini` | `claude` |
 | `fix_model` | free text, up to 200 chars | empty |
 | `review_fallback` | `stop`, `fixer` | `stop` |
+| `worker_provider` | `claude`, `codex`, `gemini`: the agent CLI that runs workers (T-611) | `claude` |
+| `worker_model` | free text, up to 200 chars, not starting with `-` and without whitespace or control characters (400 `worker_model must not start with - or contain spaces or control characters`, the filter of `KANBAN_WORKER_MODELS`) | empty: Claude's size table (A.1.8) for Claude, the CLI's default for the others |
 | `review_followup_status` | `backlog`, `approved`: the column of a follow-up card (A.2.3, T-561) | `backlog` |
 | `groq_api_key`, `nvidia_api_key` | write-only, up to 500 chars; empty clears | none |
 
@@ -1660,7 +1747,7 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   ignored when read. Default models: Groq `openai/gpt-oss-120b`, NVIDIA
   `meta/llama-3.3-70b-instruct`; Claude's is `KANBAN_REVIEW_MODEL` when set; the Codex and
   Gemini CLIs pick their own.
-- `GET /api/settings/review` -> `{reviewer, reviewer_model, fixer, fixer_model, fallback,
+- `GET /api/settings/review` -> `{reviewer, reviewer_model, fixer, fixer_model, worker, worker_model, fallback,
   followup_status, keys: {groq: bool, nvidia: bool}, providers: [{id, name, kind: "agent"|"api", default_model,
   models: [str]}]}`; `providers` lists the five in the order claude, codex, gemini, groq, nvidia
   (`name`: Claude, Codex, Gemini, Groq, NVIDIA; `models` are suggestions, any name is accepted).
@@ -1670,13 +1757,14 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   A key is never returned: `keys.<p>` is true when the board stores one or the server's own
   `GROQ_API_KEY` / `NVIDIA_API_KEY` is set.
 - `PATCH /api/settings/review`: any of `reviewer`, `reviewer_model`, `fixer`, `fixer_model`,
-  `fallback`, `followup_status`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields ->
+  `worker`, `worker_model`, `fallback`, `followup_status`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields ->
   422); values are trimmed; one write, the response is the GET shape. 400: `reviewer must be
-  claude, codex, gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `fallback
+  claude, codex, gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `worker must be claude, codex or gemini`; `fallback
   must be stop or fixer`; `followup_status must be backlog or approved`; `model is longer than 200 characters`; `API key is longer than 500 characters`;
   `API key must not contain spaces, quotes or control characters` (a key is written into a curl
   config file, where a newline would add an option). Provider, fallback and follow-up values:
-  any case. The Settings dialog shows the follow-up column as `Findings still open at merge`:
+  any case. A `worker` that differs from the stored one clears `worker_model` unless the
+  same request sets it; the same worker keeps it. The Settings dialog shows the follow-up column as `Findings still open at merge`:
   `File a follow-up card in Backlog` | `in Approved`. The board reads it when it files the card;
   no job variable carries it.
 - The queue starts `kanbot review` with `KANBAN_REVIEWER` (this run's reviewer, else the setting),
@@ -1812,24 +1900,26 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 Read-only, no subprocess. Reads the `workers` table, the store and the job queue.
 - `running_slots`: task id -> `{project_id,title,label,branch,worktree(basename),started}` for
   running workers whose card exists in THAT project and status not in {done, uat, cancelled}.
-- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null, "usage":{...}}`.
+- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool,provider:claude|codex|gemini}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null, "usage":{...}}`.
+  `provider` (T-611) is the CLI the worker runs on, `claude` for a row without one.
   There is no `main` field. `hold` (Kanbot) is the load hold of A.1.6 as last seen, shown only
   when it was looked at in the last 150 s; `text` is the dispatcher's wording (`held: load 75.0 > 20`).
   `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
   the board as looking): `{"five_hour":{"pct","resets_at"}|null,"week":{"pct","resets_at"}|null,
   "hold":text|null,"cap":{"cap","of","projected","text"}|null,"forecast":{...}|null,"error":text|null,
-  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace","auto"}}`; `pct` and `projected` have one
+  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace","auto"},
+  "day":{"pct","resets_at"}|null,"provider":"claude"|"codex"|"gemini","providers":[...]}`; `pct` and `projected` have one
   decimal, `pct` is 0 once `resets_at` passed. `cap` is set only while the agent cap is below
   the ceiling (`max_workers_total`, or `auto_agents_max` while auto agents are on, when `cap` is
   always set and `of` is that ceiling); `projected` is the forecast at the reset of the window
   that sets it. `limits.pace` is true while auto agents are on; `limits.auto` (T-623) is
   `auto_agents`.
-  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
+  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"day":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
   "estimated":bool,"auto":bool,"readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
   `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
   target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
   agent cap (null while `usage_pace` is off), `of` the ceiling, `bound` the window whose budget is below
-  the ceiling (the tighter one), `estimated` true once a per-agent rate is known, that is once a
+  the ceiling (the tighter one: `5-hour`, `weekly` or `daily`), `estimated` true once a per-agent rate is known, that is once a
   board agent has run (T-596; until then `cap` is `of` by default, not an estimate, or the start
   value with auto agents; `cap` may also fall back to that default right after a 5-hour reset,
   with `estimated` still true, when neither window has an estimate yet: the week window usually
@@ -1838,6 +1928,10 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
   good read) stay.
+  `usage` (T-611) is the gate of the worker agent: `provider` names it (`claude` by default),
+  `day` is the daily window (Gemini; null for Claude and Codex), and `providers` lists the same
+  object, each with its own `provider`, for every other CLI in use (the reviewer, the fixer, the
+  CLIs of running workers); `[]` when only the worker agent's CLI is in use.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
     state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
     error), and not stale. Workers sorted needs-me first, then `started`.
@@ -1847,8 +1941,11 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   publish live `agent` and `maybe_auto_review`); delete via `DELETE`. Per-project `needs_me`
   counts (state question/approval, card not archived, updated_at within 300 s) feed the project
   list.
-- `GET /api/tasks/{id}` adds `worker` (from running_slots). The board endpoint also attaches
-  `agent` + `worker` per card.
+- `GET /api/tasks/{id}` adds `worker` (from running_slots): `{started, branch, worktree,
+  provider}` (T-611: `provider` is `claude`, `codex` or `gemini`; `claude` for a row without
+  one). The board endpoint also attaches `agent` + `worker` per card. A card whose worker is
+  not on Claude shows a `chip--cli` chip with the CLI name before its elapsed chip, and the
+  card's Worker section a `CLI` row; a Claude worker's markup is unchanged.
 
 ### A.3.2 `GET /ws` WebSocket
 - Push-only, no data in messages; clients reload via REST. First message `{"type":"hello"}`.
@@ -1930,6 +2027,9 @@ Read-only, no subprocess, no stored state.
   `total > entries.len()`. `partial` is true when a file was not read back to its start: `total`,
   `sessions` and their order then cover only the part read. The modal's summary then reads `last
   N entries shown, older ones not counted`.
+- Other CLIs (T-611): for a worker whose row `provider` is `codex` or `gemini` the answer is 200
+  with the same shape, no entries (`total` 0, `partial` false), and `"note": "The worker log is
+  available for Claude Code workers only."`; no transcript is read. A Claude answer has no `note`.
 
 ## A.4 External command cheat sheet (exact)
 - `se agents list --worktree <path> --output json` -> `response.agents[]` fields: `label`,
@@ -1949,7 +2049,7 @@ Read-only, no subprocess, no stored state.
   entry: `project_id`, `blank_worktree_creation` and `items[]` (with `worktree`, `path`,
   `branch`); the workspace id is the `id` of the `workspaces[]` entry.
 - `se worktree create --workspace <ws_id> --project <se_project_id> --label "<card> <title>" --worktree-name <name> --background --json` (exact blank mode, allowed from an external process).
-- `se layout run tabs --worktree <path> --provider claude --label "<card> <title>" --prompt "<brief text>" --output json` (starts the agent in an existing worktree).
+- `se layout run tabs --worktree <path> --provider <provider> --label "<card> <title>" --prompt "<brief text>" --output json` (starts the agent in an existing worktree).
 - gh: `gh auth token --user <u>` (review uses `-u`); `gh pr view <url> --json
   number,state,statusCheckRollup`; `gh pr view <url> --json state`; `gh pr list --head <branch>
   --json url --limit 1`; `gh pr checks <url> --json name,state,bucket,link`; `gh pr view <url> --json
@@ -2160,8 +2260,8 @@ counter is global across projects.
   `automation_paused`=0 (A.1.1), `auto_update`=0, `auto_agents`=0 and `auto_agents_max`=8
   (Kanbot). Stored as text ints; rows not in the table fall back to the
   defaults; update is an upsert.
-- MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
-  `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
+- MACHINE_ACTORS = {automation, claude, codex, gemini, plan-import, maintenance, inbox, autopilot};
+  `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`, `gemini`.
   Kanbot `resets_review_budget` = not a machine actor OR lowercase-trim equals `claude` (A.2.2).
 
 ### B.1.5 Transition rules (there are NO enforced transition rules in the store)
@@ -2630,8 +2730,8 @@ immediately).
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
 | Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, auto-refill switch and its minimum (1..50, default 5; a new project sends them in the second PATCH only when not off/5), plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
-| Settings modal | Kanbot: grouped in titled sections, Appearance (profile, dictation language), Agents, Review (reviewer, fixer, fallback, API keys), Usage, Autopilot, Phone access and Maintenance (snapshot, update, auto_update); agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; (T-623) the Agents section starts with the checkbox auto_agents "Auto agents: set the number of agents from the usage forecast" and, shown only while it is ticked, auto_agents_max "Agents at most (auto)" (1..50, a refused value is the toast `Auto agents: a whole number from 1 to 50`); while it is ticked the fields max_workers_total, max_workers_per_project and usage_pace are hidden, their values kept and still saved as they are; the switches are sent as booleans; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; under the hint `N merged change(s) not running` while `behind` > 0, and the checkbox auto_update "Update automatically when idle" (saved at once, a refused save puts it back with an error toast); Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
-| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`, T-596): the drawer starts with a `Claude usage` section of one meter per window present (`5-hour window`, then `Week`): a title row with `resets HH:MM` (local time; a reset more than 24 h away shows the weekday); a bar from 0 to 100 % with the used part, a hatched part from it to the forecast at the reset (`forecast.<window>.at_reset`, capped at 100 %; none without a forecast of that window) and, while that window's hold setting (`limits.hold_5h`, `limits.hold_week`) is on, a tick labelled `hold N%`; under it `32% now → 39% at reset` (`→ …` left out without a forecast) and a status with a colored dot: `held until HH:MM` (used >= the hold, red), `hits the hold at HH:MM` (`hold_at` set, amber), `stays under the hold` (green, with a forecast), none while the hold is off; (T-636, `usage-chart.js`) under the 5-hour meter, with two or more `forecast.readings` inside the window (its reset minus 5 h to its reset), a line chart of them (x: the window, whole local hours as `HH:00` ticks; y: 0 to 100 %) in the meter's color with a dot on the latest reading, and a dashed `Even pace` line from 0 % at the window start to the hold target at the reset (`forecast.five_hour.hold`, else `limits.hold_5h`, 100 while that hold is off); hovering a reading shows a crosshair and `HH:MM · N%`; under the meters the pacing line `Pacing: 3 of 4 agents may run · 5-hour burn 14%/h` (the burn whole from 10 %/h, else one decimal), `Pacing: no estimate yet (no board agent has run since Kanbot started)` while `forecast.estimated` is false, (T-623) `Auto: 6 of 8 agents may run` instead of `Pacing: …` while `forecast.auto` is true and an estimate exists, no pacing part while `usage_pace` is off (`cap` null), no burn part without a 5-hour forecast. With neither window the drawer shows `Claude usage unknown: <error>` instead (the Settings modal's usage line). While `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
+| Settings modal | Kanbot: grouped in titled sections, Appearance (profile, dictation language), Agents, Workers (worker CLI select: `Claude Code`, `Codex`, `Gemini CLI`, whatever names the server sends; model input; a hint `New workers start on <CLI>. Running workers keep theirs.` and the line `Install the CLI, log in to it and turn it on in super.engineering first.`), Review (reviewer, fixer, fallback, API keys), Usage, Autopilot, Phone access and Maintenance (snapshot, update, auto_update); agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; (T-623) the Agents section starts with the checkbox auto_agents "Auto agents: set the number of agents from the usage forecast" and, shown only while it is ticked, auto_agents_max "Agents at most (auto)" (1..50, a refused value is the toast `Auto agents: a whole number from 1 to 50`); while it is ticked the fields max_workers_total, max_workers_per_project and usage_pace are hidden, their values kept and still saved as they are; the switches are sent as booleans; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; under the hint `N merged change(s) not running` while `behind` > 0, and the checkbox auto_update "Update automatically when idle" (saved at once, a refused save puts it back with an error toast); Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`, T-596): the drawer starts with one `<CLI> usage` section per CLI in use (the worker's CLI first, then the reviewer's and fixer's: `Claude usage`, `Codex usage`, `Gemini CLI usage`), each with one meter per window present (`5-hour window`, then `Week`; `Today` for Gemini CLI's daily window): a title row with `resets HH:MM` (local time; a reset more than 24 h away shows the weekday); a bar from 0 to 100 % with the used part, a hatched part from it to the forecast at the reset (`forecast.<window>.at_reset`, capped at 100 %; none without a forecast of that window) and, while that window's hold setting (`limits.hold_5h`, `limits.hold_week`) is on, a tick labelled `hold N%`; under it `32% now → 39% at reset` (`→ …` left out without a forecast) and a status with a colored dot: `held until HH:MM` (used >= the hold, red), `hits the hold at HH:MM` (`hold_at` set, amber), `stays under the hold` (green, with a forecast), none while the hold is off; (T-636, `usage-chart.js`) under the 5-hour meter, with two or more `forecast.readings` inside the window (its reset minus 5 h to its reset), a line chart of them (x: the window, whole local hours as `HH:00` ticks; y: 0 to 100 %) in the meter's color with a dot on the latest reading, and a dashed `Even pace` line from 0 % at the window start to the hold target at the reset (`forecast.five_hour.hold`, else `limits.hold_5h`, 100 while that hold is off); hovering a reading shows a crosshair and `HH:MM · N%`; under the meters the pacing line `Pacing: 3 of 4 agents may run · 5-hour burn 14%/h` (the burn whole from 10 %/h, else one decimal), `Pacing: no estimate yet (no board agent has run since Kanbot started)` while `forecast.estimated` is false, (T-623) `Auto: 6 of 8 agents may run` instead of `Pacing: …` while `forecast.auto` is true and an estimate exists, no pacing part while `usage_pace` is off (`cap` null), no burn part without a 5-hour forecast. With neither window the drawer shows `<CLI> usage unknown: <error>` instead (the Settings modal's usage line). While `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl; Kanbot: a "Review tokens by card, last 24 h" table from `review_tokens` (card id linking to `/t/{id}` and title, calls, in, out, cache, cost or `—`; `No review calls in the last 24 h` when empty), whatever the period | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot; Kanbot: a button `N merged change(s) not running — Update` while `behind` > 0 (read on load, then every 5 min; hidden when 0 or unknown), a click opens Settings | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause; GET /api/system/update |
 | Live | WebSocket /ws (B.2.5) | GET /ws |

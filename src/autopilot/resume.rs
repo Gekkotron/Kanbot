@@ -144,7 +144,10 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     let answer_ids = question.map(|q| q.1).unwrap_or_default();
     // The same model as the lost agent: the card was started on it.
     let model = w.model.as_deref();
-    let answer = match ctx.launcher().launch(wt, model, &w.label, &text) {
+    let answer = match ctx
+        .launcher()
+        .launch(wt, w.provider(), model, &w.label, &text)
+    {
         Ok(a) => a,
         Err(e) if is_refusal(&e) => return Err(e),
         Err(e) => {

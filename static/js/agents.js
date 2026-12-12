@@ -4,7 +4,8 @@ import { catchUpBoard } from "./board.js";
 import { $, $$, state, api, toast, refreshErrors, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit, trapFocus, releaseFocus } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
-import { usageLine, usageNotice, usageMeters, pacingLine } from "./usage.js";
+import { workerCliLabel } from "./worker-settings.js";
+import { usageNotice, usageBlocks } from "./usage.js";
 
 // ----------------------------------------------------------- Agents panel
 
@@ -54,15 +55,7 @@ export function renderAgentsPanel(data) {
   }
   const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   const parts = [];
-  const meters = usageMeters(data.usage);
-  if (meters) {
-    const pace = pacingLine(data.usage);
-    parts.push(`<section class="agents__sec agents__usage"><h3>Claude usage</h3>${meters}` +
-      (pace ? `<div class="usage-pacing">${escapeHTML(pace).replace(/5-hour burn \S+$/, (b) => `<span class="usage-pacing__burn">${b}</span>`)}</div>` : "") + `</section>`);
-  } else {
-    const line = usageLine(data.usage);
-    if (line) parts.push(`<div class="agents__usage">${escapeHTML(line)}</div>`);
-  }
+  parts.push(usageBlocks(data.usage));
   const notice = holdNotice(data.hold);
   if (notice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(notice)}</div>`);
   const unotice = usageNotice(data.usage);
@@ -74,10 +67,12 @@ export function renderAgentsPanel(data) {
     const icon = a.state && AGENT_ICON[a.state] ? `<span class="chip chip--agent chip--agent-${escapeHTML(a.state)}${w.stale ? " is-stale" : ""}" title="${escapeHTML(a.state)}">${AGENT_ICON[a.state]}</span>` : "";
     const pr = a.pr_number != null && CI_ICON[a.ci] ? `<span class="chip chip--pr chip--pr-${escapeHTML(a.ci)}" title="PR #${escapeHTML(String(a.pr_number))} \u00b7 CI ${escapeHTML(a.ci)}">#${escapeHTML(String(a.pr_number))} ${CI_ICON[a.ci]}</span>` : "";
     const q = a.state === "question" && a.detail ? `<div class="agents__question">${escapeHTML(a.detail.split("\n")[0])}</div>` : "";
+    const cli = workerCliLabel(w);
+    const cliChip = cli ? `<span class="agents__muted">${escapeHTML(cli)}</span> ` : "";
     const el = w.started ? `<span class="agents__muted" data-started="${escapeHTML(w.started)}">${escapeHTML(elapsedLong(w.started))}</span>` : "";
     return `<div${agentsRowAttrs(w.project_id, w.task_id)}><div class="agents__line">
       <span class="agents__muted">${escapeHTML(w.project_name || "")}</span> \u00b7 <strong>${escapeHTML(w.task_id)}</strong> \u00b7 ${escapeHTML(w.title || "")}
-      ${icon} ${el} ${pr}</div>${q}</div>`;
+      ${icon} ${cliChip}${el} ${pr}</div>${q}</div>`;
   }).join("") : `<div class="agents__empty">No worker running</div>`) + `</section>`);
 
   const js = data.jobs || [];

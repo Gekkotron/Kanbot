@@ -11,13 +11,17 @@ use super::brief::write as write_brief;
 use super::caps::{Candidate, Caps, Refusal, check_claim, held_slots};
 use super::discover::ProjectInfo;
 use super::launch::{LaunchError, launch};
+use super::model::worker_model;
 use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 #[cfg(test)]
 use crate::domain::worker::WorkerState;
+use crate::ext::se::provider_refusal;
+use crate::store::settings;
 use crate::store::workers::NewWorker;
 use crate::store::{Result, task_ops, tasks, worker_ops, workers};
 
@@ -46,7 +50,7 @@ pub enum Start {
     Blocked(String),
     /// `se` refuses or is unavailable. The card went back to Approved without a comment and
     /// the pass must stop.
-    SeRefused(String),
+    SeRefused(String, Provider),
     /// The worktree exists but the agent did not start: the card was blocked. The launch is
     /// the same for every card, so the pass must stop.
     HalfStarted(String),
@@ -285,18 +289,33 @@ fn start(
         .store
         .read(|c| tasks::get_required(c, &ctx.att_dir, card_id, Some(0)))
         .map_err(es);
-    // The model follows the card's size (A.1.8): small cards do not need a large model.
-    let model = card
+    // The CLI and its model are the worker settings; Claude without a model follows the
+    // card's size (A.1.8): small cards do not need a large model.
+    let setting = ctx
+        .store
+        .read(settings::worker_settings)
+        .map_err(|e| tracing::warn!("dispatch: {card_id}: worker settings unreadable: {e}"))
+        .unwrap_or_default();
+    let provider = setting.provider;
+    let by_size = card
         .as_ref()
         .ok()
-        .and_then(|c| ctx.cfg.worker_models.for_size(&c.size))
-        .map(str::to_string);
+        .and_then(|c| ctx.cfg.worker_models.for_size(&c.size));
+    let model = worker_model(provider, setting.model(), by_size);
     let launched = card
-        .and_then(|card| write_brief(ctx, project, &card))
+        .and_then(|card| write_brief(ctx, project, &card, provider))
         .map_err(LaunchError::Create)
         .and_then(|brief| {
             let names = (card_id, short.as_str());
-            launch(ctx, project, names, &label, model.as_deref(), &brief)
+            launch(
+                ctx,
+                project,
+                names,
+                &label,
+                provider,
+                model.as_deref(),
+                &brief,
+            )
         });
     match launched {
         Ok(l) => {
@@ -305,15 +324,27 @@ fn start(
                 "dispatch: {card_id}: worker started in worktree {}",
                 basename(&l.worktree)
             );
-            record_started(ctx, card_id, row_id, &label, model.as_deref(), l);
+            record_started(ctx, card_id, row_id, &label, provider, model.as_deref(), l);
             Start::Started(label)
         }
         Err(LaunchError::Create(e)) => start_failed(ctx, card_id, from.status, row_id, e, now),
         Err(LaunchError::Refused(e)) => {
             abandon(ctx, card_id, from.status, row_id, None, None);
-            Start::SeRefused(e)
+            // No card can start on that CLI until it is fixed: hold every start on it.
+            if provider_refusal(&e) {
+                ctx.provider_holds.set(provider, now);
+            }
+            Start::SeRefused(e, provider)
         }
         Err(LaunchError::Launch { worktree, error }) => {
+            // The row keeps the CLI and the model it was started on, so a comment wake of
+            // the blocked card relaunches there.
+            let stored = ctx
+                .store
+                .write(|tx| worker_ops::set_agent(tx, row_id, provider, model.as_deref()));
+            if let Err(e) = stored {
+                tracing::warn!("dispatch: {card_id}: worker CLI not recorded: {e}");
+            }
             block_half_started(ctx, card_id, row_id, &label, &worktree, &error, now)
         }
     }
@@ -328,3 +359,6 @@ mod retry_tests;
 #[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "start_worker_tests.rs"]
+mod worker_tests;

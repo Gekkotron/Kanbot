@@ -18,6 +18,7 @@ use crate::domain::comment_route::{
     Autopilot, CardFacts, Route, STARTED, for_a_person, moves_back, noted, queued, route,
     woken_busy, woken_launched, woken_sent,
 };
+use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
 use crate::ext::se::{is_refusal, is_unreachable};
@@ -56,8 +57,10 @@ impl Wakes {
 pub struct Gates<'a> {
     pub caps: &'a Caps,
     pub high: &'a [String],
-    /// The load or usage hold's text, while one holds.
-    pub hold: Option<&'a str>,
+    /// What holds the workers of a CLI (the load, its usage, its refusal), as its text.
+    pub hold: &'a dyn Fn(Provider) -> Option<String>,
+    /// The CLI new workers start on (the worker setting); a released worker wakes on its own.
+    pub starts_on: Provider,
 }
 
 enum Outcome {
@@ -207,18 +210,24 @@ fn wake_card(
         let reason = format!("its project cannot start workers: {p}");
         return wait(ctx, card_id, noted_before, &reason);
     }
-    if let Some(hold) = gates.hold {
-        let reason = hold.strip_prefix("held: ").unwrap_or(hold);
-        return wait(ctx, card_id, noted_before, reason);
+    let on_disk = current.filter(|w| w.worktree.as_deref().is_some_and(|p| Path::new(p).is_dir()));
+    // A released worker wakes on its own CLI; a new one starts on the worker setting's.
+    let cli = on_disk.as_ref().map_or(gates.starts_on, |w| w.provider());
+    if let Some(hold) = held(gates, cli) {
+        return wait(ctx, card_id, noted_before, &hold);
     }
     if ctx.backoff.skip(card_id) {
         return Ok(Outcome::Nothing);
     }
-    let on_disk = current.filter(|w| w.worktree.as_deref().is_some_and(|p| Path::new(p).is_dir()));
     match on_disk {
         Some(w) => wake_worker(ctx, gates, project, &card, &w, &pending, noted_before),
         None => start_new(ctx, gates, project, &card, &pending, noted_before),
     }
+}
+
+/// Why the workers of `cli` wait now, if they do, without the `held: ` of the status line.
+fn held(gates: &Gates, cli: Provider) -> Option<String> {
+    (gates.hold)(cli).map(|h| h.strip_prefix("held: ").map_or(h.clone(), str::to_string))
 }
 
 /// The comments as one text, and their ids.
@@ -277,8 +286,12 @@ fn wake_worker(
                 tracing::warn!("dispatch: {}: comment wake waits for se: {e}", card.id);
                 return Ok(Outcome::Nothing);
             }
-            // The worker cannot be reached in its worktree: a new one takes the comment.
+            // The worker cannot be reached in its worktree: a new one takes the comment, on
+            // the worker setting's CLI, once nothing holds that CLI.
             tracing::warn!("dispatch: {}: cannot wake the worker: {e}", card.id);
+            if let Some(hold) = held(gates, gates.starts_on) {
+                return wait(ctx, &card.id, noted_before, &hold);
+            }
             start_new(ctx, gates, project, card, pending, noted_before)
         }
     }
@@ -386,7 +399,7 @@ fn start_new(
             tracing::info!("dispatch: {}: comment start skipped ({why})", card.id);
             Ok(Outcome::Nothing)
         }
-        Start::SeRefused(e) => Ok(Outcome::SeRefused(e)),
+        Start::SeRefused(e, _) => Ok(Outcome::SeRefused(e)),
         // Back where it was, in the back-off: tried again after it.
         Start::Failed(e) => Ok(Outcome::Failed(e)),
         // Blocked with the reason: a person takes it from there.

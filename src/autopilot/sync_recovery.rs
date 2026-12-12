@@ -54,9 +54,10 @@ pub(super) fn fill(ctx: &Ctx, snap: &mut Snapshot) -> Result<(), String> {
         snap.usage = UsageView {
             resets_at: ctx
                 .usage
+                .claude
                 .five_hour_resets_at()
                 .and_then(|t| DateTime::from_timestamp(t, 0)),
-            held: ctx.usage.hold(&s).is_some(),
+            held: ctx.usage.claude.hold(&s).is_some(),
         };
     }
     Ok(())

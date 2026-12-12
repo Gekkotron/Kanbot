@@ -29,6 +29,8 @@ pub struct Reading {
     pub five_hour: Option<Window>,
     /// The weekly (7-day) window.
     pub week: Option<Window>,
+    /// The daily window (Gemini CLI's per-model quota).
+    pub day: Option<Window>,
 }
 
 /// The usage settings: hold thresholds (`<= 0` is off) and the pace switch.
@@ -87,6 +89,7 @@ pub fn parse(body: &str) -> Result<Reading, String> {
     let r = Reading {
         five_hour: o.get("five_hour").and_then(window),
         week: o.get("seven_day").and_then(window),
+        day: None,
     };
     if r.five_hour.is_none() && r.week.is_none() {
         return Err("no usage in the answer".into());
@@ -101,7 +104,9 @@ pub fn hold(r: &Reading, l: &Limits, now: i64) -> Option<String> {
         (limit > 0 && pct >= limit as f64)
             .then(|| format!("held: {name} usage {pct:.0}% >= {limit}%"))
     };
-    over(&r.five_hour, l.hold_5h, "5-hour").or_else(|| over(&r.week, l.hold_week, "weekly"))
+    over(&r.five_hour, l.hold_5h, "5-hour")
+        .or_else(|| over(&r.week, l.hold_week, "weekly"))
+        .or_else(|| over(&r.day, l.hold_5h, Kind::Day.label()))
 }
 
 /// The agent cap of the forecast: fewer agents than the ceiling fit in the budget left before
@@ -122,11 +127,13 @@ pub struct PaceCap {
 /// value while auto agents are on.
 pub fn pace_cap(f: &Forecast) -> Option<PaceCap> {
     let cap = f.cap.filter(|c| *c < f.of || f.auto)?;
-    let (name, o) = match (f.bound, &f.five_hour, &f.week) {
-        (Some(Kind::Week), _, Some(w)) => ("weekly", w),
-        (_, Some(o), _) => ("5-hour", o),
-        (_, None, Some(w)) => ("weekly", w),
-        (_, None, None) => return None,
+    let (name, o) = match (f.bound, &f.five_hour, &f.week, &f.day) {
+        (Some(Kind::Week), _, Some(w), _) => ("weekly", w),
+        (Some(Kind::Day), _, _, Some(d)) => (Kind::Day.label(), d),
+        (_, Some(o), _, _) => ("5-hour", o),
+        (_, None, Some(w), _) => ("weekly", w),
+        (_, None, None, Some(d)) => (Kind::Day.label(), d),
+        (_, None, None, None) => return None,
     };
     let text = format!(
         "{name} usage on course for {:.0}% at the reset (hold {}%, burn {:.1}%/h): at most {cap} of {} agents",

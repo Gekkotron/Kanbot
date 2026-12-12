@@ -78,3 +78,26 @@ fn none_leaves_everything_to_the_provider() {
         assert_eq!(m.for_size(size), None);
     }
 }
+
+#[test]
+fn model_rules() {
+    use crate::domain::provider::Provider::{Claude, Codex, Gemini};
+    assert_eq!(
+        worker_model(Claude, None, Some("haiku")).as_deref(),
+        Some("haiku")
+    );
+    assert_eq!(
+        worker_model(Claude, Some("opus"), Some("haiku")).as_deref(),
+        Some("opus")
+    );
+    assert_eq!(worker_model(Claude, None, None), None);
+    assert_eq!(worker_model(Codex, None, Some("haiku")), None);
+    assert_eq!(
+        worker_model(Codex, Some("gpt-6.2-sol"), Some("haiku")).as_deref(),
+        Some("gpt-6.2-sol")
+    );
+    assert_eq!(
+        worker_model(Gemini, Some("gemini-2.5-flash"), None).as_deref(),
+        Some("gemini-2.5-flash")
+    );
+}

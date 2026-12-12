@@ -10,8 +10,9 @@ use chrono::{DateTime, Utc};
 
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
-use super::dispatch_pace::hold_and_pace;
+use super::dispatch_pace::{hold_and_pace, hold_on, provider_hold, worker_provider};
 use super::dispatch_skip::{passed_over, start_waits};
+use super::launch::refusal_text;
 use super::start::{Start, start_card_at, start_forced_at};
 use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
 use crate::domain::settings::Settings;
@@ -181,13 +182,19 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     // Before the recoveries, on purpose: a card coming back from a worker block asks the same
     // hold and the same paced total as a start (its `Room`). Reading them first has no other
     // effect: the pace only lowers `caps.total`, which no recovery before this point reads.
-    let (hold, pace, share) = hold_and_pace(ctx, &settings, &mut caps);
+    let load = ctx.load.check(&settings).map(|h| h.text());
+    let (hold, pace, share) = hold_and_pace(ctx, &settings, load.as_deref(), &mut caps, now);
+    // A worker brought back runs on its own CLI: that CLI's usage and refusal hold it, not
+    // the worker setting's (T-611).
+    let hold_for = |p| hold_on(ctx, &settings, load.as_deref(), p, now);
+    // A refused worker CLI is named in the run's error while it holds the starts.
+    let refused = provider_hold(ctx, now);
     let recovered = recover::recover_start_blocks(ctx, now);
     let room = recover_worker::Room {
         caps: &caps,
         high: &high,
         projects: &projects,
-        held: hold.is_some(),
+        hold: &hold_for,
     };
     // A card moved back holds its slot until the sync re-opens its worker: every claim counts
     // the rows the sync will re-open (`reopen::returning`), in this run and the next ones.
@@ -213,7 +220,8 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     let gates = wake::Gates {
         caps: &caps,
         high: &high,
-        hold: hold.as_deref(),
+        hold: &hold_for,
+        starts_on: worker_provider(ctx),
     };
     let wakes = wake::wake_for_comments(ctx, &projects, &gates);
     let mut reviews_first = 0;
@@ -222,6 +230,9 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     let waits = start_waits(ctx);
     let mut closed_projects: HashSet<String> = HashSet::new();
     let (mut started, mut skipped, mut error) = (Vec::new(), 0, wakes.error.clone());
+    if error.is_none() && refused.is_some() && hold == refused {
+        error = refused.clone();
+    }
     let order = ordered(ctx, queue(&projects));
     for (i, (cand, forced)) in order.iter().cloned().enumerate() {
         if !forced && hold.is_some() {
@@ -280,7 +291,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
                 tracing::info!("dispatch: {}: skipped ({why})", cand.card_id);
                 skipped += 1;
             }
-            Start::SeRefused(why) => {
+            Start::SeRefused(why, provider) => {
                 tracing::warn!(
                     "dispatch: {}: super.engineering refused: {why}",
                     cand.card_id
@@ -288,9 +299,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
                 if forced {
                     ctx.forced.add(&cand.card_id);
                 }
-                error = Some(format!(
-                    "super.engineering refused to create a worktree: {why}"
-                ));
+                error = Some(refusal_text(provider, &why));
                 break;
             }
             Start::HalfStarted(why) => {
@@ -338,8 +347,20 @@ mod backoff_tests;
 #[path = "dispatch_forced_tests.rs"]
 mod forced_tests;
 #[cfg(test)]
+#[path = "dispatch_gates_tests.rs"]
+mod gates_tests;
+#[cfg(test)]
+#[path = "dispatch_hold_cli_tests.rs"]
+mod hold_cli_tests;
+#[cfg(test)]
 #[path = "dispatch_load_tests.rs"]
 mod load_tests;
+#[cfg(test)]
+#[path = "dispatch_pace_cli_tests.rs"]
+mod pace_cli_tests;
+#[cfg(test)]
+#[path = "dispatch_provider_hold_tests.rs"]
+mod provider_hold_tests;
 #[cfg(test)]
 #[path = "start_recovery_tests.rs"]
 mod recovery_tests;

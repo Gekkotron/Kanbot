@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::se_agent::pick_agent;
+use crate::domain::provider::Provider;
 
 /// One agent running in a worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -111,16 +112,17 @@ pub trait Launcher {
     fn still_down(&self, root: &Path) -> bool;
     /// Every agent in `worktree`; `None` when the app has no such worktree.
     fn agents(&self, worktree: &str) -> Result<Option<Vec<Agent>>, String>;
-    /// The worker in `worktree` (see [`pick_agent`]); `None` when there is no worktree.
+    /// The worker of `provider` in `worktree` (see [`pick_agent`]); `None` when there is no worktree.
     fn agent(
         &self,
         worktree: &str,
         target: Option<&str>,
         label: Option<&str>,
+        provider: Provider,
     ) -> Result<Option<Agent>, String> {
         Ok(self
             .agents(worktree)?
-            .and_then(|all| pick_agent(&all, target, label)))
+            .and_then(|all| pick_agent(&all, target, label, provider.as_str())))
     }
     /// The worker's last message.
     fn last_text(&self, worktree: &str, target: &str) -> Result<Option<String>, String>;
@@ -136,10 +138,11 @@ pub trait Launcher {
         label: &str,
         name: &str,
     ) -> Result<Created, String>;
-    /// Start the agent in an existing worktree, on `model` (`None`: the default).
+    /// Start the `provider` agent in an existing worktree, on `model` (`None`: the default).
     fn launch(
         &self,
         worktree: &str,
+        provider: Provider,
         model: Option<&str>,
         label: &str,
         prompt: &str,

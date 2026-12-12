@@ -220,6 +220,7 @@ impl ReviewService {
         let ended_at = parse_iso(ended);
         let usage_reset = self
             .usage
+            .claude
             .five_hour_resets_at()
             .and_then(|s| DateTime::from_timestamp(s, 0));
         let is_due = |k: u32| match (capped, ended_at) {

@@ -26,6 +26,7 @@ pub(super) fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
                 pct: pw,
                 resets_at: T0 + 24 * HOUR,
             }),
+            day: None,
         },
         agents,
     }
@@ -233,6 +234,7 @@ fn a_new_window_restarts_the_cap() {
             resets_at: next + WINDOW_SECS,
         }),
         week: None,
+        day: None,
     };
     f.record(
         Sample {
@@ -346,6 +348,7 @@ fn the_estimate_survives_a_five_hour_reset() {
                 resets_at: T0 + 2 * WINDOW_SECS,
             }),
             week: None,
+            day: None,
         },
         agents: 4,
     };

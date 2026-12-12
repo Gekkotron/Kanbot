@@ -7,7 +7,10 @@ use crate::api::{ApiConfig, AppState, router, split_list};
 use crate::autopilot::runner::{AutopilotHooks, Runner};
 use crate::autopilot::{AutopilotConfig, Ctx, SeCache};
 use crate::config::{Config, env_var};
-use crate::ext::usage::ClaudeUsage;
+use crate::domain::provider::Provider;
+use crate::ext::usage::{ClaudeUsage, UsageSource};
+use crate::ext::usage_codex::CodexUsage;
+use crate::ext::usage_gemini::GeminiUsage;
 use crate::ext::{Cmd, SystemCmd};
 use crate::hooks::{Combined, Hooks};
 use crate::live::Tail;
@@ -18,6 +21,7 @@ use crate::review::queue::ReviewService;
 use crate::store::settings as store_settings;
 use crate::store::{OpenMode, Store, import};
 use crate::usage::UsageGate;
+use crate::usage_gates::{Snapshot, UsageGates};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7777;
@@ -87,9 +91,8 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
     }
     let log_dir = review_cfg.log_dir.clone();
     let cmd: Arc<dyn Cmd> = Arc::new(SystemCmd);
-    let source = ClaudeUsage::from_process(Arc::clone(&cmd), config.data_dir.clone());
-    let gate = Arc::new(UsageGate::new(Arc::new(source), state.hub.clone()));
-    let state = state.with_usage(gate);
+    let gates = usage_gates(&cmd, &config, &store, &state);
+    let state = state.with_usage(gates);
     let review = ReviewService::new(
         store.clone(),
         Arc::clone(&cmd),
@@ -111,6 +114,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         backoff: Arc::default(),
         cleanup_retry: Arc::default(),
         forced: Arc::default(),
+        provider_holds: Arc::default(),
         awake: Arc::default(),
         load: state.load.clone(),
         usage: state.usage.clone(),
@@ -171,21 +175,49 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
 /// How often the usage gate looks whether a read is due (it reads at most every 5 min).
 const USAGE_TICK: Duration = Duration::from_secs(60);
 
-/// Keep the usage gate fresh while a rule is on or the board looks at it. The first tick
-/// comes after [`USAGE_TICK`], not at start.
-async fn usage_tick(gate: Arc<UsageGate>, store: Store) {
+/// The gates of the three CLIs, each over its own source. Gemini's quota is per model, so
+/// its source reads the worker model when the worker agent is Gemini.
+fn usage_gates(
+    cmd: &Arc<dyn Cmd>,
+    config: &Config,
+    store: &Store,
+    state: &AppState,
+) -> Arc<UsageGates> {
+    let scratch = config.data_dir.clone();
+    let model = store
+        .read(store_settings::worker_settings)
+        .ok()
+        .filter(|w| w.provider == Provider::Gemini && !w.model.is_empty())
+        .map(|w| w.model);
+    let gate = |s: Arc<dyn UsageSource>, cli: &'static str| {
+        Arc::new(UsageGate::new(s, state.hub.clone()).for_cli(cli))
+    };
+    Arc::new(UsageGates {
+        claude: gate(
+            Arc::new(ClaudeUsage::from_process(Arc::clone(cmd), scratch.clone())),
+            "",
+        ),
+        codex: gate(
+            Arc::new(CodexUsage::from_process(Arc::clone(cmd), scratch.clone())),
+            "Codex",
+        ),
+        gemini: gate(
+            Arc::new(GeminiUsage::from_process(Arc::clone(cmd), scratch, model)),
+            "Gemini CLI",
+        ),
+    })
+}
+
+/// Keep the usage gates fresh while a rule is on or the board looks at them: each CLI in
+/// use is read when due. The settings are read once per tick. The first tick comes after
+/// [`USAGE_TICK`], not at start.
+async fn usage_tick(gates: Arc<UsageGates>, store: Store) {
     let mut every = tokio::time::interval_at(tokio::time::Instant::now() + USAGE_TICK, USAGE_TICK);
     loop {
         every.tick().await;
-        let (gate, store) = (gate.clone(), store.clone());
-        let read = move |c: &_| {
-            Ok((
-                store_settings::current(c)?,
-                crate::usage::running_agents(c)?,
-            ))
-        };
-        let _ = tokio::task::spawn_blocking(move || match store.read(read) {
-            Ok((s, agents)) => gate.refresh(&s, agents),
+        let (gates, store) = (gates.clone(), store.clone());
+        let _ = tokio::task::spawn_blocking(move || match store.read(Snapshot::read) {
+            Ok(snap) => gates.refresh(&snap),
             Err(e) => tracing::warn!("usage: settings unavailable: {e}"),
         })
         .await;

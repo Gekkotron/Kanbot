@@ -8,6 +8,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use super::Result;
+use crate::domain::provider::Provider;
 
 /// A running worker with the details the board and `/api/agents` need.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct Slot {
     /// The worktree's directory name, never its full path.
     pub worktree: Option<String>,
     pub started: String,
+    /// The CLI the worker runs on; NULL in the row means Claude.
+    pub provider: Provider,
 }
 
 /// Running slots by card id, restricted to `project_ids` when given. Cards in done, uat or
@@ -29,7 +32,7 @@ pub fn running_slots(
     project_ids: Option<&[String]>,
 ) -> Result<HashMap<String, Slot>> {
     let mut st = conn.prepare(
-        "SELECT w.task_id, w.project_id, t.title, w.label, w.branch, w.worktree, w.started \
+        "SELECT w.task_id, w.project_id, t.title, w.label, w.branch, w.worktree, w.started, w.provider \
          FROM workers w JOIN tasks t ON t.id = w.task_id \
          WHERE w.state = 'running' \
            AND w.id = (SELECT MAX(id) FROM workers w2 WHERE w2.task_id = w.task_id) \
@@ -47,6 +50,11 @@ pub fn running_slots(
             branch: r.get(4)?,
             worktree: worktree.as_deref().and_then(basename),
             started: r.get(6)?,
+            provider: r
+                .get::<_, Option<String>>(7)?
+                .as_deref()
+                .and_then(Provider::parse)
+                .unwrap_or_default(),
         })
     })?;
     let mut out = HashMap::new();

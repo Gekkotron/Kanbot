@@ -56,6 +56,22 @@
             <span class="field__hint">While the machine's 1-minute load average is above this, new workers and queued reviews wait; running ones go on. 0 turns it off. Default: twice the CPU count.</span>
           </div>
         </section>
+        <section class="settings-section" id="s-workers" aria-labelledby="s-sec-workers">
+          <h3 class="settings-section__title" id="s-sec-workers">Workers</h3>
+          <div class="settings-grid settings-grid--2">
+            <div class="field">
+              <label for="s-worker">Worker CLI</label>
+              <select id="s-worker"></select>
+            </div>
+            <div class="field">
+              <label for="s-worker-model">Model</label>
+              <input type="text" id="s-worker-model" list="s-worker-models" autocomplete="off" />
+              <datalist id="s-worker-models"></datalist>
+            </div>
+          </div>
+          <span class="field__hint" id="s-worker-hint">New workers start on Claude Code. Running workers keep theirs.</span>
+          <span class="field__hint">Install the CLI, log in to it and turn it on in super.engineering first.</span>
+        </section>
         <section class="settings-section" id="s-review" aria-labelledby="s-sec-review">
           <h3 class="settings-section__title" id="s-sec-review">Review</h3>
           <div class="settings-grid settings-grid--2">

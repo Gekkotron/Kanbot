@@ -95,6 +95,8 @@ pub struct UsageGate {
     state: Mutex<State>,
     /// A read is in flight.
     busy: AtomicBool,
+    /// The CLI the log lines name; empty for Claude, whose lines stay as they were.
+    cli: &'static str,
 }
 
 /// Clears the busy flag when a read ends, however it ends.
@@ -139,12 +141,10 @@ fn forecast_json(f: &Forecast) -> Value {
     json!({
         "five_hour": o(&f.five_hour),
         "week": o(&f.week),
+        "day": o(&f.day),
         "cap": f.cap,
         "of": f.of,
-        "bound": f.bound.map(|k| match k {
-            Kind::FiveHour => "5-hour",
-            Kind::Week => "weekly",
-        }),
+        "bound": f.bound.map(Kind::label),
         "estimated": f.estimated,
         "auto": f.auto,
         "readings": f.readings.iter().map(|(at, pct)| json!({"at": iso(*at), "pct": round(*pct, 1)})).collect::<Vec<_>>(),
@@ -158,6 +158,22 @@ impl UsageGate {
             hub,
             state: Mutex::default(),
             busy: AtomicBool::new(false),
+            cli: "",
+        }
+    }
+
+    /// Name the CLI of this gate in its log lines (not needed for Claude).
+    pub fn for_cli(mut self, cli: &'static str) -> Self {
+        self.cli = cli;
+        self
+    }
+
+    /// The prefix of the log lines: `usage`, or `usage (Codex)`.
+    fn tag(&self) -> String {
+        if self.cli.is_empty() {
+            "usage".into()
+        } else {
+            format!("usage ({})", self.cli)
         }
     }
 
@@ -169,6 +185,11 @@ impl UsageGate {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Tell the source which worker model to read, when its quota is per model.
+    pub fn set_model(&self, model: Option<&str>) {
+        self.source.set_model(model);
     }
 
     /// The board looked at the usage: keep it fresh for a while.
@@ -212,7 +233,10 @@ impl UsageGate {
             Self::sig(&st, s, now, unix)
         };
         let _busy = Busy(&self.busy);
-        let answer = self.source.fetch().and_then(|body| usage::parse(&body));
+        let answer = self
+            .source
+            .fetch()
+            .and_then(|body| self.source.parse(&body));
         let mut st = self.lock();
         match answer {
             Ok(reading) => {
@@ -232,15 +256,16 @@ impl UsageGate {
         drop(st);
         if before.0 != after.0 {
             match &after.0 {
-                Some(h) => tracing::info!("usage: new workers and reviews wait ({h})"),
-                None => tracing::info!("usage: new workers and reviews may start again"),
+                Some(h) => tracing::info!("{}: new workers and reviews wait ({h})", self.tag()),
+                None => tracing::info!("{}: new workers and reviews may start again", self.tag()),
             }
         }
         if before.1 != after.1 {
             match &after.1 {
-                Some((_, text)) => tracing::info!("usage: {text}"),
+                Some((_, text)) => tracing::info!("{}: {text}", self.tag()),
                 None => {
-                    tracing::info!("usage: no agent cap, up to {} workers", s.agent_ceiling())
+                    let ceiling = s.agent_ceiling();
+                    tracing::info!("{}: no agent cap, up to {ceiling} workers", self.tag());
                 }
             }
         }
@@ -313,6 +338,7 @@ impl UsageGate {
         json!({
             "five_hour": win(r.and_then(|r| r.five_hour.as_ref())),
             "week": win(r.and_then(|r| r.week.as_ref())),
+            "day": win(r.and_then(|r| r.day.as_ref())),
             "hold": r.and_then(|r| usage::hold(r, &l, unix)),
             "cap": cap.map(|c| json!({
                 "cap": c.cap,

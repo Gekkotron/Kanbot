@@ -56,9 +56,9 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
   New tables come in v14 and are additive only, so an older server can still be started on
   the same file as a rollback.
 - **License:** MIT. See `LICENSE`.
-- **External tools** (`se`, `gh`, `git`, `claude`) are called as subprocesses, never linked,
-  and always go through one `Cmd` trait so that tests can fake them. Nothing else spawns
-  processes. The autopilot reaches the app that runs its workers only through the
+- **External tools** (`se`, `gh`, `git`, `claude`, `codex`, `gemini`) are called as
+  subprocesses, never linked, and always go through one `Cmd` trait so that tests can fake
+  them. Nothing else spawns processes. The autopilot reaches the app that runs its workers only through the
   `Launcher` trait (`src/ext/launcher.rs`); super.engineering is its one backend so far
   (Orca is planned: docs/superpowers/specs/2026-12-11-orca-launcher-design.md).
 - No Docker anywhere, and CI runs no emulators.
@@ -114,7 +114,8 @@ src/
   serve.rs                `kanbot serve`: open the database, start the tail, serve the board
   hooks.rs                the seam where review, autopilot and GitHub polling react to writes
   load.rs                 the load hold: no new worker or review while the machine is overloaded
-  usage.rs                the usage gate: Claude subscription usage holds new work or caps the agents
+  usage.rs                the usage gate of one CLI: readings, hold, cap
+  usage_gates.rs          one usage gate per CLI: which are in use, who waits on which
   phone/                  phone access: the LAN listener and its token (BEHAVIOR.md B.7)
     mod.rs                module root
     control.rs            `PhoneAccess`: the switch, the token, the LAN listener's lifecycle
@@ -151,6 +152,7 @@ src/
     settings.rs           board-wide settings: ints stored as text
     provider.rs           review providers (claude, codex, gemini, groq, nvidia), fallback
     review_settings.rs    reviewer, fixer, fallback, follow-up column and API keys: text rows of `settings`
+    worker_settings.rs    the worker agent setting: CLI and model
     time.rs               `now_iso()` and the timestamp format
     worker.rs             worker rows: one per worker start
     zone.rs               IANA time zones read from the system tz database
@@ -158,6 +160,7 @@ src/
     review_usage.rs       the tokens of one review-runner claude call: checks, log line
     followup.rs           the follow-up card of findings open at merge: request, title, text
     usage_forecast.rs     usage forecast: burn rate, forecast at the reset, the agent cap controller
+    usage_parse.rs        Codex and Gemini usage answers parsed
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
     mod.rs                pool, `BEGIN IMMEDIATE` tx helper
@@ -269,6 +272,7 @@ src/
   review/                 Review & merge
     mod.rs                `Mode`, pending brief path
     queue.rs              jobs: one per card, FIFO, cap, load hold
+    queue_gates.rs        a review waits on its reviewer's and fixer's usage gates
     queue_spawn.rs        a job's process: spawn, follow by pid and start time
     start.rs              first phase: which card, which PR
     serve.rs              queue loop, merged-PR and CI sweeps
@@ -319,6 +323,7 @@ src/
     se.rs                 `se`: typed calls
     se_launcher.rs        super.engineering as a `Launcher`
     se_agent.rs           which of a worktree's agents is the worker
+    se_launch.rs          se: start an agent in a worktree, the model catalog, provider refusals
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
     gh_actions.rs         the repo's running Actions jobs, for the review runner
@@ -327,6 +332,8 @@ src/
     git.rs                `git` for the autopilot
     load.rs               the 1-minute load average and the CPU count (no process; faked in tests)
     usage.rs              Claude usage: the login token (keychain or file), then `curl` the usage endpoint
+    usage_codex.rs        Codex plan usage: the ChatGPT login, then `curl` the usage endpoint
+    usage_gemini.rs       Gemini CLI quota: the Google login, then `curl` Code Assist
     checkout.rs           `git` for the review runner: detached PR checkout
     claude.rs             `claude` for the review runner
     claude_usage.rs       the token usage in claude's JSON answer
