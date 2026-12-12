@@ -326,5 +326,8 @@ impl<'a> Se<'a> {
 }
 
 #[cfg(test)]
+#[path = "se_launch_tests.rs"]
+mod launch_tests;
+#[cfg(test)]
 #[path = "se_tests.rs"]
 mod tests;
