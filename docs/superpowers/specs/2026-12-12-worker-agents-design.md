@@ -129,27 +129,17 @@ reads the row's provider, never the setting:
 - The PR body footer and the `Co-Authored-By` trailer name the CLI. Claude's stay as they are.
   Codex and Gemini get no trailer, since neither publishes a co-author address, and the PR
   footer names the CLI. `KANBAN_COAUTHOR` still overrides.
-- For Gemini (no structured read; see the next section) the brief also asks the worker to post
-  its `QUESTION FOR HUMAN:` as a card comment before it ends its turn. Builder's call, but only
-  if reading the terminal tail cannot be made to work.
 
-### Sending to a worker (relay, resume, wake)
+### Sending to and reading a worker (relay, resume, wake, questions, stop errors)
 
-Codex is a chat agent in `se`, so `se agent send` works as it does for Claude. For Gemini
-(terminal only), the builder first checks with fakes and `se`'s help whether `se agent send`
-accepts a terminal agent. If it does not, `Se::send` uses `se terminal input --to id:<id> --text
-<one line> --submit` for a terminal-only provider. Multi-line prompts are joined into one line,
-because terminal input takes one line per call. Both paths stay behind `Se::send`, so the
-callers do not change.
-
-### Reading a worker (questions, stop errors)
-
-`Se::last_text` uses `se agent read --last 1`, which works for Claude and Codex. For a
-terminal-only provider (Gemini) the builder first checks what `se agent read` returns. If it
-returns nothing, `last_text` reads the terminal's tail with `se layout read` and returns its
-last screenful of text. `extract_question` and `stop_error` already scan text. They are checked
-with a fixture of a Gemini screen. The plain `terminal` provider, available on this Mac, can be
-used to capture the real JSON shape of `se layout read` without Gemini installed.
+`se agent send --help`: "Terminal sends are terminal input". `se agent read --help`: "Terminal
+agents return their provider session transcript once the provider records it; until then, or
+for providers without one, the visible screen is returned with a reason". So `Se::send` and
+`Se::last_text` stay the same for all three CLIs. `last_text` only gains a fallback: when the
+target has no `messages`, it returns the visible screen text, so that `extract_question` and
+`stop_error` (which scan text) still see a Gemini worker's last lines. The builder pins the
+screen field with a fixture, and the acceptance run with a real Gemini worker confirms it. The
+brief's Gemini-only "post the question as a comment" fallback is dropped.
 
 `domain/stopped.rs` `USAGE_LINES` and the `domain/transient.rs` classifier gain the usage-limit
 and quota lines of Codex (`You've hit your usage limit…`, already matched by `You've hit your`)
