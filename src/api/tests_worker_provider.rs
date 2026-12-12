@@ -15,7 +15,10 @@ fn running(h: &Harness, card: &str, provider: Option<&str>) {
                 &NewWorker::claim(card, "default", "2026-12-08T10:00:00+00:00"),
             )?;
             if let Some(p) = provider {
-                tx.execute("UPDATE workers SET provider=?2 WHERE id=?1", rusqlite::params![id, p])?;
+                tx.execute(
+                    "UPDATE workers SET provider=?2 WHERE id=?1",
+                    rusqlite::params![id, p],
+                )?;
             }
             Ok(())
         })

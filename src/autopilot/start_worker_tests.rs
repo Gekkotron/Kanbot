@@ -80,3 +80,19 @@ fn provider_refusal_returns_the_card() {
     assert_eq!(c.f.status(id), "approved");
     assert!(rows(&c).is_empty());
 }
+
+#[test]
+fn a_half_started_row_keeps_the_chosen_cli_and_model() {
+    let c = case("Add the thing");
+    set_worker(&c, "codex", Some("gpt-6.2-sol"));
+    c.f.fake.on("/fake/bin/se worktree create", created(&c.wt));
+    c.f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::fail(1, "the agent did not start"),
+    );
+    let out = start(&c);
+    assert!(matches!(out, Start::HalfStarted(_)), "{out:?}");
+    let row = &rows(&c)[0];
+    assert_eq!(row.provider.as_deref(), Some("codex"));
+    assert_eq!(row.model.as_deref(), Some("gpt-6.2-sol"));
+}

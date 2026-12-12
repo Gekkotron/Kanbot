@@ -337,6 +337,14 @@ fn start(
             Start::SeRefused(e, provider)
         }
         Err(LaunchError::Launch { worktree, error }) => {
+            // The row keeps the CLI and the model it was started on, so a comment wake of
+            // the blocked card relaunches there.
+            let stored = ctx
+                .store
+                .write(|tx| worker_ops::set_agent(tx, row_id, provider, model.as_deref()));
+            if let Err(e) = stored {
+                tracing::warn!("dispatch: {card_id}: worker CLI not recorded: {e}");
+            }
             block_half_started(ctx, card_id, row_id, &label, &worktree, &error, now)
         }
     }
