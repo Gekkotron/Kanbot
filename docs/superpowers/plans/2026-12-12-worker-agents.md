@@ -352,7 +352,6 @@
 - Create: `src/domain/usage_parse.rs` (pure: `parse_codex(body) -> Result<Reading,String>`,
   `parse_codex_rollout(line) -> Option<Reading>`, `parse_gemini_quota(body, model: Option<&str>) -> Result<Reading,String>`)
 - Test: `src/ext/usage_codex_tests.rs`, `src/ext/usage_gemini_tests.rs`, and `src/domain/usage_parse.rs` tests with fixtures under `src/domain/fixtures/usage/` (create)
-- Modify: `src/gemini.rs`/`src/serve.rs` only through Task 9
 
 **Interfaces:**
 - `CodexUsage::from_process(cmd, scratch)`:
