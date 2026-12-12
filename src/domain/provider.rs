@@ -95,8 +95,8 @@ impl Provider {
     pub fn suggested_models(self) -> &'static [&'static str] {
         match self {
             Provider::Claude => &["opus", "sonnet", "haiku"],
-            Provider::Codex => &[],
-            Provider::Gemini => &["gemini-2.5-pro", "gemini-2.5-flash"],
+            Provider::Codex => &["gpt-6.2-sol", "gpt-6.2-astra"],
+            Provider::Gemini => &["gemini-2.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash"],
             Provider::Groq => &[
                 "openai/gpt-oss-120b",
                 "openai/gpt-oss-20b",

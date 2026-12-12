@@ -1830,7 +1830,8 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 Read-only, no subprocess. Reads the `workers` table, the store and the job queue.
 - `running_slots`: task id -> `{project_id,title,label,branch,worktree(basename),started}` for
   running workers whose card exists in THAT project and status not in {done, uat, cancelled}.
-- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null, "usage":{...}}`.
+- Response: `{"workers":[{project_id,project_name,task_id,title,label,branch,worktree,started,agent:(task_agent_status dict|null),stale:bool,provider:claude|codex|gemini}], "jobs":[{project_id,task_id,title,rule,status:running|queued,started_at,position}], "counts":{workers,workers_by_project,jobs_running,jobs_queued,needs_me}, "hold":{load,max_load,resume_below,text}|null, "usage":{...}}`.
+  `provider` (T-611) is the CLI the worker runs on, `claude` for a row without one.
   There is no `main` field. `hold` (Kanbot) is the load hold of A.1.6 as last seen, shown only
   when it was looked at in the last 150 s; `text` is the dispatcher's wording (`held: load 75.0 > 20`).
   `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
@@ -1947,6 +1948,9 @@ Read-only, no subprocess, no stored state.
   `total > entries.len()`. `partial` is true when a file was not read back to its start: `total`,
   `sessions` and their order then cover only the part read. The modal's summary then reads `last
   N entries shown, older ones not counted`.
+- Other CLIs (T-611): for a worker whose row `provider` is `codex` or `gemini` the answer is 200
+  with the same shape, no entries (`total` 0, `partial` false), and `"note": "The worker log is
+  available for Claude Code workers only."`; no transcript is read. A Claude answer has no `note`.
 
 ## A.4 External command cheat sheet (exact)
 - `se agents list --worktree <path> --output json` -> `response.agents[]` fields: `label`,

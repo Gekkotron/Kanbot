@@ -61,6 +61,7 @@ pub async fn get_agents(State(state): State<AppState>) -> ApiResult<Json<Value>>
                                 "started": w.started,
                                 "agent": agent,
                                 "stale": stale,
+                                "provider": w.provider.as_str(),
                             });
                             (me, v)
                         })

@@ -120,6 +120,39 @@ async fn board_cards_carry_agent_worker_and_review_jobs() {
 }
 
 #[tokio::test]
+async fn agents_list_the_worker_provider() {
+    let h = Harness::new();
+    let a = h.card("old", "in_progress");
+    let b = h.card("new", "in_progress");
+    h.state
+        .store
+        .write(|tx| {
+            workers::insert(
+                tx,
+                &NewWorker::claim(&a, "default", "2026-12-08T09:00:00+00:00"),
+            )?;
+            let id = workers::insert(
+                tx,
+                &NewWorker::claim(&b, "default", "2026-12-08T10:00:00+00:00"),
+            )?;
+            tx.execute("UPDATE workers SET provider='codex' WHERE id=?1", [id])?;
+            Ok(())
+        })
+        .unwrap();
+    let (_, body) = h.get("/api/agents").await;
+    let by: Vec<_> = body["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["task_id"].clone(), w["provider"].clone()))
+        .collect();
+    assert_eq!(
+        by,
+        [(json!(a), json!("claude")), (json!(b), json!("codex"))]
+    );
+}
+
+#[tokio::test]
 async fn agents_lists_workers_jobs_and_counts() {
     let h = Harness::new();
     let a = h.card("asks", "in_progress");
@@ -164,7 +197,8 @@ async fn agents_lists_workers_jobs_and_counts() {
             "worktree",
             "started",
             "agent",
-            "stale"
+            "stale",
+            "provider"
         ]
     );
     assert_eq!(body["workers"][0]["stale"], false);
