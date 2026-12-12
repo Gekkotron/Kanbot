@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { usageLine, usageNotice, meterModel, usageMeters, pacingLine } from "./usage.js";
+import { usageLine, usageNotice, meterModel, usageMeters, pacingLine, usageBlocks } from "./usage.js";
 
 // Dates built in local time so the tests do not depend on the machine's time zone.
 const now = new Date(2026, 11, 10, 18, 0, 0); // Thu 10 Dec 2026, 18:00 local
@@ -166,4 +166,45 @@ test("meters: a hold label near an end of the bar is aligned to that end", () =>
 test("pacingLine says Auto when auto agents are on", () => {
   const u = { forecast: { cap: 6, of: 8, estimated: true, auto: true, five_hour: null } };
   assert.equal(pacingLine(u), "Auto: 6 of 8 agents may run");
+});
+
+const claudeU = () => ({ provider: "claude", providers: [], five_hour: five, week: { pct: 10, resets_at: friday },
+  day: null, limits: { hold_5h: 50, hold_week: 0 }, forecast: { five_hour: o5, week: null, cap: 2, of: 4, estimated: true, auto: false } });
+
+test("claude-only blocks: one 'Claude usage' section, as before (missing provider too)", () => {
+  const html = usageBlocks(claudeU(), now);
+  assert.equal((html.match(/<section/g) || []).length, 1);
+  assert.match(html, /<h3>Claude usage<\/h3><div class="usage-meters">/);
+  assert.match(html, /usage-pacing/);
+  const old = claudeU();
+  delete old.provider; delete old.providers; delete old.day;
+  assert.equal(usageBlocks(old, now), html);
+  assert.equal(usageBlocks(null, now), "");
+});
+
+test("renders one block per provider", () => {
+  const u = { ...claudeU(), provider: "codex",
+    providers: [{ ...claudeU(), provider: "claude" }, { provider: "gemini", five_hour: null, week: null, day: null, error: "no login" }] };
+  const html = usageBlocks(u, now);
+  const heads = [...html.matchAll(/<h3>([^<]*)<\/h3>/g)].map((m) => m[1]);
+  assert.deepEqual(heads, ["Codex usage", "Claude usage"]);
+  assert.match(html, /Gemini CLI usage unknown: no login/);
+  assert.equal((html.match(/class="usage-pacing"/g) || []).length, 1);
+});
+
+test("gemini block has one Today meter", () => {
+  const g = { provider: "gemini", five_hour: null, week: null, day: { pct: 40, resets_at: in5h },
+    limits: { hold_5h: 50 }, forecast: { day: { pct: 40, burn: 5, at_reset: 60, resets_at: in5h, hold: 50, hold_at: in5h } }, providers: [] };
+  const html = usageBlocks(g, now);
+  assert.match(html, /<h3>Gemini CLI usage<\/h3>/);
+  assert.equal((html.match(/class="usage-meter /g) || []).length, 1);
+  assert.match(html, /usage-meter__label">Today</);
+  assert.match(html, /hits the hold at 20:30/);
+  assert.match(html, /usage-meter--warn/);
+});
+
+test("server strings are escaped", () => {
+  const html = usageBlocks({ provider: "codex", five_hour: null, week: null, error: "<b>x</b>", providers: [] }, now);
+  assert.doesNotMatch(html, /<b>/);
+  assert.match(html, /&lt;b&gt;/);
 });
