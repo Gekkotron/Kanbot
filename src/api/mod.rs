@@ -61,7 +61,7 @@ use crate::review::queue::ReviewService;
 use crate::selfupdate::{UpdateEnv, Updater};
 use crate::store::DefaultProject;
 use crate::store::Store;
-use crate::usage::UsageGate;
+use crate::usage_gates::UsageGates;
 
 /// Settings the handlers read, resolved once at start-up.
 #[derive(Debug, Clone)]
@@ -184,8 +184,8 @@ pub struct AppState {
     pub updater: Arc<Updater>,
     /// The load hold shared by the dispatcher and the review queue (`crate::load`).
     pub load: Arc<LoadGate>,
-    /// The Claude usage gate shared by the dispatcher and the review queue (`crate::usage`).
-    pub usage: Arc<UsageGate>,
+    /// The usage gates (one per CLI) shared by the dispatcher and the review queue (`crate::usage`).
+    pub usage: Arc<UsageGates>,
     /// Phone access: its switch, token and LAN listener (`crate::phone`).
     pub phone: Arc<PhoneAccess>,
     /// Whether this state serves the LAN listener (phone access) rather than loopback.
@@ -198,7 +198,7 @@ impl AppState {
         AppState {
             store,
             load: Arc::new(LoadGate::system(hub.clone())),
-            usage: UsageGate::off(),
+            usage: UsageGates::off(),
             hub,
             kick: Arc::new(Notify::new()),
             hooks: Arc::new(NoHooks),
@@ -234,7 +234,7 @@ impl AppState {
         self
     }
 
-    pub fn with_usage(mut self, usage: Arc<UsageGate>) -> Self {
+    pub fn with_usage(mut self, usage: Arc<UsageGates>) -> Self {
         self.usage = usage;
         self
     }
@@ -399,6 +399,8 @@ mod tests_tasks;
 mod tests_update;
 #[cfg(test)]
 mod tests_usage;
+#[cfg(test)]
+mod tests_usage_gates;
 #[cfg(test)]
 mod tests_worker_log;
 #[cfg(test)]

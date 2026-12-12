@@ -132,6 +132,7 @@ fn note_wait(
     }
     let reset = ctx
         .usage
+        .claude
         .five_hour_resets_at()
         .and_then(|t| DateTime::from_timestamp(t, 0));
     recovery::failed(

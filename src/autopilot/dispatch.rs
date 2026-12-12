@@ -373,6 +373,9 @@ mod backoff_tests;
 #[path = "dispatch_forced_tests.rs"]
 mod forced_tests;
 #[cfg(test)]
+#[path = "dispatch_gates_tests.rs"]
+mod gates_tests;
+#[cfg(test)]
 #[path = "dispatch_load_tests.rs"]
 mod load_tests;
 #[cfg(test)]

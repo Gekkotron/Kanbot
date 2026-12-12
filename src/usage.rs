@@ -139,6 +139,7 @@ fn forecast_json(f: &Forecast) -> Value {
     json!({
         "five_hour": o(&f.five_hour),
         "week": o(&f.week),
+        "day": o(&f.day),
         "cap": f.cap,
         "of": f.of,
         "bound": f.bound.map(Kind::label),
@@ -209,7 +210,10 @@ impl UsageGate {
             Self::sig(&st, s, now, unix)
         };
         let _busy = Busy(&self.busy);
-        let answer = self.source.fetch().and_then(|body| usage::parse(&body));
+        let answer = self
+            .source
+            .fetch()
+            .and_then(|body| self.source.parse(&body));
         let mut st = self.lock();
         match answer {
             Ok(reading) => {
@@ -310,6 +314,7 @@ impl UsageGate {
         json!({
             "five_hour": win(r.and_then(|r| r.five_hour.as_ref())),
             "week": win(r.and_then(|r| r.week.as_ref())),
+            "day": win(r.and_then(|r| r.day.as_ref())),
             "hold": r.and_then(|r| usage::hold(r, &l, unix)),
             "cap": cap.map(|c| json!({
                 "cap": c.cap,

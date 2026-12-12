@@ -24,7 +24,7 @@ use crate::live::ws::Hub;
 use crate::load::LoadGate;
 use crate::store::command_ops::{self, JobRow};
 use crate::store::{Result, Store, settings, task_ops};
-use crate::usage::UsageGate;
+use crate::usage_gates::UsageGates;
 
 /// How many finished jobs are remembered.
 const HISTORY_KEPT: usize = 20;
@@ -64,7 +64,7 @@ pub struct ReviewService {
     /// No queued review starts while the machine is overloaded (`crate::load`).
     load: Arc<LoadGate>,
     /// Nor while the Claude usage is over a limit (`crate::usage`).
-    pub(super) usage: Arc<UsageGate>,
+    pub(super) usage: Arc<UsageGates>,
     /// Serialises the decisions of one process: submit, start, finish, drain.
     pub(super) gate: Mutex<()>,
     /// The children this process started, by card.
@@ -84,7 +84,7 @@ impl ReviewService {
         cfg: ReviewConfig,
         att_dir: PathBuf,
         load: Arc<LoadGate>,
-        usage: Arc<UsageGate>,
+        usage: Arc<UsageGates>,
     ) -> Arc<Self> {
         Arc::new(ReviewService {
             store,
@@ -178,8 +178,7 @@ interactive session must move the card out of Blocked, or a person must click Re
             if s.automation_paused
                 || running >= s.max_reviewers
                 || self.load.check(&s).is_some()
-                || self.usage.hold(&s).is_some()
-                || self.usage.full(&s, crate::usage::running_agents(tx)?)
+                || self.usage_waits(tx, &s, reviewer)?
             {
                 command_ops::insert_queued(tx, REVIEW_KEY, task_id, REVIEW_RULE, &ctx)?;
                 Ok(Submitted::Queued)
@@ -267,8 +266,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                 };
                 if running >= s.max_reviewers
                     || self.load.check(&s).is_some()
-                    || self.usage.hold(&s).is_some()
-                    || self.usage.full(&s, crate::usage::running_agents(tx)?)
+                    || self.usage_waits(tx, &s, reviewer_of(&job))?
                 {
                     return Ok(None);
                 }

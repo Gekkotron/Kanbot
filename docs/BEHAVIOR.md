@@ -505,6 +505,17 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`) and publishes
   live `{"type":"autopilot"}`.
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
+  One gate per CLI (Kanbot, T-611; `src/usage_gates.rs`): Claude, Codex and Gemini each have
+  their own gate, readings, forecast and agent cap. The dispatcher holds and caps workers on the
+  gate of the worker agent (`worker_provider`) only: a held Claude gate does not stop Codex
+  workers. A review waits when the gate of its reviewer or of its fixer holds (the run's own
+  reviewer, `ctx.reviewer`, wins over the `review_provider` setting; Groq and Nvidia have no
+  gate), and the cap that stops it is the reviewer's gate's (the fixer's when the reviewer has no
+  CLI). The agents a gate's forecast counts are the running workers on that CLI plus the running
+  reviews whose reviewer is that CLI. The 60 s tick reads the settings once and reads only the
+  gates in use: the worker agent, the reviewer, the fixer and the CLIs of running workers. The
+  recovery of blocks caused by a usage limit (A.1.5) still looks at the Claude gate. A Gemini
+  window is the `day` window (its hold is `usage_hold_5h`, its label `daily`).
   Other CLIs' sources (Kanbot, T-611; `src/ext/usage_codex.rs`, `src/ext/usage_gemini.rs`, parsers in
   `src/domain/usage_parse.rs`; same rules as the Claude read: no refresh, token only in the 0600
   header file, `curl` through the same helper, error texts without the token):
@@ -1869,13 +1880,14 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   `usage` (Kanbot) is the usage gate of A.1.6 as last read (never read here; the request marks
   the board as looking): `{"five_hour":{"pct","resets_at"}|null,"week":{"pct","resets_at"}|null,
   "hold":text|null,"cap":{"cap","of","projected","text"}|null,"forecast":{...}|null,"error":text|null,
-  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace","auto"}}`; `pct` and `projected` have one
+  "checked_at":iso|null,"limits":{"hold_5h","hold_week","pace","auto"},
+  "day":{"pct","resets_at"}|null,"provider":"claude"|"codex"|"gemini","providers":[...]}`; `pct` and `projected` have one
   decimal, `pct` is 0 once `resets_at` passed. `cap` is set only while the agent cap is below
   the ceiling (`max_workers_total`, or `auto_agents_max` while auto agents are on, when `cap` is
   always set and `of` is that ceiling); `projected` is the forecast at the reset of the window
   that sets it. `limits.pace` is true while auto agents are on; `limits.auto` (T-623) is
   `auto_agents`.
-  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
+  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"day":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
   "estimated":bool,"auto":bool,"readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
   `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
   target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
@@ -1888,6 +1900,10 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
   good read) stay.
+  `usage` (T-611) is the gate of the worker agent: `provider` names it (`claude` by default),
+  `day` is the daily window (Gemini; null for Claude and Codex), and `providers` lists the same
+  object, each with its own `provider`, for every other CLI in use (the reviewer, the fixer, the
+  CLIs of running workers); `[]` when only the worker agent's CLI is in use.
   - `stale` = agent status `updated_at` older than NEEDS_ME_STALE_SECONDS=300. `needs_me` = agent
     state in {question, approval}, or `idle` with a non-empty `detail` (a worker stopped on an
     error), and not stale. Workers sorted needs-me first, then `started`.

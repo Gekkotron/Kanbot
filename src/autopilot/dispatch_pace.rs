@@ -70,14 +70,19 @@ pub(super) fn hold_and_pace(
     settings: &Settings,
     caps: &mut Caps,
 ) -> (Option<String>, Option<String>, ReviewShare) {
+    // The workers wait on the gate of the CLI they run on (T-611).
+    let gate = ctx.usage.get(
+        ctx.store
+            .read(crate::store::settings::worker_settings)
+            .map_or(Default::default(), |w| w.provider),
+    );
     let hold = ctx
         .load
         .check(settings)
         .map(|h| h.text())
-        .or_else(|| ctx.usage.hold(settings));
+        .or_else(|| gate.hold(settings));
     // A hold starts nothing, so a lower cap would only add noise to its line.
-    let pace = ctx
-        .usage
+    let pace = gate
         .cap(settings, settings.agent_ceiling())
         .filter(|_| hold.is_none());
     // The cap counts workers and reviews: the running reviews take their share, and the

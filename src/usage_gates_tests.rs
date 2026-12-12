@@ -1,0 +1,121 @@
+use super::*;
+use crate::domain::provider::Provider::{Claude, Codex, Gemini, Groq};
+use crate::store::command_ops;
+use crate::store::testutil::{add_task, temp_store};
+use crate::store::worker_ops;
+use crate::store::workers::{self, NewWorker};
+
+fn settings(w: Provider, r: Provider, f: Provider) -> (WorkerSettings, ReviewSettings) {
+    let w = WorkerSettings {
+        provider: w,
+        ..WorkerSettings::default()
+    };
+    let r = ReviewSettings {
+        reviewer: r,
+        fixer: f,
+        ..ReviewSettings::default()
+    };
+    (w, r)
+}
+
+#[test]
+fn in_use_orders_and_dedupes() {
+    let (w, r) = settings(Codex, Claude, Codex);
+    assert_eq!(UsageGates::in_use(&w, &r, &[]), [Codex, Claude]);
+    assert_eq!(
+        UsageGates::in_use(&w, &r, &[Gemini, Claude, Gemini]),
+        [Codex, Claude, Gemini]
+    );
+}
+
+#[test]
+fn in_use_skips_providers_without_a_cli() {
+    let (w, r) = settings(Claude, Groq, Provider::Nvidia);
+    assert_eq!(UsageGates::in_use(&w, &r, &[]), [Claude]);
+}
+
+#[test]
+fn get_returns_the_gate_of_the_cli() {
+    let g = UsageGates::off();
+    assert!(Arc::ptr_eq(g.get(Codex), &g.codex));
+    assert!(Arc::ptr_eq(g.get(Gemini), &g.gemini));
+    assert!(Arc::ptr_eq(g.get(Claude), &g.claude));
+}
+
+fn worker(store: &crate::store::Store, task: &str, provider: Option<Provider>) {
+    add_task(store, task);
+    let id = store
+        .write(|tx| workers::insert(tx, &NewWorker::claim(task, "default", "a")))
+        .unwrap();
+    if let Some(p) = provider {
+        store
+            .write(|tx| worker_ops::set_agent(tx, id, p, None))
+            .unwrap();
+    }
+}
+
+#[test]
+fn running_agents_on_counts_by_provider() {
+    let (_d, store) = temp_store();
+    worker(&store, "T-001", None);
+    worker(&store, "T-002", Some(Claude));
+    worker(&store, "T-003", Some(Codex));
+    add_task(&store, "T-004");
+    add_task(&store, "T-005");
+    store
+        .write(|tx| {
+            command_ops::insert_running(tx, "review", "T-004", "r", "{\"reviewer\":\"codex\"}")?;
+            // No reviewer in its ctx: the setting's (claude here).
+            command_ops::insert_running(tx, "review", "T-005", "r", "{}")?;
+            Ok(())
+        })
+        .unwrap();
+    let n = |p, setting| {
+        store
+            .read(|c| workers::running_agents_on(c, "review", p, setting))
+            .unwrap()
+    };
+    // Codex: 1 worker + the review whose own reviewer is codex.
+    assert_eq!(n(Codex, Claude), 2);
+    // Claude: 2 workers + the review that follows the setting.
+    assert_eq!(n(Claude, Claude), 3);
+    // With the setting on codex the review without a reviewer counts for codex.
+    assert_eq!(n(Codex, Codex), 3);
+    assert_eq!(n(Gemini, Claude), 0);
+    assert_eq!(
+        store.read(workers::running_providers).unwrap(),
+        [Claude, Claude, Codex]
+    );
+}
+
+/// A source whose answer is not Claude's shape: only its own `parse` can read it.
+struct DayOnly;
+
+impl crate::ext::usage::UsageSource for DayOnly {
+    fn fetch(&self) -> Result<String, String> {
+        Ok("day 40".into())
+    }
+
+    fn parse(&self, body: &str) -> Result<crate::domain::usage::Reading, String> {
+        assert_eq!(body, "day 40");
+        Ok(crate::domain::usage::Reading {
+            day: Some(crate::domain::usage::Window {
+                pct: 40.0,
+                resets_at: chrono::Utc::now().timestamp() + 3600,
+            }),
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn a_gate_parses_through_its_source() {
+    let g = UsageGate::new(Arc::new(DayOnly), crate::live::ws::Hub::new());
+    let s = Settings::defaults(None);
+    g.asked();
+    g.refresh(&s, 0);
+    let v = g.public(&s);
+    assert_eq!(v["error"], Value::Null);
+    assert_eq!(v["day"]["pct"], 40.0);
+    assert_eq!(v["five_hour"], Value::Null);
+}

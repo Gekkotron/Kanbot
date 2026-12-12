@@ -19,6 +19,7 @@ use crate::store::task_ops::{self, NewTask};
 use crate::store::testutil::{add_task, temp_store};
 use crate::store::{Store, command_ops, jobs, settings as store_settings};
 use crate::usage::UsageGate;
+use crate::usage_gates::UsageGates;
 
 pub const PR: &str = "https://github.com/bot/r/pull/7";
 
@@ -37,6 +38,8 @@ pub struct Fx {
     pub usage_src: Arc<FakeUsage>,
     /// The usage gate over `usage_src`; tests call `refresh` on it.
     pub usage: Arc<UsageGate>,
+    /// The Gemini usage as the queue reads it: unreadable unless a test sets it.
+    pub gemini_src: Arc<FakeUsage>,
 }
 
 impl Fx {
@@ -50,7 +53,13 @@ impl Fx {
         let gate = Arc::new(LoadGate::new(load.clone(), Hub::new()));
         let usage_src = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
         let usage = Arc::new(UsageGate::new(usage_src.clone(), Hub::new()));
-        let svc = Self::service_with(&store, &fake, &hub, dir.path(), gate, usage.clone());
+        let gemini_src = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
+        let gates = Arc::new(UsageGates {
+            claude: usage.clone(),
+            codex: UsageGate::off(),
+            gemini: Arc::new(UsageGate::new(gemini_src.clone(), Hub::new())),
+        });
+        let svc = Self::service_with(&store, &fake, &hub, dir.path(), gate, gates);
         let fx = Fx {
             dir,
             store,
@@ -61,6 +70,7 @@ impl Fx {
             load,
             usage_src,
             usage,
+            gemini_src,
         };
         fx.set(&[("max_reviewers", 1)]);
         fx
@@ -73,7 +83,7 @@ impl Fx {
         hub: &Hub,
         dir: &std::path::Path,
     ) -> Arc<ReviewService> {
-        Self::service_with(store, fake, hub, dir, LoadGate::idle(), UsageGate::off())
+        Self::service_with(store, fake, hub, dir, LoadGate::idle(), UsageGates::off())
     }
 
     fn service_with(
@@ -82,7 +92,7 @@ impl Fx {
         hub: &Hub,
         dir: &std::path::Path,
         load: Arc<LoadGate>,
-        usage: Arc<UsageGate>,
+        usage: Arc<UsageGates>,
     ) -> Arc<ReviewService> {
         let mut cfg = ReviewConfig::for_tests(dir);
         cfg.exe = "/opt/kanbot".into();

@@ -13,9 +13,9 @@ use super::errors::{ApiError, ApiResult};
 use crate::domain::agent::{NEEDS_ME_STALE_SECONDS, needs_person};
 use crate::domain::time::format_iso;
 use crate::store::agent_status::{self, AgentStatus};
-use crate::store::settings as store_settings;
 use crate::store::slots::running_slots;
 use crate::store::{jobs, projects, tasks};
+use crate::usage_gates::Snapshot;
 
 /// The worker's agent state asks for a person and the status is fresh.
 fn needs_me(agent: &Option<AgentStatus>, stale: bool) -> bool {
@@ -36,6 +36,7 @@ pub async fn get_agents(State(state): State<AppState>) -> ApiResult<Json<Value>>
                 .read(|c| {
                     let projects = projects::list(c, false)?;
                     let ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+                    let snap = Snapshot::read(c)?;
                     let slots = running_slots(c, Some(&ids))?;
                     let task_ids: Vec<String> = slots.keys().cloned().collect();
                     let agents = agent_status::for_tasks(c, &task_ids)?;
@@ -103,7 +104,7 @@ pub async fn get_agents(State(state): State<AppState>) -> ApiResult<Json<Value>>
                             "needs_me": workers.iter().filter(|(me, _)| *me).count(),
                         },
                         "hold": st.load.shown().map(|h| h.public()),
-                        "usage": st.usage.public(&store_settings::current(c)?),
+                        "usage": st.usage.public(&snap),
                     }))
                 })
                 .map_err(ApiError::from)?;

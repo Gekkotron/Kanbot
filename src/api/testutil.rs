@@ -25,6 +25,7 @@ use crate::review::queue::ReviewService;
 use crate::store::task_ops::{self, NewTask};
 use crate::store::{DefaultProject, OpenMode, Store};
 use crate::usage::UsageGate;
+use crate::usage_gates::UsageGates;
 
 pub struct Harness {
     pub _dir: TempDir,
@@ -58,7 +59,7 @@ impl Harness {
         Harness {
             state: state
                 .with_load(Arc::new(gate))
-                .with_usage(Arc::new(usage_gate)),
+                .with_usage(UsageGates::claude_only(Arc::new(usage_gate))),
             _dir: dir,
             load,
             usage,

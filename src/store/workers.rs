@@ -148,6 +148,30 @@ pub fn running_agents(conn: &Connection, rule_key: &str) -> Result<i64> {
     )?)
 }
 
+/// The agents the usage forecast of `p`'s gate counts: running workers on `p` plus, when
+/// `p` is the reviewer, the running command jobs of `rule_key`. A job's reviewer is its ctx
+/// `reviewer` (the run's own choice) when set, else `reviewer` (the review setting).
+pub fn running_agents_on(
+    conn: &Connection,
+    rule_key: &str,
+    p: Provider,
+    reviewer: Provider,
+) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM workers WHERE state = 'running' \
+                   AND COALESCE(provider, 'claude') = ?2) \
+              + (SELECT COUNT(*) FROM command_jobs WHERE rule_key = ?1 AND state = 'running' \
+                   AND COALESCE(CASE WHEN json_valid(ctx) THEN json_extract(ctx, '$.reviewer') END, ?3) = ?2)",
+        rusqlite::params![rule_key, p.as_str(), reviewer.as_str()],
+        |r| r.get(0),
+    )?)
+}
+
+/// The providers of the running workers, oldest first, one entry per worker.
+pub fn running_providers(conn: &Connection) -> Result<Vec<Provider>> {
+    Ok(running(conn)?.iter().map(Worker::provider).collect())
+}
+
 /// Workers and command jobs (reviews, and the merge inside them) in state `running`:
 /// the automatic update waits until both are 0 (`crate::selfupdate::auto`).
 pub fn running_work(conn: &Connection) -> Result<(i64, i64)> {

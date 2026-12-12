@@ -115,7 +115,7 @@ pub struct Ctx {
     pub load: Arc<crate::load::LoadGate>,
     /// No new worker while the Claude usage is over a limit, and fewer while the forecast
     /// says fewer agents fit before the reset (`crate::usage`; shared with the review queue).
-    pub usage: Arc<crate::usage::UsageGate>,
+    pub usage: Arc<crate::usage_gates::UsageGates>,
 }
 
 impl Ctx {

@@ -29,7 +29,7 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
     if settings.automation_paused {
         return Vec::new();
     }
-    let usage_held = ctx.usage.hold(&settings).is_some();
+    let usage_held = ctx.usage.claude.hold(&settings).is_some();
     if let Err(e) = ctx.store.write(|tx| end_stale_waits(tx)) {
         tracing::warn!("recover: cannot end the stale waits: {e}");
     }
@@ -141,6 +141,7 @@ fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Res
             let failed_at = parse_iso(&block.ts).unwrap_or(now);
             let reset = ctx
                 .usage
+                .claude
                 .five_hour_resets_at()
                 .and_then(|t| DateTime::from_timestamp(t, 0));
             ctx.store

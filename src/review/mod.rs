@@ -27,6 +27,7 @@ pub mod merge;
 pub mod merged;
 pub mod ondemand;
 pub mod queue;
+mod queue_gates;
 pub mod recheck;
 pub mod red_ci;
 pub mod requeue;
