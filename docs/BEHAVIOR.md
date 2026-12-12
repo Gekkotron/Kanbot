@@ -64,7 +64,9 @@ Kanbot-specific behavior in one place:
   brief omits the commit-identity line and the review runner's git environment sets no author
   identity.
 - `KANBAN_COAUTHOR` default `Claude <noreply@anthropic.com>`: used in the `Co-Authored-By` line
-  of the worker brief and the review fix prompt.
+  of the worker brief and the review fix prompt. Unset, the default applies to Claude workers
+  only; a Codex or Gemini worker's brief then has no co-author instruction (set explicitly, the
+  value is kept for every CLI).
 - Settings rows `worker_provider` and `worker_model` (A.2.11): the agent CLI of workers; no row = Claude.
 - `KANBAN_AUTOPILOT_EXCLUDE`: comma list of board project ids to skip.
 - `KANBAN_WORKER_MODELS` (Kanbot): the worker's model per card size, as `S=haiku,M=sonnet,
@@ -297,7 +299,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   `detail` for `question` (the question) and for `idle` when the worker's last message has a
   stop line (`stop_error`): its first non-empty line, when it starts with `API Error`, or when
   it is a usage-limit line (it classifies as a usage limit and starts with `Claude AI usage
-  limit reached`, `Claude usage limit reached`, `You've hit your` or `You have hit your`). The
+  limit reached`, `Claude usage limit reached`, `You've hit your` (ASCII or curly apostrophe,
+  Codex too), `You have hit your`, `Quota exceeded`, `You have exhausted your` or `Usage limit
+  reached for` (Gemini CLI)). The classifier also knows `exhausted your ... quota` and
+  `QUOTA_EXHAUSTED` as usage limits, and `MODEL_CAPACITY_EXHAUSTED` as an API outage. The
   worker stopped on an error instead of finishing.
 - Resume after a stop on an error or a usage limit (only a `running` worker, idle, whose last
   message has a stop line; T-595). The line is classified (`domain::transient::classify`): a
@@ -720,7 +725,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      worker starts (the row is deleted).
    - Recovery of worker blocks (Kanbot): the same run, right after the start-block recovery,
      looks at the cards in Blocked (not archived) whose latest move into `blocked` was made by
-     the card's own worker (the actor is exactly `claude:<the card id>`) from `analyst` or
+     the card's own worker (the actor is exactly `<the worker's CLI>:<the card id>`, e.g.
+     `claude:T-12`, `codex:T-12`) from `analyst` or
      `in_progress`.
      The classifier's strict form (A.4, `classify_strict`: only the lines in a machine
      format, so worker prose like `tests failed after a timeout` or `the build could not
@@ -923,9 +929,14 @@ newest one always, cut with `…` when it alone is longer), `<target>` (repo tar
 parts come from variables, not constants:
 - the worker commits with `<KANBAN_GIT_NAME>` and `<KANBAN_GIT_EMAIL>` (the commit-identity line
   is omitted when either is unset)
-- the co-author line is `Co-Authored-By: <KANBAN_COAUTHOR>`
+- the co-author line is `Co-Authored-By: <KANBAN_COAUTHOR>` (Codex and Gemini workers: left out
+  unless `KANBAN_COAUTHOR` is set)
+- the PR body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`
+  (Codex: `🤖 Generated with Codex`; Gemini: `🤖 Generated with Gemini CLI`)
+- the brief says "the repo's CLAUDE.md or AGENTS.md" wherever it names the repo's agent docs
 - `GH_TOKEN=$(gh auth token --user <KANBAN_GH_USER>)`
-- the worker sends `X-Kanban-Actor: claude:<T-012>`, moves analyst->in_progress, links the PR,
+- the worker sends `X-Kanban-Actor: <cli>:<T-012>` (`claude`, `codex` or `gemini`, the CLI the
+  worker was started on, A.2.11), moves analyst->in_progress, links the PR,
   moves in_progress->testing, blocks on failure, and ends its turn with `QUESTION FOR HUMAN:`
   when it needs a human.
 
@@ -2163,8 +2174,8 @@ counter is global across projects.
   `automation_paused`=0 (A.1.1), `auto_update`=0, `auto_agents`=0 and `auto_agents_max`=8
   (Kanbot). Stored as text ints; rows not in the table fall back to the
   defaults; update is an upsert.
-- MACHINE_ACTORS = {automation, claude, codex, plan-import, maintenance, inbox, autopilot};
-  `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`.
+- MACHINE_ACTORS = {automation, claude, codex, gemini, plan-import, maintenance, inbox, autopilot};
+  `is_machine_actor`: lowercase-trim in the set OR startswith `agent:`, `claude`, `codex`, `gemini`.
   Kanbot `resets_review_budget` = not a machine actor OR lowercase-trim equals `claude` (A.2.2).
 
 ### B.1.5 Transition rules (there are NO enforced transition rules in the store)

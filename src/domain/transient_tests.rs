@@ -377,3 +377,26 @@ fn error_line_is_the_matching_line() {
     assert_eq!(error_line("\n  plain words \nmore"), "plain words");
     assert_eq!(error_line(&"x".repeat(300)).chars().count(), 200);
 }
+
+#[test]
+fn codex_and_gemini_quota_lines_are_usage_limits() {
+    for line in [
+        "You\u{2019}ve hit your usage limit. Try again at 3:00 PM.",
+        "You've hit your usage limit. Try again at 3:00 PM.",
+        "You\u{2019}ve hit your usage limit for gpt-5. Switch to another model now, or try again later.",
+        "Quota exceeded. Check your plan and billing details.",
+        "You have exhausted your daily quota on this model.",
+        "Usage limit reached for gemini-2.5-pro.",
+        "reason: QUOTA_EXHAUSTED",
+    ] {
+        assert_eq!(key_of(classify(line)).0, "usage_limit", "{line}");
+    }
+}
+
+#[test]
+fn gemini_model_capacity_is_an_outage_not_a_usage_limit() {
+    assert_eq!(
+        key_of(classify("reason: MODEL_CAPACITY_EXHAUSTED")),
+        ("api_outage", "overloaded")
+    );
+}

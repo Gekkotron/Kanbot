@@ -29,7 +29,9 @@ pub struct AutopilotConfig {
     pub gh_user: Option<String>,
     pub git_name: Option<String>,
     pub git_email: Option<String>,
-    pub coauthor: String,
+    /// `KANBAN_COAUTHOR`; unset leaves Claude on [`DEFAULT_COAUTHOR`] and the other CLIs
+    /// without a trailer.
+    pub coauthor: Option<String>,
     /// `KANBAN_AUTOPILOT_EXCLUDE`: board project ids to skip.
     pub exclude: Vec<String>,
     pub board_url: String,
@@ -73,7 +75,7 @@ impl AutopilotConfig {
             gh_user: set("KANBAN_GH_USER"),
             git_name: set("KANBAN_GIT_NAME"),
             git_email: set("KANBAN_GIT_EMAIL"),
-            coauthor: set("KANBAN_COAUTHOR").unwrap_or_else(|| DEFAULT_COAUTHOR.into()),
+            coauthor: set("KANBAN_COAUTHOR"),
             exclude: set("KANBAN_AUTOPILOT_EXCLUDE")
                 .map(|raw| crate::api::split_list(&raw))
                 .unwrap_or_default(),
@@ -95,7 +97,7 @@ impl AutopilotConfig {
             gh_user: Some("bot".into()),
             git_name: Some("Bot Name".into()),
             git_email: Some("bot@example.test".into()),
-            coauthor: DEFAULT_COAUTHOR.into(),
+            coauthor: None,
             exclude: Vec::new(),
             board_url: "http://127.0.0.1:7777".into(),
             worker_models: WorkerModels::none(),
@@ -129,7 +131,7 @@ mod tests {
     fn identity_has_no_default_and_coauthor_does() {
         let c = AutopilotConfig::from_lookup(Path::new("/d"), env(&[]), Some(Path::new("/h")));
         assert_eq!((c.gh_user, c.git_name, c.git_email), (None, None, None));
-        assert_eq!(c.coauthor, "Claude <noreply@anthropic.com>");
+        assert_eq!(c.coauthor, None);
         assert_eq!(c.se_bin, Path::new("/h/.super.engineering/bin/se"));
         assert_eq!(c.root, Path::new("/d"));
         assert_eq!(c.board_url, "http://127.0.0.1:7777");
@@ -158,7 +160,7 @@ mod tests {
             Some(Path::new("/h")),
         );
         assert_eq!(c.gh_user.as_deref(), Some("bot"));
-        assert_eq!(c.coauthor, "Co <c@x.test>");
+        assert_eq!(c.coauthor.as_deref(), Some("Co <c@x.test>"));
         assert_eq!(c.exclude, ["a", "b", "c"]);
         assert!(c.excluded("b") && !c.excluded("d"));
         assert_eq!(c.root, Path::new("/h/root"));

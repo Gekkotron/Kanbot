@@ -321,3 +321,43 @@ fn a_worker_released_by_someone_else_is_left_alone() {
     );
     assert_left_alone(&s);
 }
+
+#[test]
+fn recover_matches_the_worker_prefix() {
+    let s = setup();
+    idle(&s);
+    as_codex(&s);
+    blocked_as(
+        &s,
+        &format!("codex:{}", s.card),
+        "in_progress",
+        &format!("Blocked: {ERR}"),
+    );
+    run_sync(&s.f.ctx);
+    assert_eq!(sweep(&s, 0).len() + sweep(&s, 6).len(), 1);
+    assert_eq!(s.f.status(&s.card), "in_progress");
+}
+
+#[test]
+fn a_claude_block_on_a_codex_worker_is_not_recovered() {
+    let s = setup();
+    idle(&s);
+    as_codex(&s);
+    block(&s, &format!("Blocked: {ERR}"));
+    run_sync(&s.f.ctx);
+    assert!(sweep(&s, 600).is_empty());
+    assert_eq!(s.f.status(&s.card), "blocked");
+}
+
+fn as_codex(s: &Setup) {
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE workers SET provider='codex' WHERE task_id=?1",
+                [&s.card],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}

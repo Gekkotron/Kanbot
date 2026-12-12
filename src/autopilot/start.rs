@@ -301,7 +301,7 @@ fn start(
         .and_then(|c| ctx.cfg.worker_models.for_size(&c.size));
     let model = worker_model(provider, setting.model(), by_size);
     let launched = card
-        .and_then(|card| write_brief(ctx, project, &card))
+        .and_then(|card| write_brief(ctx, project, &card, provider))
         .map_err(LaunchError::Create)
         .and_then(|brief| {
             let names = (card_id, short.as_str());

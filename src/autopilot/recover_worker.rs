@@ -99,7 +99,7 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
 }
 
 /// The one test for "this card comes back": its latest block is a recoverable block by its own
-/// worker (`claude:<id>`) from Analyst or In progress, the card is not archived, and its newest
+/// worker (`<its CLI>:<id>`, e.g. `claude:<id>`) from Analyst or In progress, the card is not archived, and its newest
 /// worker row is running or can be re-opened (A.1.6). Returns the block, the column it came
 /// from and its failure. The sweep and the worktree cleanup both use it, so a worktree is kept
 /// exactly when the card will return to a worker.
@@ -114,7 +114,13 @@ pub(super) fn recoverable(
         block.comment.as_deref().unwrap_or_default(),
     ));
     let from = block.from_status.clone().unwrap_or_default();
-    if block.actor != format!("claude:{id}")
+    let worker = worker_ops::tracked(c)?
+        .into_iter()
+        .find(|w| w.task_id == id);
+    let Some(worker) = worker else {
+        return Ok(None);
+    };
+    if block.actor != format!("{}:{id}", worker.provider().as_str())
         || !matches!(from.as_str(), "analyst" | "in_progress")
         || !failure.class.is_recoverable()
     {
@@ -125,10 +131,7 @@ pub(super) fn recoverable(
         [id],
         |r| Ok(r.get::<_, i64>(0)? > 0),
     )?;
-    let worker_ok = worker_ops::tracked(c)?
-        .into_iter()
-        .find(|w| w.task_id == id)
-        .is_some_and(|w| w.state == WorkerState::Running || released_for_reopen(&w));
+    let worker_ok = worker.state == WorkerState::Running || released_for_reopen(&worker);
     Ok((live && worker_ok).then_some((block, from, failure)))
 }
 
