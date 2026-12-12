@@ -1356,7 +1356,8 @@ crashed: <e>`, exit 1. (Kanbot) An unexpected error that is a network error (bel
 timeout`, `i/o timeout`, `operation timed out`, `connection timed out`, `connection reset`,
 `connection refused`, `could not resolve host`, `no such host`, `network is unreachable`,
 `unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout`,
-`5\d\d internal server error`, or gh's offline message `error connecting to <host>` /
+`5\d\d internal server error`, `something went wrong while executing your query` (GitHub's
+GraphQL 5xx), or gh's offline message `error connecting to <host>` /
 `check your internet connection`. Every `gh` call of the runner except `gh pr merge` is run again
 after 2 s and then 5 s when it fails with one; the board's GitHub sweeps do not retry (they run
 again within a minute).

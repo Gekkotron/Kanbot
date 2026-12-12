@@ -44,6 +44,11 @@ fn every_wording_keeps_its_class() {
             "server",
         ),
         ("HTTP 504: Gateway Timeout", "api_outage", "server"),
+        (
+            "GraphQL: Something went wrong while executing your query on 2026-12-10T17:05:34Z. Please include `ab12` when reporting this issue.",
+            "api_outage",
+            "graphql",
+        ),
         // git's `fatal: unable to access` prefix is not a class: the cause after it decides
         (
             "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
