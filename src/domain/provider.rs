@@ -68,6 +68,15 @@ impl Provider {
         }
     }
 
+    /// The name of the CLI itself, as the settings and the start errors say it.
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Gemini => "Gemini CLI",
+            p => p.name(),
+        }
+    }
+
     /// An agent CLI that can edit and commit (a possible fixer); the others are chat APIs.
     pub fn is_agent(self) -> bool {
         matches!(self, Provider::Claude | Provider::Codex | Provider::Gemini)
@@ -206,6 +215,9 @@ mod tests {
         }
         assert_eq!(Provider::Groq.key_env(), Some("GROQ_API_KEY"));
         assert_eq!(Provider::Nvidia.name(), "NVIDIA");
+        assert_eq!(Provider::Claude.cli_name(), "Claude Code");
+        assert_eq!(Provider::Codex.cli_name(), "Codex");
+        assert_eq!(Provider::Gemini.cli_name(), "Gemini CLI");
     }
 
     #[test]

@@ -460,3 +460,15 @@ fn agent_lookup_filters_on_the_provider() {
         .unwrap();
     assert_eq!(found.stable_target_id.as_deref(), Some("x"));
 }
+
+#[test]
+fn provider_refusals_are_not_enabled_or_not_installed() {
+    assert!(provider_refusal(
+        "se layout run tabs failed (3): provider 'gemini' is not enabled for this workspace (validation_failed)"
+    ));
+    assert!(provider_refusal("codex is not installed"));
+    assert!(!provider_refusal(
+        "se layout run tabs failed (1): no capacity"
+    ));
+    assert!(!provider_refusal("forbidden"));
+}

@@ -6,6 +6,15 @@ use super::se::{AGENT_TIMEOUT, Se, WORKTREE_TIMEOUT};
 use crate::domain::model_id;
 use crate::domain::provider::Provider;
 
+/// Whether a failed launch says the provider cannot run in super.engineering: it is off for
+/// the workspace or its CLI is not installed. Like [`super::se_errors::is_refusal`], no card
+/// can start on that provider until it is fixed.
+pub fn provider_refusal(error: &str) -> bool {
+    ["is not enabled for this workspace", "is not installed"]
+        .iter()
+        .any(|w| error.contains(w))
+}
+
 impl Se<'_> {
     /// Step two: start the agent in an existing worktree: `se layout run tabs --worktree
     /// <path> --provider <provider> [--model <m>] --label <l> --prompt <brief text> --output

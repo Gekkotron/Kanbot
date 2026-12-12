@@ -87,7 +87,7 @@ pub(super) fn record_started(
     });
     let provider_part = match provider {
         Provider::Claude => String::new(),
-        p => format!(", {}", p.name()),
+        p => format!(", {}", p.cli_name()),
     };
     let model_part = model.map(|m| format!(", model {m}")).unwrap_or_default();
     let comment = format!(

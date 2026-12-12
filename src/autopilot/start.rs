@@ -11,14 +11,15 @@ use super::brief::write as write_brief;
 use super::caps::{Candidate, Caps, Refusal, check_claim, held_slots};
 use super::discover::ProjectInfo;
 use super::launch::{LaunchError, launch};
+use super::model::worker_model;
 use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
-use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 #[cfg(test)]
 use crate::domain::worker::WorkerState;
+use crate::store::settings;
 use crate::store::workers::NewWorker;
 use crate::store::{Result, task_ops, tasks, worker_ops, workers};
 
@@ -286,12 +287,19 @@ fn start(
         .store
         .read(|c| tasks::get_required(c, &ctx.att_dir, card_id, Some(0)))
         .map_err(es);
-    // The model follows the card's size (A.1.8): small cards do not need a large model.
-    let model = card
+    // The CLI and its model are the worker settings; Claude without a model follows the
+    // card's size (A.1.8): small cards do not need a large model.
+    let setting = ctx
+        .store
+        .read(settings::worker_settings)
+        .map_err(|e| tracing::warn!("dispatch: {card_id}: worker settings unreadable: {e}"))
+        .unwrap_or_default();
+    let provider = setting.provider;
+    let by_size = card
         .as_ref()
         .ok()
-        .and_then(|c| ctx.cfg.worker_models.for_size(&c.size))
-        .map(str::to_string);
+        .and_then(|c| ctx.cfg.worker_models.for_size(&c.size));
+    let model = worker_model(provider, setting.model(), by_size);
     let launched = card
         .and_then(|card| write_brief(ctx, project, &card))
         .map_err(LaunchError::Create)
@@ -302,7 +310,7 @@ fn start(
                 project,
                 names,
                 &label,
-                Provider::Claude,
+                provider,
                 model.as_deref(),
                 &brief,
             )
@@ -314,15 +322,7 @@ fn start(
                 "dispatch: {card_id}: worker started in worktree {}",
                 basename(&l.worktree)
             );
-            record_started(
-                ctx,
-                card_id,
-                row_id,
-                &label,
-                Provider::Claude,
-                model.as_deref(),
-                l,
-            );
+            record_started(ctx, card_id, row_id, &label, provider, model.as_deref(), l);
             Start::Started(label)
         }
         Err(LaunchError::Create(e)) => start_failed(ctx, card_id, from.status, row_id, e, now),
@@ -345,3 +345,6 @@ mod retry_tests;
 #[cfg(test)]
 #[path = "start_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "start_worker_tests.rs"]
+mod worker_tests;

@@ -9,6 +9,7 @@ use super::discover::ProjectInfo;
 use crate::domain::provider::Provider;
 use crate::ext::se::{
     AGENT_TIMEOUT, Se, is_refusal, is_timeout, is_transient, parse_created, pick_launched,
+    provider_refusal,
 };
 use crate::ext::se_workspace::find_worktree;
 use crate::store::settings;
@@ -31,6 +32,26 @@ pub const LAUNCH_TRIES: u32 = 4;
 const LAUNCH_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
 const LAUNCH_DELAY: std::time::Duration = std::time::Duration::ZERO;
+
+/// The dispatcher's error for a refused start. A provider refusal (the worker CLI is off or
+/// not installed in super.engineering) names the CLI and puts the card in the back-off, so
+/// the next passes leave it alone; any other refusal is `se` itself refusing.
+pub(super) fn refusal_text(ctx: &Ctx, card_id: &str, why: &str) -> String {
+    if !provider_refusal(why) {
+        return format!("super.engineering refused to create a worktree: {why}");
+    }
+    ctx.backoff.record_failure(card_id);
+    let cli = ctx
+        .store
+        .read(settings::worker_settings)
+        .unwrap_or_default()
+        .provider
+        .cli_name();
+    format!(
+        "{cli} is not enabled in super.engineering: install it and turn it on there, or pick \
+         another worker agent in Settings"
+    )
+}
 
 /// A worker that runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +168,9 @@ pub fn launch(
             worktree,
             branch,
         }),
+        // The provider is off or not installed: no card can start on it (the worktree stays
+        // and is reused by the next try).
+        Err(error) if provider_refusal(&error) => Err(LaunchError::Refused(error)),
         Err(error) => Err(LaunchError::Launch { worktree, error }),
     }
 }

@@ -30,6 +30,7 @@ pub fn tool_path(se_bin: &Path) -> String {
 pub use super::se_agent::{SeAgent, parse_agents, pick_agent, pick_launched};
 use super::se_errors::KILLED;
 pub use super::se_errors::{is_refusal, is_timeout, is_transient, is_unreachable};
+pub use super::se_launch::provider_refusal;
 
 /// Every dict with `id`, `project_id` and `path` in a `se workspace list --json` answer.
 pub fn workspace_items(data: &Value) -> Vec<Value> {

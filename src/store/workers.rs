@@ -236,6 +236,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_provider_value_reads_as_claude() {
+        let (_dir, store) = temp_store();
+        add_task(&store, "T-001");
+        let id = store
+            .write(|tx| insert(tx, &NewWorker::claim("T-001", "default", "a")))
+            .unwrap();
+        store
+            .write(|tx| {
+                tx.execute("UPDATE workers SET provider='foo' WHERE id=?1", [id])?;
+                Ok(())
+            })
+            .unwrap();
+        let w = store.read(|c| current(c, "T-001")).unwrap().unwrap();
+        assert_eq!(w.provider.as_deref(), Some("foo"));
+        assert_eq!(w.provider(), Provider::Claude);
+    }
+
+    #[test]
     fn set_agent_records_provider_and_model() {
         let (_dir, store) = temp_store();
         add_task(&store, "T-001");

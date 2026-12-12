@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::dispatch_pace::hold_and_pace;
+use super::launch::refusal_text;
 use super::start::{Start, start_card_at, start_forced_at};
 use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
 use crate::domain::settings::Settings;
@@ -324,9 +325,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
                 if forced {
                     ctx.forced.add(&cand.card_id);
                 }
-                error = Some(format!(
-                    "super.engineering refused to create a worktree: {why}"
-                ));
+                error = Some(refusal_text(ctx, &cand.card_id, &why));
                 break;
             }
             Start::HalfStarted(why) => {

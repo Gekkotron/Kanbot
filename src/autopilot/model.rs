@@ -2,6 +2,24 @@
 //! dispatcher from the card's size, so that small cards do not spend a large model's tokens.
 //! `None` means no `--model`: the provider's own default.
 
+use crate::domain::provider::Provider;
+
+/// The model of a worker on `provider`: the setting's model wins; Claude then follows the
+/// size table (`by_size`), the other CLIs use their own default.
+pub fn worker_model(
+    provider: Provider,
+    setting: Option<&str>,
+    by_size: Option<&str>,
+) -> Option<String> {
+    setting
+        .or(if provider == Provider::Claude {
+            by_size
+        } else {
+            None
+        })
+        .map(str::to_string)
+}
+
 /// The sizes a card can have (docs/BEHAVIOR.md, B: SIZES).
 const SIZES: [&str; 4] = ["S", "M", "L", "XL"];
 
