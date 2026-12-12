@@ -37,7 +37,7 @@ fn review_only_posts_the_findings_and_neither_fixes_nor_merges() {
     assert!(h.moves().is_empty(), "the card stays in Testing");
     assert_eq!(claude_calls(&h).len(), 1, "one review, no fix");
     assert_eq!(h.called("gh pr merge https"), 0);
-    assert_eq!(h.called("push origin"), 0);
+    assert_eq!(h.called("push --no-verify origin"), 0);
     assert_eq!(h.called("gh pr checks"), 0, "no CI wait");
     assert_eq!(h.called("gh api repos/"), 0, "no merge method needed");
     assert_checkout_removed(&h);
@@ -95,7 +95,7 @@ fn fix_runs_one_round_on_the_brief_pushes_and_does_not_merge() {
     assert_eq!(calls.len(), 1, "one fix, no review");
     assert!(calls[0][1].starts_with("Rename foo to bar\n\nFix only these."));
     assert!(!calls[0].contains(&"--json-schema".to_string()));
-    assert_eq!(h.called("push origin HEAD:feat/x"), 1);
+    assert_eq!(h.called("push --no-verify origin HEAD:feat/x"), 1);
     assert_eq!(h.called("gh pr merge https"), 0);
     assert_checkout_removed(&h);
 }
@@ -119,7 +119,7 @@ fn a_fix_with_no_commit_is_a_comment_not_a_block() {
         ["review: fix round 1 produced no commit: fixed"]
     );
     assert!(h.moves().is_empty());
-    assert_eq!(h.called("push origin"), 0);
+    assert_eq!(h.called("push --no-verify origin"), 0);
 }
 
 #[test]
@@ -141,5 +141,5 @@ fn a_fix_stops_before_the_push_when_the_card_was_archived_meanwhile() {
     h.script_cards(vec![card("in_progress"), gone]);
     assert_eq!(h.run_with_brief(Mode::Fix, Some("Do it")), 0);
     assert_eq!(h.comments(), ["review: card was archived, stopping"]);
-    assert_eq!(h.called("push origin"), 0);
+    assert_eq!(h.called("push --no-verify origin"), 0);
 }

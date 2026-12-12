@@ -223,6 +223,40 @@ async fn the_real_listener_opens_checks_and_closes() {
 }
 
 #[tokio::test]
+async fn a_rotate_after_the_gate_ends_the_socket_at_once() {
+    use super::lan::{Admission, admit};
+
+    let (h, _) = board_on("127.0.0.1");
+    let token = token_of(&turn_on(&h).await);
+    let req = Request::builder()
+        .uri("/ws")
+        .header("cookie", format!("kb_phone={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let Admission::Admitted {
+        revocation: Some(revocation),
+    } = admit(&h.state.phone, &req)
+    else {
+        panic!("the gate admits the socket's token");
+    };
+    let mut closed = revocation.0;
+    // Nothing has changed yet: the socket stays open.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), closed.changed())
+            .await
+            .is_err()
+    );
+    // Disconnect phones lands after the gate, before the handler subscribes.
+    h.state.phone.rotate(&h.state).unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(1), closed.changed()).await;
+    assert!(
+        matches!(ended, Ok(Ok(()))),
+        "the handler sees the change at once"
+    );
+    off(&h).await;
+}
+
+#[tokio::test]
 async fn ws_needs_the_cookie_and_ends_when_phones_are_disconnected() {
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
