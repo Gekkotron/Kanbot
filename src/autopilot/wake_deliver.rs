@@ -6,7 +6,6 @@
 use super::Ctx;
 use super::plan::worker_state;
 use crate::domain::question::MESSAGE_PREFIX;
-use crate::ext::se::parse_created;
 use crate::store::workers::Worker;
 
 /// How the comment reached the woken worker.
@@ -92,7 +91,7 @@ pub fn deliver(
     moved: bool,
     text: &str,
 ) -> Result<Delivered, String> {
-    let se = ctx.se();
+    let se = ctx.launcher();
     let wt = w.worktree.as_deref().unwrap_or_default();
     if w.worktree_cleanup.as_deref() == Some("closed") {
         se.worktree_open(wt, None)?;
@@ -112,6 +111,6 @@ pub fn deliver(
         }
     }
     let prompt = prompt(ctx, &w.task_id, card_status, moved, text);
-    let answer = se.layout_run_tabs(wt, w.provider(), w.model.as_deref(), &label, &prompt)?;
-    Ok(Delivered::Launched(parse_created(&answer).1))
+    let answer = se.launch(wt, w.provider(), w.model.as_deref(), &label, &prompt)?;
+    Ok(Delivered::Launched(answer.target))
 }

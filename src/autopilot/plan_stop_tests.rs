@@ -11,7 +11,8 @@ fn at(secs: i64) -> String {
     format_iso(parse_iso(T0).unwrap() + chrono::TimeDelta::seconds(secs))
 }
 
-/// One pass of the plan; the memo and the stored episode carry over to the next one.
+/// One pass of the plan; the memo, the stored episode and its last resume carry over to the
+/// next one.
 fn pass(s: &mut Snapshot, m: &mut SyncMemo, now: &str) -> Actions {
     let a = plan_card(s, m, now);
     match &a.episode {
@@ -19,8 +20,30 @@ fn pass(s: &mut Snapshot, m: &mut SyncMemo, now: &str) -> Actions {
         EpisodeChange::End => s.stop_episode = None,
         EpisodeChange::Keep => {}
     }
+    // The resume of an earlier episode is not this one's (the sync reads it since started_at).
+    let started = s.stop_episode.as_ref().map(|e| e.started_at.clone());
+    if s.stop_tried_at
+        .as_ref()
+        .is_some_and(|t| started.is_none_or(|b| *t < b))
+    {
+        s.stop_tried_at = None;
+    }
+    if a.send.as_ref().is_some_and(|x| x.resumed.is_some()) {
+        s.stop_tried_at = Some(now.to_string());
+    }
     *m = a.memo.clone();
     a
+}
+
+/// The worker runs (a working pass), then stops on the same text again at `now`.
+fn runs_then_stops(s: &mut Snapshot, m: &mut SyncMemo, working_at: &str, now: &str) -> Actions {
+    let mut working = snap("working");
+    working.moved_at = s.moved_at.clone();
+    working.stop_episode = s.stop_episode.clone();
+    working.stop_tried_at = s.stop_tried_at.clone();
+    pass(&mut working, m, working_at);
+    s.stop_episode = working.stop_episode;
+    pass(s, m, now)
 }
 
 fn limit_text(reset_in: i64) -> String {
@@ -134,15 +157,74 @@ fn an_empty_or_blank_read_keeps_the_episode() {
 fn a_continuing_episode_says_it_is_still_failing_every_six_hours() {
     let (mut s, mut m) = (stopped(CONN), memo());
     pass(&mut s, &mut m, T0);
-    let mut working = snap("working");
-    working.moved_at = s.moved_at.clone();
-    working.stop_episode = s.stop_episode.clone();
-    pass(&mut working, &mut m, &at(10));
-    s.stop_episode = working.stop_episode;
-    let late = at(6 * 3600 + 20);
-    let a = pass(&mut s, &mut m, &late);
-    assert!(a.notes[0].starts_with("↻ still failing: network error"));
-    assert_eq!(s.stop_episode.unwrap().noted_at, late);
+    // each resume fails again a minute later, so the episode goes on past 6 hours
+    let mut t = 0;
+    let note = loop {
+        let a = runs_then_stops(&mut s, &mut m, &at(t + 10), &at(t + 60));
+        assert!(a.send.is_none(), "the back-off holds");
+        if let Some(n) = a.notes.first() {
+            break (t + 60, n.clone());
+        }
+        t = parse_iso(s.stop_episode.as_ref().unwrap().next_at.as_deref().unwrap())
+            .unwrap()
+            .signed_duration_since(parse_iso(T0).unwrap())
+            .num_seconds();
+        assert!(pass(&mut s, &mut m, &at(t)).send.is_some());
+    };
+    assert!(note.1.starts_with("↻ still failing: network error"));
+    assert!(note.0 >= 6 * 3600);
+    assert_eq!(s.stop_episode.unwrap().noted_at, at(note.0));
+}
+
+#[test]
+fn a_stop_long_after_the_last_resume_starts_a_new_episode() {
+    let (mut s, mut m) = (stopped(CONN), memo());
+    pass(&mut s, &mut m, T0);
+    runs_then_stops(&mut s, &mut m, &at(10), &at(60));
+    let resumed = pass(&mut s, &mut m, &at(360));
+    assert!(resumed.send.is_some());
+    assert_eq!(s.stop_episode.as_ref().unwrap().tries, 2);
+    // the gap counts from the last resume, not from the episode's start
+    let gap = 2 * 3600;
+    let (mut s2, mut m2) = (s.clone(), m.clone());
+    let near = runs_then_stops(&mut s2, &mut m2, &at(400), &at(360 + gap - 1));
+    assert!(near.send.is_none() && near.notes.is_empty(), "continues");
+    assert_eq!(s2.stop_episode.unwrap().started_at, T0);
+    // one long turn after the resume, then an unrelated error: a new episode, tried at once
+    let late = at(360 + gap);
+    let far = runs_then_stops(&mut s, &mut m, &at(400), &late);
+    assert_eq!(far.send.unwrap().resumed.as_deref(), Some(CONN));
+    assert!(far.notes[0].starts_with("↻ waiting: network error"));
+    let ep = s.stop_episode.unwrap();
+    assert_eq!(
+        (ep.tries, ep.started_at, ep.noted_at),
+        (1, late.clone(), late)
+    );
+}
+
+const RATE: &str = r#"API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"Number of request tokens has exceeded your per-minute rate limit"}}"#;
+
+#[test]
+fn a_rate_limit_stop_uses_the_plain_back_off() {
+    let (mut s, mut m) = (stopped(RATE), memo());
+    // the board's 5-hour reset and the usage hold are about usage, not a per-minute limit
+    s.usage.resets_at = Some(parse_iso(T0).unwrap() + chrono::TimeDelta::seconds(3 * 3600));
+    s.usage.held = true;
+    let first = pass(&mut s, &mut m, T0);
+    assert!(first.send.is_none());
+    assert!(first.notes[0].starts_with("↻ waiting: usage limit"));
+    let ep = s.stop_episode.as_ref().unwrap();
+    assert_eq!(ep.next_at.as_deref(), Some(at(300).as_str()));
+    assert!(pass(&mut s, &mut m, &at(299)).send.is_none());
+    let send = pass(&mut s, &mut m, &at(300)).send.unwrap();
+    assert_eq!(send.resumed.as_deref(), Some(RATE));
+    // it stops on it again: the back-off, not the reset
+    let again = runs_then_stops(&mut s, &mut m, &at(310), &at(360));
+    assert!(again.send.is_none());
+    assert_eq!(
+        s.stop_episode.unwrap().next_at.as_deref(),
+        Some(at(360 + 300).as_str())
+    );
 }
 
 #[test]

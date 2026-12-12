@@ -58,7 +58,9 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 - **License:** MIT. See `LICENSE`.
 - **External tools** (`se`, `gh`, `git`, `claude`, `codex`, `gemini`) are called as
   subprocesses, never linked, and always go through one `Cmd` trait so that tests can fake
-  them. Nothing else spawns processes.
+  them. Nothing else spawns processes. The autopilot reaches the app that runs its workers only through the
+  `Launcher` trait (`src/ext/launcher.rs`); super.engineering is its one backend so far
+  (Orca is planned: docs/superpowers/specs/2026-12-11-orca-launcher-design.md).
 - No Docker anywhere, and CI runs no emulators.
 
 ## What is not included
@@ -317,7 +319,9 @@ src/
     cmd.rs                `Cmd` trait + real impl
     no_secrets.rs         a `Cmd` whose children never inherit `GH_TOKEN` or a chat API key
     fake.rs               scripted `Cmd` for tests
+    launcher.rs           `Launcher`: the app that runs the workers, and its types
     se.rs                 `se`: typed calls
+    se_launcher.rs        super.engineering as a `Launcher`
     se_agent.rs           which of a worktree's agents is the worker
     se_launch.rs          se: start an agent in a worktree, the model catalog, provider refusals
     se_workspace.rs       readers of `se workspace list --json`

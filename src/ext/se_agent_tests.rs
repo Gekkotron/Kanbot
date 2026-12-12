@@ -1,8 +1,8 @@
 use super::*;
 use serde_json::json;
 
-fn agent(state: &str, id: &str, provider: &str, label: Option<&str>) -> SeAgent {
-    SeAgent {
+fn agent(state: &str, id: &str, provider: &str, label: Option<&str>) -> Agent {
+    Agent {
         state: state.into(),
         stable_target_id: Some(id.into()),
         provider_key: Some(provider.into()),
@@ -10,7 +10,7 @@ fn agent(state: &str, id: &str, provider: &str, label: Option<&str>) -> SeAgent 
     }
 }
 
-fn id(a: Option<SeAgent>) -> Option<String> {
+fn id(a: Option<Agent>) -> Option<String> {
     a.and_then(|a| a.stable_target_id)
 }
 

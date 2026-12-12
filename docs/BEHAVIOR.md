@@ -311,7 +311,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (`Network`, `ApiOutage` or `UsageLimit`) is resumed on the shared back-off, every time the
   worker stops again, not once per kind of error:
   - The wait is the card's `recovery` row on path `worker_stop` (B.1.2), so a restart keeps it.
-    Its `episode` is the card's `moved_at`; `tries` counts the resumes.
+    Its `episode` is the card's `moved_at`; `tries` counts the resumes. A worker that ran and
+    stops 2 h or more after the row's last resume (the newest `↻ resumed after` comment of the
+    sync since the row's `started_at`; `started_at` when it made none) starts a new episode,
+    as a worker block does (A.1.8), so a long turn that ends on an unrelated error is tried at
+    once with a new `↻ waiting` note.
   - A failure is fresh when the card has no waiting row, the row is of another episode, the row's
     `next_at` is empty (its try was just sent), or the worker really ran since the last pass
     (the memo's `last_state` is `working`, `approval` or `question`; a `gone` or unknown state
@@ -325,7 +329,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   - A usage-limit stop waits for the reset plus 2 minutes: the board's 5-hour reset when it
     falls within 5 hours after the stop, else the epoch in the line (`usage limit
     reached|<epoch>`), never less than the back-off. It is also held back while the usage hold
-    is on (`UsageGate::hold`), and sent once it lifts.
+    is on (`UsageGate::hold`), and sent once it lifts. A rate limit (kind `rate_limit`: an
+    `API Error: 429 ... rate_limit_error`, a per-minute limit) keeps the usage-limit class but
+    waits only the back-off (its first try 5 minutes after the stop, or the epoch in the
+    line): neither the board's 5-hour reset nor the usage hold applies to it.
   - When `next_at` has passed (and a usage limit is not held), the sync sends `"Your last turn
     ended on a transient API error. Continue from where you stopped: check git status first,
     then carry on with the task."`, sets `resumed=<kind>`, sets `tries+1` and `next_at` to
@@ -776,8 +783,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      resolve host x; needs a human` is never taken for an error) must call the block's comment
      recoverable. An error marker counts at the start of a line, behind a markdown prefix
      (`- `, `> `, a backtick) and a timestamp (`2026-12-11T10:00:00Z `), or right after a
-     `: ` / `; `, with an optional tool error code in between (`curl: (6) Could not resolve
-     host: x`, `[6] ...`); `could not resolve host` also counts right after a `(` (cargo's
+     `: ` / `; `; only `could not resolve host` may have a tool error code in between
+     (`curl: (6) Could not resolve host: x`, `[6] ...`), so a numbered list in prose
+     (`two issues: (1) HTTP 503 from staging`) is not an error line; `could not resolve host`
+     also counts right after a `(` (cargo's
      `[6] Couldn't resolve host name (Could not resolve host: x)`). A leading `Blocked:` (any case) is dropped from each line, so the error line
      is `API Error: Connection error.`. The card waits on the
      `worker_block` row of `recovery` (B.1.1); the episode id is the block's history row id.
@@ -1894,8 +1903,9 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   agent cap (null while `usage_pace` is off), `of` the ceiling, `bound` the window whose budget is below
   the ceiling (the tighter one), `estimated` true once a per-agent rate is known, that is once a
   board agent has run (T-596; until then `cap` is `of` by default, not an estimate, or the start
-  value with auto agents; `cap` also falls back to that default right after a 5-hour reset, with
-  `estimated` still true, until the new window has readings enough for an estimate, T-622),
+  value with auto agents; `cap` may also fall back to that default right after a 5-hour reset,
+  with `estimated` still true, when neither window has an estimate yet: the week window usually
+  has one, and then sets the cap on that same read, T-622),
   `auto` (T-623) true while auto agents are on, `readings` the kept readings of the current
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
@@ -2050,13 +2060,16 @@ The strict form (`classify_strict`, for a worker's own words in a block comment)
 the lines in a machine format: a line that starts (blanks aside), or has right after a `: `
 or `; ` separator, `API Error`, `error connecting to`, `fatal: unable to access`, an HTTP 5xx
 or 429 status, `429 Too Many Requests` or `could not resolve host` (so `error: RPC failed;
-HTTP 503 ...` and `Error: API Error: 529 overloaded` count). A markdown prefix, a timestamp
-and a tool's error code (`(6) `, `[6] `) may come before the marker (`curl: (6) Could not
-resolve host: x`), and `could not resolve host` also counts right after a `(`. A line that
+HTTP 503 ...` and `Error: API Error: 529 overloaded` count). A markdown prefix and a timestamp
+may come before the marker, a tool's error code (`(6) `, `[6] `) only before `could not
+resolve host` (`curl: (6) Could not resolve host: x`; `two issues: (1) HTTP 503 from
+staging` is prose), and `could not resolve host` also counts right after a `(`. A line that
 is just `429` counts, and so does one holding `could not configure socket` or `usage limit
-reached`. The same words inside
-a sentence (`Blocked: repeated API errors from the staging DB; needs a human`, `staging
-answered HTTP 503; needs a human`) are prose and never count.
+reached`. The same words in the middle of a clause (`Blocked: repeated API errors from the
+staging DB; needs a human`, `staging answered HTTP 503; needs a human`) are prose and do not
+count. A known limit: prose that opens a clause with a marker right after a `: ` or `; `
+(`Root cause: HTTP 503 from the staging DB; needs a human`, `Tried twice; API error from
+staging (connection refused), ...`) has the shape of `error: RPC failed; HTTP 503` and counts.
 
 ## A.5 Logs
 

@@ -107,6 +107,56 @@ fn the_same_kind_twice_is_resumed_twice() {
     assert_eq!(stop_row(&s).unwrap().tries, 2);
 }
 
+/// Date the card's history (the `↻ resumed after` comment among it) `secs` ago.
+fn history_at(s: &Setup, secs: i64) {
+    let ts = format_iso(Utc::now() - Duration::seconds(secs));
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE task_history SET ts=?2 WHERE task_id=?1",
+                rusqlite::params![s.card, ts],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_stop_hours_after_the_last_resume_starts_a_new_episode() {
+    let s = setup();
+    let worker = live_worker(&s, "idle", CONN);
+    run_sync(&s.f.ctx);
+    assert_eq!(sends(&s).len(), 1);
+    // the episode started 3 hours ago, but its last resume was an hour ago: it continues
+    let old = format_iso(Utc::now() - Duration::seconds(3 * 3600));
+    let mut row = stop_row(&s).unwrap();
+    (row.started_at, row.noted_at) = (old.clone(), old.clone());
+    s.f.ctx.store.write(|tx| recovery::put(tx, &row)).unwrap();
+    history_at(&s, 3600);
+    set(&worker, "working", "on it");
+    run_sync(&s.f.ctx);
+    set(&worker, "idle", CONN);
+    run_sync(&s.f.ctx);
+    assert_eq!(sends(&s).len(), 1, "the back-off holds");
+    assert_eq!(stop_row(&s).unwrap().started_at, old);
+    // the last resume is 3 hours old: the worker ran one long turn since, a new episode
+    history_at(&s, 3 * 3600);
+    set(&worker, "working", "on it");
+    run_sync(&s.f.ctx);
+    set(&worker, "idle", CONN);
+    run_sync(&s.f.ctx);
+    assert_eq!(sends(&s).len(), 2, "tried at once");
+    let row = stop_row(&s).unwrap();
+    assert_eq!(row.tries, 1);
+    assert!(row.started_at > old);
+    let comments = s.f.comments(&s.card);
+    let waiting = comments
+        .iter()
+        .filter(|(a, t)| a == "autopilot" && t.starts_with("↻ waiting: network error"));
+    assert_eq!(waiting.count(), 2, "a new waiting note");
+}
+
 #[test]
 fn a_permanent_error_clears_the_wait() {
     let s = setup();

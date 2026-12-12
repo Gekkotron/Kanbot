@@ -11,14 +11,12 @@ use chrono::{DateTime, Utc};
 use super::caps::{Candidate, Caps, Refusal, sort_queue};
 use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::dispatch_pace::hold_and_pace;
+use super::dispatch_skip::{passed_over, start_waits};
 use super::launch::refusal_text;
 use super::start::{Start, start_card_at, start_forced_at};
 use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
 use crate::domain::settings::Settings;
-use crate::domain::time::parse_iso;
-use crate::ext::se::{AGENT_TIMEOUT, primary_projects};
-use crate::ext::se_workspace::project_meta;
-use crate::store::recovery::{self, Episode, PATH_START};
+use crate::ext::se::AGENT_TIMEOUT;
 use crate::store::settings as store_settings;
 use crate::store::tasks;
 
@@ -155,23 +153,6 @@ pub fn run_dispatch(ctx: &Ctx) -> PassResult {
     run_dispatch_at(ctx, Utc::now())
 }
 
-/// Whether a card waits on a recoverable start failure at `now` (docs/BEHAVIOR.md, A.1.8,
-/// step 4). A person's move since the failure ends the wait instead.
-fn waiting(ctx: &Ctx, card_id: &str, row: &Episode, now: DateTime<Utc>) -> bool {
-    let due = row.next_at.as_deref().and_then(parse_iso);
-    if due.is_none_or(|due| due <= now) {
-        return false;
-    }
-    let moved = ctx
-        .store
-        .read(|c| recovery::person_moved_since(c, card_id, &row.started_at))
-        .unwrap_or(false);
-    if moved && let Err(e) = ctx.store.write(|tx| recovery::end(tx, card_id, PATH_START)) {
-        tracing::warn!("dispatch: {card_id}: cannot end the wait: {e}");
-    }
-    !moved
-}
-
 /// [`run_dispatch`] at a given time, which the waits of recoverable start failures read.
 pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     let (settings, mut caps) = read_settings(ctx);
@@ -181,11 +162,8 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     if settings.automation_paused {
         return PassResult::ok("skip: automation is paused");
     }
-    let (se_map, meta) = match ctx.se().workspace_list(AGENT_TIMEOUT) {
-        Ok(data) => (
-            primary_projects(&data, super::real_path),
-            project_meta(&data),
-        ),
+    let (se_map, meta) = match ctx.launcher().inventory(AGENT_TIMEOUT) {
+        Ok(inv) => (inv.primary_projects(super::real_path), inv.meta),
         Err(e) => {
             return PassResult::classify(format!("skip: super.engineering not reachable ({e})"));
         }
@@ -242,13 +220,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     let mut reviews_first = 0;
     let mut held = 0;
     let by_id: HashMap<&str, &ProjectInfo> = projects.iter().map(|p| (p.id.as_str(), p)).collect();
-    let waits: HashMap<String, Episode> = ctx
-        .store
-        .read(|c| recovery::list(c, PATH_START))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| (e.task_id.clone(), e))
-        .collect();
+    let waits = start_waits(ctx);
     let mut closed_projects: HashSet<String> = HashSet::new();
     let (mut started, mut skipped, mut error) = (Vec::new(), 0, wakes.error.clone());
     let order = ordered(ctx, queue(&projects));
@@ -260,20 +232,8 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         if !forced && closed_projects.contains(&cand.project_id) {
             continue;
         }
-        if !forced && ctx.backoff.skip(&cand.card_id) {
-            tracing::debug!(
-                "dispatch: {}: in back-off after a failed start",
-                cand.card_id
-            );
-            continue;
-        }
-        if let Some(row) = waits.get(&cand.card_id).filter(|_| !forced)
-            && waiting(ctx, &cand.card_id, row, now)
-        {
-            tracing::debug!(
-                "dispatch: {}: waiting after a recoverable start failure",
-                cand.card_id
-            );
+        if let Some(why) = passed_over(ctx, &waits, &cand, forced, now) {
+            tracing::debug!("dispatch: {}: {why}", cand.card_id);
             continue;
         }
         let project = by_id[cand.project_id.as_str()];
@@ -289,12 +249,16 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
             Start::Refused(refusal) => {
                 // The status line names the queued reviews only when their share is what
                 // refused a card (T-616). A board-cap refusal ends the run, so it also asks
-                // for the open projects later in the queue.
+                // for the open projects later in the queue that have a card the loop would
+                // have tried, not only ones in back-off or waiting (T-637).
                 let mut asked = vec![project.id.as_str()];
                 if matches!(refusal, Refusal::Total(_)) {
-                    for (c, _) in &order[i + 1..] {
+                    for (c, f) in &order[i + 1..] {
                         let id = c.project_id.as_str();
-                        if !closed_projects.contains(id) && !asked.contains(&id) {
+                        if !closed_projects.contains(id)
+                            && !asked.contains(&id)
+                            && passed_over(ctx, &waits, c, *f, now).is_none()
+                        {
                             asked.push(id);
                         }
                     }

@@ -1,6 +1,7 @@
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::*;
+use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::retry::next_try_at;
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::transient::{Class, Failure};
@@ -212,4 +213,30 @@ fn clear_pending_resets_only_the_flag() {
     // no row, no error
     s.write(|tx| clear_pending(tx, T, PATH_WORKER_BLOCK))
         .unwrap();
+}
+
+#[test]
+fn last_resume_is_the_newest_resumed_comment_of_the_sync_since_the_start() {
+    let (_d, s) = setup();
+    let ins = |actor: &str, ts: &str, text: &str| {
+        s.write(|tx| history::insert(tx, T, ts, actor, "comment", (None, None), Some(text)))
+            .unwrap()
+    };
+    let since = "2026-12-11T10:00:00+00:00";
+    assert_eq!(s.read(|c| last_resume(c, T, since)).unwrap(), None);
+    let resumed = "↻ resumed after: API Error: Connection error.";
+    ins(SYNC_ACTOR, "2026-12-11T09:00:00+00:00", resumed);
+    ins("user", "2026-12-11T10:30:00+00:00", resumed);
+    ins(
+        SYNC_ACTOR,
+        "2026-12-11T10:40:00+00:00",
+        "↪ sent to the worker",
+    );
+    assert_eq!(s.read(|c| last_resume(c, T, since)).unwrap(), None);
+    ins(SYNC_ACTOR, "2026-12-11T10:10:00+00:00", resumed);
+    ins(SYNC_ACTOR, "2026-12-11T10:20:00+00:00", resumed);
+    assert_eq!(
+        s.read(|c| last_resume(c, T, since)).unwrap().as_deref(),
+        Some("2026-12-11T10:20:00+00:00")
+    );
 }

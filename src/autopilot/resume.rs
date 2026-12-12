@@ -15,7 +15,7 @@ use crate::domain::question::{MARKER, RELAY_PREFIX, SENT_ON_RESUME, pending_ques
 use crate::domain::retry::{MAX_RETRIES, retry_delay_secs};
 use crate::domain::time::{now_iso, parse_iso};
 use crate::domain::worker::WorkerState;
-use crate::ext::se::{is_refusal, parse_created};
+use crate::ext::se::is_refusal;
 use crate::store::workers::Worker;
 use crate::store::{StoreError, history, task_ops, tasks, worker_ops, worker_sync, workers};
 
@@ -145,8 +145,8 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     // The same model as the lost agent: the card was started on it.
     let model = w.model.as_deref();
     let answer = match ctx
-        .se()
-        .layout_run_tabs(wt, w.provider(), model, &w.label, &text)
+        .launcher()
+        .launch(wt, w.provider(), model, &w.label, &text)
     {
         Ok(a) => a,
         Err(e) if is_refusal(&e) => return Err(e),
@@ -160,7 +160,7 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
             return Ok(false);
         }
     };
-    let target = parse_created(&answer).1;
+    let target = answer.target;
     let comment = format!("{RESUMED}{wt} (attempt {attempt} of {MAX_RETRIES})");
     ctx.store
         .write(|tx| {

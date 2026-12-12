@@ -13,6 +13,7 @@ pub mod config;
 pub mod discover;
 pub mod dispatch;
 mod dispatch_pace;
+mod dispatch_skip;
 pub mod forced;
 pub mod intake;
 pub mod launch;
@@ -49,6 +50,7 @@ pub use config::AutopilotConfig;
 
 use crate::ext::Cmd;
 use crate::ext::gh::Gh;
+use crate::ext::launcher::Launcher;
 use crate::ext::se::Se;
 use crate::hooks::Hooks;
 use crate::live::ws::Hub;
@@ -119,8 +121,10 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn se(&self) -> Se<'_> {
-        Se::new(&*self.cmd, &self.cfg.se_bin)
+    /// The app that runs the workers: super.engineering for now (docs/superpowers/specs/
+    /// 2026-12-11-orca-launcher-design.md).
+    pub fn launcher(&self) -> Box<dyn Launcher + '_> {
+        Box::new(Se::new(&*self.cmd, &self.cfg.se_bin))
     }
 
     /// A `gh` that reads its token once; make one per pass.

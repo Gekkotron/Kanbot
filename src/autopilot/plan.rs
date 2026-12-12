@@ -10,7 +10,7 @@ use crate::domain::question::{extract_question, sha1_hex};
 use crate::domain::stopped::stop_error;
 pub use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt};
 use crate::domain::time::parse_iso;
-use crate::ext::se::SeAgent;
+use crate::ext::launcher::Agent;
 use crate::store::history::HistoryRow;
 use crate::store::recovery::Episode;
 use crate::store::worker_sync::SyncMemo;
@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 
 /// The state of a card's worker as the board shows it: `working`, `question`, `approval`,
 /// `idle`, `gone` or `unknown`.
-pub fn worker_state(agent: Option<&SeAgent>, last_text: Option<&str>) -> &'static str {
+pub fn worker_state(agent: Option<&Agent>, last_text: Option<&str>) -> &'static str {
     let Some(agent) = agent else { return "gone" };
     let mapped = match agent.state.as_str() {
         "working" => "working",
@@ -73,6 +73,9 @@ pub struct Snapshot {
     pub block_resume: Option<String>,
     /// The card's stored `worker_stop` waiting episode, if it has one.
     pub stop_episode: Option<Episode>,
+    /// When that episode's worker was last resumed (the newest `↻ resumed after` comment since
+    /// the episode started), if it was.
+    pub stop_tried_at: Option<String>,
     pub usage: UsageView,
     /// When the card last moved: it identifies the stop episode.
     pub moved_at: String,

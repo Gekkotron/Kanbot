@@ -34,9 +34,9 @@ pub(super) fn start_blocked_prefix() -> String {
 pub(super) const HALF_STARTED: &str = " was created but the worker did not start: ";
 
 /// Undo a claim: the row goes, and the card goes `analyst -> <from>` (Approved, or where a
-/// comment start took it from; unless someone moved it meanwhile), with the reason as a comment when there is one. `also` writes in the same
-/// transaction, after the move, and only when the move happened (a card a person moved
-/// meanwhile gets nothing more).
+/// comment start took it from; unless someone moved it meanwhile), with the reason as a
+/// comment when there is one. `also` writes in the same transaction, after the move, and only
+/// when the move happened (a card a person moved meanwhile gets nothing more).
 pub(super) fn abandon(
     ctx: &Ctx,
     card_id: &str,

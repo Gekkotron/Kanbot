@@ -8,7 +8,7 @@ use super::{Ctx, es};
 use crate::domain::provider::Provider;
 use crate::domain::question::{extract_question, question_key};
 use crate::domain::stopped::resumed_comment;
-use crate::ext::se::Se;
+use crate::ext::launcher::Launcher;
 use crate::store::worker_sync::SyncMemo;
 
 pub use crate::domain::question::SENT;
@@ -37,7 +37,7 @@ pub struct Answer<'a> {
 /// Send the text if the worker still waits on the same question or last message, then say
 /// so on the card. Returns whether it was sent. Text that is not sent leaves no comment:
 /// its comments wait for the worker's next idle (the caller queues them again).
-pub fn deliver(ctx: &Ctx, se: &Se, a: &Answer) -> Result<bool, String> {
+pub fn deliver(ctx: &Ctx, se: &dyn Launcher, a: &Answer) -> Result<bool, String> {
     let again = se.agent(a.worktree, a.stored_target, a.label, a.provider)?;
     let again_text = match &again {
         Some(agent) => se.last_text(
