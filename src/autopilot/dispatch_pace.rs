@@ -1,10 +1,14 @@
 //! What the dispatcher reads before it starts anything: why starts wait (the machine load,
 //! the Claude usage) and the paced worker total (docs/BEHAVIOR.md, A.1.8).
 
+use chrono::{DateTime, Utc};
+
 use super::Ctx;
 use super::caps::Caps;
 use super::discover::ProjectInfo;
+use super::launch::provider_refused_text;
 use super::start;
+use crate::domain::provider::Provider;
 use crate::domain::settings::Settings;
 use crate::store::command_ops;
 
@@ -62,6 +66,22 @@ fn reviews(ctx: &Ctx, max_reviewers: i64) -> (i64, i64) {
     (running, queued.min((max_reviewers - running).max(0)))
 }
 
+/// The CLI the workers start on, from the worker settings.
+fn worker_provider(ctx: &Ctx) -> Provider {
+    ctx.store
+        .read(crate::store::settings::worker_settings)
+        .map_or(Default::default(), |w| w.provider)
+}
+
+/// The refusal text while super.engineering's refusal of the worker CLI holds the starts
+/// ([`super::provider_hold`]): nothing is claimed and no worktree is made until it ends.
+pub(super) fn provider_hold(ctx: &Ctx, now: DateTime<Utc>) -> Option<String> {
+    let provider = worker_provider(ctx);
+    ctx.provider_holds
+        .active(provider, now)
+        .then(|| provider_refused_text(provider))
+}
+
 /// Why starts wait, if they do (the machine overloaded: crate::load; the Claude usage:
 /// crate::usage), and the usage forecast's lower worker total, which `caps` takes. Only forced
 /// starts go while a hold lasts.
@@ -69,18 +89,16 @@ pub(super) fn hold_and_pace(
     ctx: &Ctx,
     settings: &Settings,
     caps: &mut Caps,
+    now: DateTime<Utc>,
 ) -> (Option<String>, Option<String>, ReviewShare) {
     // The workers wait on the gate of the CLI they run on (T-611).
-    let gate = ctx.usage.get(
-        ctx.store
-            .read(crate::store::settings::worker_settings)
-            .map_or(Default::default(), |w| w.provider),
-    );
+    let gate = ctx.usage.get(worker_provider(ctx));
     let hold = ctx
         .load
         .check(settings)
         .map(|h| h.text())
-        .or_else(|| gate.hold(settings));
+        .or_else(|| gate.hold(settings))
+        .or_else(|| provider_hold(ctx, now));
     // A hold starts nothing, so a lower cap would only add noise to its line.
     let pace = gate
         .cap(settings, settings.agent_ceiling())

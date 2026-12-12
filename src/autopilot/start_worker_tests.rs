@@ -73,7 +73,7 @@ fn provider_refusal_returns_the_card() {
     );
     let out = start(&c);
     assert!(
-        matches!(&out, Start::SeRefused(m) if crate::ext::se::provider_refusal(m)),
+        matches!(&out, Start::SeRefused(m, _) if crate::ext::se::provider_refusal(m)),
         "{out:?}"
     );
     let id = &c.cand.card_id;

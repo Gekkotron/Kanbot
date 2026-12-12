@@ -32,24 +32,25 @@ const LAUNCH_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
 const LAUNCH_DELAY: std::time::Duration = std::time::Duration::ZERO;
 
-/// The dispatcher's error for a refused start. A provider refusal (the worker CLI is off or
-/// not installed in super.engineering) names the CLI and puts the card in the back-off, so
-/// the next passes leave it alone; any other refusal is `se` itself refusing.
-pub(super) fn refusal_text(ctx: &Ctx, card_id: &str, why: &str) -> String {
-    if !provider_refusal(why) {
-        return format!("super.engineering refused to create a worktree: {why}");
-    }
-    ctx.backoff.record_failure(card_id);
-    let cli = ctx
-        .store
-        .read(settings::worker_settings)
-        .unwrap_or_default()
-        .provider
-        .cli_name();
+/// What the dispatcher says when super.engineering refuses the CLI `provider` (off for the
+/// workspace, or not installed).
+pub(super) fn provider_refused_text(provider: Provider) -> String {
     format!(
-        "{cli} is not enabled in super.engineering: install it and turn it on there, or pick \
-         another worker agent in Settings"
+        "{} is not enabled in super.engineering: install it and turn it on there, or pick \
+         another worker agent in Settings",
+        provider.cli_name()
     )
+}
+
+/// The dispatcher's error for a refused start of a worker on `provider`. A provider refusal
+/// names the CLI (it also holds the starts, see [`super::provider_hold`]); any other refusal
+/// is `se` itself refusing.
+pub(super) fn refusal_text(provider: Provider, why: &str) -> String {
+    if provider_refusal(why) {
+        provider_refused_text(provider)
+    } else {
+        format!("super.engineering refused to create a worktree: {why}")
+    }
 }
 
 /// A worker that runs.

@@ -466,7 +466,15 @@ fn provider_refusals_are_not_enabled_or_not_installed() {
     assert!(provider_refusal(
         "se layout run tabs failed (3): provider 'gemini' is not enabled for this workspace (validation_failed)"
     ));
-    assert!(provider_refusal("codex is not installed"));
+    assert!(provider_refusal(
+        "se layout run tabs failed (3): provider 'codex' is not installed"
+    ));
+    // Other tools' words are not a provider refusal.
+    assert!(!provider_refusal("git: command is not installed"));
+    assert!(!provider_refusal(
+        "hook 'x' is not enabled for this workspace"
+    ));
+    assert!(!provider_refusal("codex is not installed"));
     assert!(!provider_refusal(
         "se layout run tabs failed (1): no capacity"
     ));

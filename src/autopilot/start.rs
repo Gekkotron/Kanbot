@@ -16,9 +16,11 @@ use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 #[cfg(test)]
 use crate::domain::worker::WorkerState;
+use crate::ext::se::provider_refusal;
 use crate::store::settings;
 use crate::store::workers::NewWorker;
 use crate::store::{Result, task_ops, tasks, worker_ops, workers};
@@ -48,7 +50,7 @@ pub enum Start {
     Blocked(String),
     /// `se` refuses or is unavailable. The card went back to Approved without a comment and
     /// the pass must stop.
-    SeRefused(String),
+    SeRefused(String, Provider),
     /// The worktree exists but the agent did not start: the card was blocked. The launch is
     /// the same for every card, so the pass must stop.
     HalfStarted(String),
@@ -328,7 +330,11 @@ fn start(
         Err(LaunchError::Create(e)) => start_failed(ctx, card_id, from.status, row_id, e, now),
         Err(LaunchError::Refused(e)) => {
             abandon(ctx, card_id, from.status, row_id, None, None);
-            Start::SeRefused(e)
+            // No card can start on that CLI until it is fixed: hold every start on it.
+            if provider_refusal(&e) {
+                ctx.provider_holds.set(provider, now);
+            }
+            Start::SeRefused(e, provider)
         }
         Err(LaunchError::Launch { worktree, error }) => {
             block_half_started(ctx, card_id, row_id, &label, &worktree, &error, now)

@@ -114,6 +114,7 @@ pub async fn run(config: Config, addr: String) -> Result<(), String> {
         backoff: Arc::default(),
         cleanup_retry: Arc::default(),
         forced: Arc::default(),
+        provider_holds: Arc::default(),
         awake: Arc::default(),
         load: state.load.clone(),
         usage: state.usage.clone(),

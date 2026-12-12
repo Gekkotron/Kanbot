@@ -386,7 +386,7 @@ fn start_new(
             tracing::info!("dispatch: {}: comment start skipped ({why})", card.id);
             Ok(Outcome::Nothing)
         }
-        Start::SeRefused(e) => Ok(Outcome::SeRefused(e)),
+        Start::SeRefused(e, _) => Ok(Outcome::SeRefused(e)),
         // Back where it was, in the back-off: tried again after it.
         Start::Failed(e) => Ok(Outcome::Failed(e)),
         // Blocked with the reason: a person takes it from there.

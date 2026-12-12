@@ -7,12 +7,15 @@ use crate::domain::model_id;
 use crate::domain::provider::Provider;
 
 /// Whether a failed launch says the provider cannot run in super.engineering: it is off for
-/// the workspace or its CLI is not installed. Like [`super::se_errors::is_refusal`], no card
-/// can start on that provider until it is fixed.
+/// the workspace or its CLI is not installed (`provider '<p>' is not enabled for this
+/// workspace`). The provider must be named, so another tool's "is not installed" is not
+/// taken for it. Like [`super::se_errors::is_refusal`], no card can start on that provider
+/// until it is fixed.
 pub fn provider_refusal(error: &str) -> bool {
-    ["is not enabled for this workspace", "is not installed"]
-        .iter()
-        .any(|w| error.contains(w))
+    error.contains("provider '")
+        && ["is not enabled for this workspace", "is not installed"]
+            .iter()
+            .any(|w| error.contains(w))
 }
 
 impl Se<'_> {

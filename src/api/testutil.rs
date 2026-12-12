@@ -86,6 +86,7 @@ impl Harness {
             backoff: Arc::default(),
             cleanup_retry: Arc::default(),
             forced: Arc::default(),
+            provider_holds: Arc::default(),
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
             load: self.state.load.clone(),

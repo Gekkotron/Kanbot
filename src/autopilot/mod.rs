@@ -23,6 +23,7 @@ pub mod plan;
 mod plan_wait;
 pub mod pr;
 pub mod pr_lookup;
+pub mod provider_hold;
 pub mod reconcile;
 mod recover;
 mod recover_worker;
@@ -111,6 +112,8 @@ pub struct Ctx {
     pub cleanup_retry: Arc<cleanup_retry::CleanupRetry>,
     /// Cards a person asked to start now, regardless of the caps.
     pub forced: Arc<forced::Forced>,
+    /// Worker CLIs super.engineering refused lately: no start on them while the hold lasts.
+    pub provider_holds: Arc<provider_hold::ProviderHolds>,
     /// The sleep assertion held while workers run.
     pub awake: Arc<awake::Awake>,
     /// No new worker while the machine is overloaded (shared with the review queue).
