@@ -15,6 +15,7 @@ use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 #[cfg(test)]
 use crate::domain::worker::WorkerState;
@@ -305,7 +306,15 @@ fn start(
                 "dispatch: {card_id}: worker started in worktree {}",
                 basename(&l.worktree)
             );
-            record_started(ctx, card_id, row_id, &label, model.as_deref(), l);
+            record_started(
+                ctx,
+                card_id,
+                row_id,
+                &label,
+                Provider::Claude,
+                model.as_deref(),
+                l,
+            );
             Start::Started(label)
         }
         Err(LaunchError::Create(e)) => start_failed(ctx, card_id, from.status, row_id, e, now),

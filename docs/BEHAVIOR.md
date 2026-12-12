@@ -350,7 +350,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   (running|done|blocked|cancelled), `started`, `ended`, `released_by`, `worktree_cleanup`
   (deleted|closed|failed|gone), `cleanup_checked`, `gone_since`, `model` (the `--model` it was
   launched with, NULL for the provider's default; added to the v14 table later, like
-  `worker_sync.resumed`). A card started again gets a new row; its current worker is its newest
+  `worker_sync.resumed`), `provider` (the CLI it was launched with: `claude`, `codex` or
+  `gemini`; NULL, or an unknown value, reads as Claude; added the same way). A card started again gets a new row; its current worker is its newest
   row.
 - `worker_sync` (schema v14), one row per card: `task_id`, `pushed` (sha1), `pushed_at` (iso),
   `q_key`, `q_at`, `relayed` (JSON array of history ids), `delivered`, `last_state`, `pr_url`,
@@ -639,7 +640,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    - On success: store the worktree path, the `stable_target_id` of the launch answer, the
      branch (from the list, else `git -C <worktree> rev-parse --abbrev-ref HEAD`) and the model,
      and comment `autopilot: worker started in worktree <basename> (label "<label>")`; with a
-     model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`.
+     model, `autopilot: worker started in worktree <basename> (label "<label>", model <model>)`;
+     a worker on another CLI than Claude adds its name after the label:
+     `(label "<label>", Codex, model <model>)`.
    - On a recoverable failure of step one (the classifier of A.4: a network blip, an API
      outage, a usage limit, so `could not configure socket` and the other transient `se` texts):
      the card moves `analyst -> approved` and the row is deleted, with no `could not start a

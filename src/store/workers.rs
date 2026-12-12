@@ -4,6 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::Result;
+use crate::domain::provider::Provider;
 use crate::domain::worker::WorkerState;
 
 /// One stored worker start.
@@ -26,6 +27,18 @@ pub struct Worker {
     pub gone_since: Option<String>,
     /// The model the worker was launched with; `None` for the provider's default.
     pub model: Option<String>,
+    /// The CLI the worker was launched with (`claude`, `codex`, `gemini`); `None` is Claude.
+    pub provider: Option<String>,
+}
+
+impl Worker {
+    /// The CLI of this worker; a missing or unknown value means Claude.
+    pub fn provider(&self) -> Provider {
+        self.provider
+            .as_deref()
+            .and_then(Provider::parse)
+            .unwrap_or_default()
+    }
 }
 
 /// The fields of a row to insert.
@@ -68,7 +81,7 @@ impl NewWorker {
 }
 
 pub(super) const COLUMNS: &str = "id, task_id, project_id, label, worktree, branch, target, pr, state, \
-                       started, ended, released_by, worktree_cleanup, cleanup_checked, gone_since, model";
+                       started, ended, released_by, worktree_cleanup, cleanup_checked, gone_since, model, provider";
 
 /// Insert a row; returns its id.
 pub fn insert(conn: &Connection, w: &NewWorker) -> Result<i64> {
@@ -183,6 +196,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Worker> {
         cleanup_checked: r.get(13)?,
         gone_since: r.get(14)?,
         model: r.get(15)?,
+        provider: r.get(16)?,
     })
 }
 
@@ -207,6 +221,41 @@ mod tests {
         assert_eq!(got.state, WorkerState::Running);
         assert_eq!(got.gone_since, None);
         assert_eq!(got.model, None);
+    }
+
+    #[test]
+    fn a_new_row_reads_as_claude() {
+        let (_dir, store) = temp_store();
+        add_task(&store, "T-001");
+        store
+            .write(|tx| insert(tx, &NewWorker::claim("T-001", "default", "a")))
+            .unwrap();
+        let w = store.read(|c| current(c, "T-001")).unwrap().unwrap();
+        assert_eq!(w.provider, None);
+        assert_eq!(w.provider(), Provider::Claude);
+    }
+
+    #[test]
+    fn set_agent_records_provider_and_model() {
+        let (_dir, store) = temp_store();
+        add_task(&store, "T-001");
+        let id = store
+            .write(|tx| insert(tx, &NewWorker::claim("T-001", "default", "a")))
+            .unwrap();
+        store
+            .write(|tx| {
+                crate::store::worker_ops::set_agent(
+                    tx,
+                    id,
+                    Provider::Gemini,
+                    Some("gemini-2.5-pro"),
+                )
+            })
+            .unwrap();
+        let w = store.read(|c| current(c, "T-001")).unwrap().unwrap();
+        assert_eq!(w.provider.as_deref(), Some("gemini"));
+        assert_eq!(w.provider(), Provider::Gemini);
+        assert_eq!(w.model.as_deref(), Some("gemini-2.5-pro"));
     }
 
     #[test]

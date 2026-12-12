@@ -4,6 +4,7 @@ use super::*;
 use crate::autopilot::reconcile::block_dead;
 use crate::autopilot::testutil::Fixture;
 use crate::domain::actor::SYNC_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::question::{RELAY_PREFIX, SENT, SENT_ON_RESUME, asked_comment};
 use crate::domain::time::format_iso;
 use crate::domain::worker::WorkerState;
@@ -141,7 +142,7 @@ fn a_worker_is_resumed_on_the_model_it_was_started_with() {
     answer_launch(&g);
     g.f.ctx
         .store
-        .write(|tx| worker_ops::set_model(tx, g.row, Some("haiku")))
+        .write(|tx| worker_ops::set_agent(tx, g.row, Provider::Claude, Some("haiku")))
         .unwrap();
     assert_eq!(resume_gone(&g.f.ctx), std::slice::from_ref(&g.card));
     let calls = launches(&g);

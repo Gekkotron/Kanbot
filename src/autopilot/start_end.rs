@@ -11,6 +11,7 @@ use super::launch::Launched;
 use super::start::Start;
 use super::{Ctx, basename};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 use crate::domain::transient::{Failure, classify, error_line};
 use crate::domain::worker::WorkerState;
@@ -75,6 +76,7 @@ pub(super) fn record_started(
     card_id: &str,
     row_id: i64,
     label: &str,
+    provider: Provider,
     model: Option<&str>,
     l: Launched,
 ) {
@@ -83,9 +85,13 @@ pub(super) fn record_started(
             .map_err(|e| tracing::warn!("dispatch: {card_id}: branch unknown: {e}"))
             .ok()
     });
+    let provider_part = match provider {
+        Provider::Claude => String::new(),
+        p => format!(", {}", p.name()),
+    };
     let model_part = model.map(|m| format!(", model {m}")).unwrap_or_default();
     let comment = format!(
-        "autopilot: worker started in worktree {} (label \"{label}\"{model_part})",
+        "autopilot: worker started in worktree {} (label \"{label}\"{provider_part}{model_part})",
         basename(&l.worktree)
     );
     let stored = ctx.store.write(|tx| {
@@ -97,7 +103,7 @@ pub(super) fn record_started(
             branch.as_deref(),
             label,
         )?;
-        worker_ops::set_model(tx, row_id, model)?;
+        worker_ops::set_agent(tx, row_id, provider, model)?;
         recovery::end(tx, card_id, PATH_START)?;
         task_ops::comment(tx, card_id, &comment, AUTOPILOT_ACTOR)
     });

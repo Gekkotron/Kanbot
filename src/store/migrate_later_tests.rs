@@ -17,6 +17,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
             "ALTER TABLE worker_sync DROP COLUMN resumed;
              ALTER TABLE worker_sync DROP COLUMN pr_denied;
              ALTER TABLE workers DROP COLUMN model;
+             ALTER TABLE workers DROP COLUMN provider;
              ALTER TABLE projects DROP COLUMN auto_refill;
              ALTER TABLE projects DROP COLUMN refill_min;
              ALTER TABLE command_runs DROP COLUMN last_reviewer;
@@ -30,6 +31,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
     assert!(cols(&store, "worker_sync").contains("resumed"));
     assert!(cols(&store, "worker_sync").contains("pr_denied"));
     assert!(cols(&store, "workers").contains("model"));
+    assert!(cols(&store, "workers").contains("provider"));
     assert!(cols(&store, "command_runs").contains("last_reviewer"));
     let p = store.read(|c| crate::store::projects::get_required(c, "default"));
     assert_eq!(
