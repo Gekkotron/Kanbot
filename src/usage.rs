@@ -141,10 +141,7 @@ fn forecast_json(f: &Forecast) -> Value {
         "week": o(&f.week),
         "cap": f.cap,
         "of": f.of,
-        "bound": f.bound.map(|k| match k {
-            Kind::FiveHour => "5-hour",
-            Kind::Week => "weekly",
-        }),
+        "bound": f.bound.map(Kind::label),
         "estimated": f.estimated,
         "auto": f.auto,
         "readings": f.readings.iter().map(|(at, pct)| json!({"at": iso(*at), "pct": round(*pct, 1)})).collect::<Vec<_>>(),

@@ -37,23 +37,40 @@ pub struct Sample {
     pub agents: i64,
 }
 
-/// The two usage windows.
+/// Length of the daily window, in seconds.
+pub const DAY_SECS: i64 = 24 * 3600;
+
+/// The usage windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     FiveHour,
     Week,
+    /// A daily quota: a short window that ends at its own reset; uses the 5-hour hold.
+    Day,
 }
 
 impl Kind {
+    /// Every window kind.
+    pub const ALL: [Kind; 3] = [Kind::FiveHour, Kind::Week, Kind::Day];
+
+    /// The name in texts and in `bound`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::FiveHour => "5-hour",
+            Kind::Week => "weekly",
+            Kind::Day => "daily",
+        }
+    }
     fn of(self, r: &Reading) -> Option<&Window> {
         match self {
             Kind::FiveHour => r.five_hour.as_ref(),
             Kind::Week => r.week.as_ref(),
+            Kind::Day => r.day.as_ref(),
         }
     }
     fn span(self) -> i64 {
         match self {
-            Kind::FiveHour => BURN_SPAN_5H,
+            Kind::FiveHour | Kind::Day => BURN_SPAN_5H,
             Kind::Week => BURN_SPAN_WEEK,
         }
     }
@@ -61,12 +78,13 @@ impl Kind {
         match self {
             Kind::FiveHour => WINDOW_SECS,
             Kind::Week => WEEK_SECS,
+            Kind::Day => DAY_SECS,
         }
     }
     /// The percent the forecast aims at: the hold, or 100 when the hold is off.
     pub fn target(self, l: &Limits) -> i64 {
         let h = match self {
-            Kind::FiveHour => l.hold_5h,
+            Kind::FiveHour | Kind::Day => l.hold_5h,
             Kind::Week => l.hold_week,
         };
         if h > 0 { h } else { 100 }
@@ -100,6 +118,7 @@ pub struct Outlook {
 pub struct Forecast {
     pub five_hour: Option<Outlook>,
     pub week: Option<Outlook>,
+    pub day: Option<Outlook>,
     /// Agents allowed (workers and reviews), 1..=`of`; `None` while the pace rule is off.
     pub cap: Option<i64>,
     /// The agent ceiling: `max_workers_total`, or `auto_agents_max` with auto agents.
@@ -162,7 +181,7 @@ pub fn step(prev: Option<i64>, allowed: f64, total: i64) -> i64 {
 pub struct Forecaster {
     samples: Vec<Sample>,
     /// Percent per hour per agent, by [`Kind`].
-    per_agent: [Option<f64>; 2],
+    per_agent: [Option<f64>; 3],
     cap: Option<i64>,
 }
 
@@ -232,7 +251,7 @@ impl Forecaster {
 
     /// The tighter window's allowed agents, and which window it is.
     fn allowed(&self, l: &Limits, now: i64) -> Option<(f64, Kind)> {
-        [Kind::FiveHour, Kind::Week]
+        Kind::ALL
             .into_iter()
             .filter_map(|k| Some((self.outlook(k, l, now)?.allowed?, k)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -241,9 +260,14 @@ impl Forecaster {
     /// Take one good read: keep it, update the per-agent rates, and step the cap toward the
     /// allowed agents (only while the pace rule is on). A new 5-hour window restarts the cap.
     pub fn record(&mut self, s: Sample, l: &Limits, total: i64) {
+        let short = if s.reading.five_hour.is_some() {
+            Kind::FiveHour
+        } else {
+            Kind::Day
+        };
         let new_window = match (
-            self.last().and_then(|p| p.reading.five_hour.as_ref()),
-            s.reading.five_hour.as_ref(),
+            self.last().and_then(|p| short.of(&p.reading)),
+            short.of(&s.reading),
         ) {
             (Some(a), Some(b)) => !same(a, b),
             _ => false,
@@ -255,7 +279,7 @@ impl Forecaster {
         self.samples.retain(|p| p.at > at - KEEP_SECS && p.at < at);
         self.samples.push(s);
         let reading = self.samples[self.samples.len() - 1].reading.clone();
-        for k in [Kind::FiveHour, Kind::Week] {
+        for k in Kind::ALL {
             let Some(w) = k.of(&reading).filter(|w| at < w.resets_at) else {
                 continue;
             };
@@ -285,6 +309,7 @@ impl Forecaster {
         let last = self.last()?;
         let five_hour = self.outlook(Kind::FiveHour, l, now);
         let week = self.outlook(Kind::Week, l, now);
+        let day = self.outlook(Kind::Day, l, now);
         let of = total.max(1);
         let cap = l
             .pace
@@ -292,12 +317,18 @@ impl Forecaster {
         let allowed = self.allowed(l, now);
         let estimated = self.per_agent.iter().any(Option::is_some);
         let bound = allowed.filter(|(a, _)| *a < of as f64).map(|(_, k)| k);
-        let readings = match last.reading.five_hour.as_ref() {
+        // The chart: the 5-hour window, else the day window when there is no 5-hour.
+        let chart = if last.reading.five_hour.is_some() {
+            Kind::FiveHour
+        } else {
+            Kind::Day
+        };
+        let readings = match chart.of(&last.reading) {
             Some(w) => self
                 .samples
                 .iter()
                 .filter_map(|s| {
-                    let x = s.reading.five_hour.as_ref().filter(|x| same(x, w))?;
+                    let x = chart.of(&s.reading).filter(|x| same(x, w))?;
                     Some((s.at, x.pct))
                 })
                 .collect(),
@@ -306,6 +337,7 @@ impl Forecaster {
         Some(Forecast {
             five_hour,
             week,
+            day,
             cap,
             of,
             bound,
@@ -319,6 +351,10 @@ impl Forecaster {
 #[cfg(test)]
 #[path = "usage_forecast_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage_day_tests.rs"]
+mod day_tests;
 
 #[cfg(test)]
 #[path = "usage_forecast_auto_tests.rs"]
