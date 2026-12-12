@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { workerPatch, workerChoices, workerPlaceholder, workerHint, workerModelAfterSwitch, workerCliLabel } from "./worker-settings.js";
+import { workerPatch, workerChoices, workerPlaceholder, workerHint, workerModelAfterSwitch, workerCliLabel, workerCliChip } from "./worker-settings.js";
 
 const providers = [
   { id: "claude", name: "Claude", models: ["opus"] },
@@ -34,4 +34,12 @@ test("drawer shows the CLI for a codex worker", () => {
   assert.equal(workerCliLabel({ provider: "gemini" }), "Gemini CLI");
   assert.equal(workerCliLabel({ provider: "claude" }), "");
   assert.equal(workerCliLabel({}), "");
+});
+
+test("the card shows the CLI chip only for a worker that is not on Claude", () => {
+  assert.equal(workerCliChip({ provider: "codex" }), `<span class="chip chip--cli" title="Worker CLI">Codex</span>`);
+  assert.equal(workerCliChip({ provider: "gemini" }), `<span class="chip chip--cli" title="Worker CLI">Gemini CLI</span>`);
+  assert.equal(workerCliChip({ provider: "claude" }), "");
+  assert.equal(workerCliChip({ started: "x" }), "");
+  assert.equal(workerCliChip(null), "");
 });

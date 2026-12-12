@@ -404,4 +404,6 @@ mod tests_usage_gates;
 #[cfg(test)]
 mod tests_worker_log;
 #[cfg(test)]
+mod tests_worker_provider;
+#[cfg(test)]
 pub(crate) mod testutil;

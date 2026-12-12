@@ -34,6 +34,12 @@ export function workerPatch(form, current) {
   return body;
 }
 
+// The CLI chip of a card whose worker is not on Claude; a Claude card's markup is unchanged.
+export function workerCliChip(w) {
+  const name = workerCliLabel(w);
+  return name ? `<span class="chip chip--cli" title="Worker CLI">${name}</span>` : "";
+}
+
 // The CLI to show before a worker's model in the Agents drawer: nothing for Claude.
 export function workerCliLabel(w) {
   const id = w && w.provider;

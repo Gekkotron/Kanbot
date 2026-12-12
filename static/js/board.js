@@ -6,6 +6,7 @@ import { cardWorkState, agentChipsHTML, agentDetailLine } from "./agent-status.j
 import { queuedChipHTML } from "./review.js";
 import { nextStepHTML } from "./next-step.js";
 import { blockedReasonLine, blockedReasonTitle, recheckBlocked } from "./blocked.js";
+import { workerCliChip } from "./worker-settings.js";
 import { navigateTo } from "./router.js";
 import { updateNeedsMe, loadProjects } from "./sidebar.js";
 import { onActivate, focusKey, findFocusTarget } from "./board-keys.js";
@@ -205,7 +206,7 @@ export function cardEl(t) {
       ${t.attachments > 0 ? `<span class="chip chip--images" title="${t.attachments} image${t.attachments === 1 ? "" : "s"}">\u{1F5BC} ${t.attachments}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
       ${agentChipsHTML(t)}
-      ${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">\u23F1 ${elapsedShort(t.worker.started)}</span>` : ""}
+      ${workerCliChip(t.worker)}${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">\u23F1 ${elapsedShort(t.worker.started)}</span>` : ""}
     </div>
     <div class="card__title">${escapeHTML(t.title)}</div>
     ${agentDetailLine(t) ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(agentDetailLine(t))}</div>` : ""}

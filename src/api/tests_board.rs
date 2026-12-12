@@ -114,7 +114,7 @@ async fn board_cards_carry_agent_worker_and_review_jobs() {
     assert_eq!(card["agent"]["state"], "working");
     assert_eq!(
         card["worker"],
-        json!({"started": "2026-12-08T10:00:00+00:00", "branch": "feat/a", "worktree": "wt-9"})
+        json!({"started": "2026-12-08T10:00:00+00:00", "branch": "feat/a", "worktree": "wt-9", "provider": "claude"})
     );
     assert_eq!(card["queued"], json!([{"rule": "review", "position": 1}]));
 }
