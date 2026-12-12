@@ -770,7 +770,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      card waits on the `start` row of the `recovery` table (B.1.1); a block that has no row yet
      (made before this existed, or by a 3rd strike) gets one at the block's time, with the first
      `next_at` 5 min after it. When `next_at` has passed (or is empty), and for a usage limit
-     only while the usage hold of A.1.6 is lifted, the card moves `blocked -> approved` (it must
+     only while the usage hold of A.1.6 on the worker setting's CLI (the one the retry starts
+     on) is lifted, the card moves `blocked -> approved` (it must
      still be `blocked`) as `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
      try (`tries` + 1, `next_at` empty), in one transaction. The same run's queue then starts
      it like any Approved card; a worktree the half-started try left is reused (step 4, launch),
@@ -806,10 +807,12 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      episode: the id changes, `tries` is kept and `next_at` follows the longer back-off (10
      min after a first try), with no second waiting comment. With a longer gap it starts a
      new episode. When `next_at` has passed, and for a usage limit only while the usage hold
-     is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
+     of the CLI its worker row runs on is lifted, the card moves `blocked -> <its from column>` (it must still be `blocked`) as
      `autopilot` with `↻ trying again (try <n>) after: <error line>`, and the row counts the
      try and sets `pending`, in one transaction. A card moves only when a start would be
-     allowed (the caps, the held slots and the load or usage hold of A.1.6). Until the sync
+     allowed (the caps, the held slots, the load hold and, for the CLI its worker row runs on,
+     the usage hold of A.1.6 and the refusal hold of step 4; the worker setting's CLI does
+     not hold it). Until the sync
      re-opens a moved card's worker, that row counts as running in every cap check (this
      sweep, this run's queue and any later run, step 4 "Claim"), so N due blocks with one free
      slot give one move and no Approved card takes a returning worker's slot. The sync then re-opens the worker (A.1.6,
@@ -917,8 +920,9 @@ id order. Writes use the actor `autopilot`.
   takes it over) gets the `💬 noted, no worker woken: <why>` note and its comments are
   forgotten; a card now in Approved forgets them (its brief
   carries them).
-- Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load or
-  usage hold (its text without `held: `), the caps and the hold rule (`worker caps full
+- Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load
+  hold, or the usage or refusal hold (step 4) of the CLI the worker runs on: a released
+  worker's own CLI, the worker setting's for a new one (its text without `held: `), the caps and the hold rule (`worker caps full
   (<refusal>)`), or, for a new worker, a project no super.engineering workspace holds (`its
   project cannot start workers: no super.engineering project or workspace`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
   once one can run` and memo `waiting_note=<why>`; later runs say nothing until the comments go

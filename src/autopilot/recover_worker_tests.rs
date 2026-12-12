@@ -35,11 +35,12 @@ pub(super) fn sweep(s: &Setup, minutes: i64) -> Vec<String> {
 
 /// A sweep under `caps` (no project override, no high-priority project), held or not.
 pub(super) fn sweep_in(s: &Setup, minutes: i64, caps: &Caps, held: bool) -> Vec<String> {
+    let hold = |_| held.then(|| "held: test".to_string());
     let room = Room {
         caps,
         high: &[],
         projects: &[],
-        held,
+        hold: &hold,
     };
     recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(minutes), &room)
 }

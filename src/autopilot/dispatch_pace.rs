@@ -100,7 +100,7 @@ fn on_provider(ctx: &Ctx, p: Provider, max_reviewers: i64) -> OnProvider {
 }
 
 /// The CLI the workers start on, from the worker settings.
-fn worker_provider(ctx: &Ctx) -> Provider {
+pub(super) fn worker_provider(ctx: &Ctx) -> Provider {
     ctx.store
         .read(crate::store::settings::worker_settings)
         .map_or(Default::default(), |w| w.provider)
@@ -115,33 +115,54 @@ fn named(provider: Provider, hold: String) -> String {
     }
 }
 
-/// The refusal text while super.engineering's refusal of the worker CLI holds the starts
+/// The refusal text while super.engineering's refusal of the CLI `provider` holds its workers
 /// ([`super::provider_hold`]): nothing is claimed and no worktree is made until it ends.
-pub(super) fn provider_hold(ctx: &Ctx, now: DateTime<Utc>) -> Option<String> {
-    let provider = worker_provider(ctx);
+fn refused_on(ctx: &Ctx, provider: Provider, now: DateTime<Utc>) -> Option<String> {
     ctx.provider_holds
         .active(provider, now)
         .then(|| provider_refused_text(provider))
 }
 
-/// Why starts wait, if they do (the machine overloaded: crate::load; the Claude usage:
-/// crate::usage), and the usage forecast's lower worker total, which `caps` takes. Only forced
-/// starts go while a hold lasts.
+/// [`refused_on`] for the worker CLI, the one new workers start on.
+pub(super) fn provider_hold(ctx: &Ctx, now: DateTime<Utc>) -> Option<String> {
+    refused_on(ctx, worker_provider(ctx), now)
+}
+
+/// What holds a worker on the CLI `provider` now, if anything: the machine load (`load`, the
+/// same for every CLI), else that CLI's usage, else super.engineering's refusal of it. New
+/// starts ask it for the worker setting's CLI; a comment wake or a block recovery asks it for
+/// the CLI of the worker row it brings back, so changing the setting holds no running worker.
+pub(super) fn hold_on(
+    ctx: &Ctx,
+    settings: &Settings,
+    load: Option<&str>,
+    provider: Provider,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    load.map(str::to_string)
+        .or_else(|| {
+            ctx.usage
+                .get(provider)
+                .hold(settings)
+                .map(|h| named(provider, h))
+        })
+        .or_else(|| refused_on(ctx, provider, now))
+}
+
+/// Why new starts wait, if they do (the machine overloaded, `load`: crate::load; the worker
+/// CLI's usage: crate::usage; its refusal), and the usage forecast's lower worker total, which
+/// `caps` takes. Only forced starts go while a hold lasts.
 pub(super) fn hold_and_pace(
     ctx: &Ctx,
     settings: &Settings,
+    load: Option<&str>,
     caps: &mut Caps,
     now: DateTime<Utc>,
 ) -> (Option<String>, Option<String>, ReviewShare) {
-    // The workers wait on the gate of the CLI they run on (T-611).
+    // New workers wait on the gate of the CLI they will run on (T-611).
     let provider = worker_provider(ctx);
     let gate = ctx.usage.get(provider);
-    let hold = ctx
-        .load
-        .check(settings)
-        .map(|h| h.text())
-        .or_else(|| gate.hold(settings).map(|h| named(provider, h)))
-        .or_else(|| provider_hold(ctx, now));
+    let hold = hold_on(ctx, settings, load, provider, now);
     // A hold starts nothing, so a lower cap would only add noise to its line.
     let pace = gate
         .cap(settings, settings.agent_ceiling())

@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
 use super::Ctx;
+use super::dispatch_pace::worker_provider;
 use super::start_end::{HALF_STARTED, START_EPISODE, START_FAILED, start_blocked_prefix};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::retry::try_comment;
@@ -29,7 +30,12 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
     if settings.automation_paused {
         return Vec::new();
     }
-    let usage_held = ctx.usage.claude.hold(&settings).is_some();
+    // A recovered start runs on the worker setting's CLI: its usage is the one it waits on.
+    let gate = ctx.usage.get(worker_provider(ctx));
+    let usage_held = gate.hold(&settings).is_some();
+    let reset = gate
+        .five_hour_resets_at()
+        .and_then(|t| DateTime::from_timestamp(t, 0));
     if let Err(e) = ctx.store.write(|tx| end_stale_waits(tx)) {
         tracing::warn!("recover: cannot end the stale waits: {e}");
     }
@@ -42,7 +48,7 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
     };
     let mut moved = Vec::new();
     for id in ids {
-        match recover_one(ctx, &id, now, usage_held) {
+        match recover_one(ctx, &id, now, usage_held, reset) {
             Ok(true) => moved.push(id),
             Ok(false) => {}
             Err(e) => tracing::warn!("recover: {id}: {e}"),
@@ -117,7 +123,13 @@ pub(super) fn is_recoverable_start(c: &Connection, id: &str) -> Result<bool> {
 
 /// Move one blocked card back when it is a start block on a recoverable error whose try is
 /// due; whether it moved.
-fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Result<bool, String> {
+fn recover_one(
+    ctx: &Ctx,
+    id: &str,
+    now: DateTime<Utc>,
+    usage_held: bool,
+    reset: Option<DateTime<Utc>>,
+) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
     let Some((block, error)) = ctx.store.read(|c| start_block(c, id)).map_err(es)? else {
         return Ok(false);
@@ -139,11 +151,6 @@ fn recover_one(ctx: &Ctx, id: &str, now: DateTime<Utc>, usage_held: bool) -> Res
         // A block older than the recovery: its wait starts at the block.
         None => {
             let failed_at = parse_iso(&block.ts).unwrap_or(now);
-            let reset = ctx
-                .usage
-                .claude
-                .five_hour_resets_at()
-                .and_then(|t| DateTime::from_timestamp(t, 0));
             ctx.store
                 .write(|tx| {
                     recovery::failed(
@@ -215,6 +222,9 @@ fn start_block_error(comment: &str) -> Option<&str> {
     rest.split_once(HALF_STARTED).map(|(_, e)| e)
 }
 
+#[cfg(test)]
+#[path = "recover_cli_tests.rs"]
+mod cli_tests;
 #[cfg(test)]
 #[path = "recover_tests.rs"]
 mod tests;

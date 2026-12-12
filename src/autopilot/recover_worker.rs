@@ -12,7 +12,9 @@ use super::recover::{blocked_ids, is_due, latest_block};
 use super::reopen::{released_for_reopen, returning};
 use super::start::{Gate, check_slot};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::provider::Provider;
 use crate::domain::retry::{EPISODE_GAP_SECS, try_comment};
+use crate::domain::settings::Settings;
 use crate::domain::time::parse_iso;
 use crate::domain::transient::{Failure, classify_strict, error_line};
 use crate::domain::worker::WorkerState;
@@ -25,26 +27,26 @@ use crate::store::{Result, StoreError, task_ops};
 
 /// What the dispatcher knows about free worker slots, so a card goes back to a worker only
 /// when a start would be allowed: its caps (the usage forecast included), the slots held for
-/// high-priority projects, the projects (their own cap) and whether the load or the usage
-/// holds every start.
+/// high-priority projects, the projects (their own cap) and what holds the workers of a CLI
+/// (the load, its usage, its refusal).
 pub struct Room<'a> {
     pub caps: &'a Caps,
     pub high: &'a [String],
     pub projects: &'a [ProjectInfo],
-    pub held: bool,
+    pub hold: &'a dyn Fn(Provider) -> Option<String>,
 }
 
-/// Whether the card's worker may run now: nothing holds the starts and the caps (the
+/// Whether the card's worker may run now: nothing holds the CLI it runs on and the caps (the
 /// dispatcher's own check) leave a slot in its project. The rows the next sync re-opens (the
 /// cards moved back earlier, in this sweep or an earlier run) count as running.
 fn has_room(ctx: &Ctx, id: &str, room: &Room) -> Result<bool> {
-    if room.held {
-        return Ok(false);
-    }
     ctx.store.read(|c| {
         let Some(w) = workers::current(c, id)? else {
             return Ok(false);
         };
+        if (room.hold)(w.provider()).is_some() {
+            return Ok(false);
+        }
         let max = room
             .projects
             .iter()
@@ -76,7 +78,6 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
     if settings.automation_paused {
         return Vec::new();
     }
-    let usage_held = ctx.usage.claude.hold(&settings).is_some();
     if let Err(e) = ctx.store.write(|tx| end_stale(tx)) {
         tracing::warn!("recover worker blocks: cannot end the stale waits: {e}");
     }
@@ -89,7 +90,7 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
         }
     };
     for id in ids {
-        match recover_one(ctx, &id, now, usage_held, room) {
+        match recover_one(ctx, &id, now, &settings, room) {
             Ok(true) => moved.push(id),
             Ok(false) => {}
             Err(e) => tracing::warn!("recover worker blocks: {id}: {e}"),
@@ -219,7 +220,7 @@ fn recover_one(
     ctx: &Ctx,
     id: &str,
     now: DateTime<Utc>,
-    usage_held: bool,
+    settings: &Settings,
     room: &Room,
 ) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
@@ -231,6 +232,13 @@ fn recover_one(
             .write(|tx| recovery::end(tx, id, PATH_WORKER_BLOCK).map(|_| false))
             .map_err(es);
     };
+    // The worker comes back on its own CLI: that CLI's usage is the one it waits on.
+    let provider = ctx
+        .store
+        .read(|c| workers::current(c, id))
+        .map_err(es)?
+        .map_or(Provider::Claude, |w| w.provider());
+    let gate = ctx.usage.get(provider);
     let text = without_prefix(block.comment.as_deref().unwrap_or_default());
     let text = text.as_str();
     let line = error_line(text);
@@ -243,9 +251,7 @@ fn recover_one(
         Some(row) => row,
         None => {
             let failed_at = parse_iso(&block.ts).unwrap_or(now);
-            let reset = ctx
-                .usage
-                .claude
+            let reset = gate
                 .five_hour_resets_at()
                 .and_then(|t| DateTime::from_timestamp(t, 0));
             ctx.store
@@ -272,7 +278,7 @@ fn recover_one(
                 .map_err(es)?
         }
     };
-    if !is_due(&row, now, usage_held) {
+    if !is_due(&row, now, gate.hold(settings).is_some()) {
         return Ok(false);
     }
     // No free slot: the row is left as it is (no try counted) and a later pass asks again.
