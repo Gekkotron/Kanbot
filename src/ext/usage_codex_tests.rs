@@ -236,3 +236,50 @@ fn from_process_resolves_an_auth_file() {
     assert!(u.auth_file.unwrap().ends_with("auth.json"));
     assert!(u.sessions_dir.unwrap().ends_with("sessions"));
 }
+
+#[test]
+fn big_rollout_is_read_from_the_tail_only() {
+    let r = rig();
+    auth(&r, &chatgpt("null"));
+    r.fake.on("curl", CmdOutput::fail(7, "refused"));
+    let filler = format!("{{\"type\":\"x\",\"pad\":\"{}\"}}\n", "a".repeat(1000));
+    let big = filler.repeat(1000);
+    assert!(big.len() > ROLLOUT_TAIL as usize);
+    let last = ROLLOUT.lines().last().unwrap();
+    rollout(
+        &r,
+        "12",
+        "rollout-big.jsonl",
+        &format!("{big}{last}\n{filler}"),
+    );
+    let body = r.src.fetch().unwrap();
+    assert_eq!(r.src.parse(&body).unwrap().five_hour.unwrap().pct, 42.0);
+}
+
+#[test]
+fn rate_limits_before_the_tail_window_are_not_read() {
+    let r = rig();
+    auth(&r, &chatgpt("null"));
+    r.fake.on("curl", CmdOutput::fail(7, "refused"));
+    let filler = format!("{{\"type\":\"x\",\"pad\":\"{}\"}}\n", "a".repeat(1000));
+    let last = ROLLOUT.lines().last().unwrap();
+    rollout(
+        &r,
+        "12",
+        "rollout-old.jsonl",
+        &format!("{last}\n{}", filler.repeat(1000)),
+    );
+    assert_eq!(r.src.fetch().unwrap_err(), "usage request failed: refused");
+}
+
+#[test]
+fn oversized_auth_file_is_malformed() {
+    let r = rig();
+    let pad = " ".repeat(crate::ext::usage::JSON_MAX as usize);
+    auth(&r, &format!("{}{pad}", chatgpt("null")));
+    assert_eq!(
+        r.src.fetch().unwrap_err(),
+        "no Codex login found: log in with codex"
+    );
+    assert!(r.fake.specs().is_empty());
+}

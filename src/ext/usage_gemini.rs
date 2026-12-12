@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::cmd::Cmd;
-use super::usage::{UsageSource, curl_with_headers};
+use super::usage::{UsageSource, curl_with_headers, read_small};
 use crate::domain::usage::Reading;
 use crate::domain::usage_parse::parse_gemini_quota;
 
@@ -63,7 +63,7 @@ impl GeminiUsage {
         let kind = self
             .settings_file
             .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|f| read_small(f))
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| {
                 v.pointer("/security/auth/selectedType")
@@ -81,7 +81,7 @@ impl GeminiUsage {
         let v: Value = self
             .creds_file
             .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|f| read_small(f))
             .and_then(|t| serde_json::from_str(t.trim()).ok())
             .unwrap_or(Value::Null);
         let token = v

@@ -275,3 +275,27 @@ fn from_process_resolves_the_gemini_files() {
     assert!(u.settings_file.unwrap().ends_with(".gemini/settings.json"));
     assert!((u.now_ms)() > 1_700_000_000_000);
 }
+
+#[test]
+fn oversized_login_files_are_malformed() {
+    let r = rig();
+    let pad = " ".repeat(crate::ext::usage::JSON_MAX as usize);
+    std::fs::write(
+        r.dir.path().join("oauth_creds.json"),
+        format!(r#"{{"access_token":"{TOKEN}"}}{pad}"#),
+    )
+    .unwrap();
+    assert!(r.src.fetch().unwrap_err().starts_with("no Gemini login"));
+    let r = rig();
+    creds(&r, NOW + 1000);
+    settings(
+        &r,
+        &format!(r#"{{"security":{{"auth":{{"selectedType":"vertex-ai"}}}}}}{pad}"#),
+    );
+    r.fake.once("curl", load_ok("p"));
+    r.fake.on("curl", quota_ok());
+    assert!(
+        r.src.fetch().is_ok(),
+        "an oversized settings file is ignored"
+    );
+}

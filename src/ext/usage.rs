@@ -25,6 +25,22 @@ pub const KEYCHAIN_SERVICE: &str = "Claude Code-credentials";
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Most characters of a curl error echoed back.
 const ERR_MAX: usize = 200;
+/// Most bytes read from a small JSON login or settings file.
+pub(crate) const JSON_MAX: u64 = 64 * 1024;
+
+/// A small text file, or `None` when it is missing, unreadable, not UTF-8 or over
+/// [`JSON_MAX`] bytes (treated as malformed).
+pub(crate) fn read_small(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(JSON_MAX + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= JSON_MAX).then_some(text)
+}
+
 /// Makes each header file name unique within the process.
 static HEADER_SEQ: AtomicUsize = AtomicUsize::new(0);
 

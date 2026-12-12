@@ -4,13 +4,14 @@
 //! deleted afterwards), an error text or a log line. With a ChatGPT login but no network, the
 //! last rate limits Codex wrote to its newest session file stand in.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
 
 use super::cmd::Cmd;
-use super::usage::{CurlFail, UsageSource, curl_classified};
+use super::usage::{CurlFail, UsageSource, curl_classified, read_small};
 use crate::domain::usage::Reading;
 use crate::domain::usage_parse::{parse_codex, parse_codex_rollout};
 
@@ -18,6 +19,8 @@ use crate::domain::usage_parse::{parse_codex, parse_codex_rollout};
 pub const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 /// Rollout files read before giving up on the offline fallback.
 const ROLLOUT_TRIES: usize = 5;
+/// Only this many bytes at the end of a rollout file are read.
+const ROLLOUT_TAIL: u64 = 256 * 1024;
 
 /// The real source: Codex's login token plus `curl`.
 pub struct CodexUsage {
@@ -50,7 +53,7 @@ impl CodexUsage {
         let text = self
             .auth_file
             .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|f| read_small(f))
             .ok_or_else(none)?;
         let v: Value = serde_json::from_str(text.trim()).map_err(|_| none())?;
         let text_of = |p: &str| {
@@ -116,12 +119,27 @@ fn last_rollout_line(sessions: &Path) -> Option<String> {
     collect(sessions, 0, &mut files);
     files.sort();
     files.iter().rev().take(ROLLOUT_TRIES).find_map(|f| {
-        let text = std::fs::read_to_string(f).ok()?;
+        let text = read_tail(f)?;
         text.lines()
             .rev()
             .find(|l| parse_codex_rollout(l).is_some())
             .map(str::to_string)
     })
+}
+
+/// The last [`ROLLOUT_TAIL`] bytes of `path` as lines, without the first (possibly cut) one.
+fn read_tail(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(ROLLOUT_TAIL);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.take(ROLLOUT_TAIL).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if start == 0 {
+        return Some(text);
+    }
+    text.split_once('\n').map(|(_, rest)| rest.to_string())
 }
 
 /// Rollout files under `dir`, which is year, month and day directories deep.
