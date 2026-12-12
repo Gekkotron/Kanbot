@@ -31,7 +31,7 @@ fn dispatcher_waits_on_the_worker_gate() {
     let r = run_dispatch(&f.ctx);
     assert_eq!(
         r.result,
-        "held: 5-hour usage 95% >= 90% (1 card(s) waiting)"
+        "held: Codex 5-hour usage 95% >= 90% (1 card(s) waiting)"
     );
     assert!(creates(&f).is_empty());
 }

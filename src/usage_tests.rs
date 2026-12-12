@@ -335,3 +335,11 @@ fn auto_public_shows_auto() {
     assert_eq!(v["forecast"]["auto"], false);
     assert_eq!(v["limits"]["auto"], false);
 }
+
+#[test]
+fn the_log_lines_name_a_cli_that_is_not_claude() {
+    let claude = UsageGate::off();
+    assert_eq!(claude.tag(), "usage");
+    let codex = UsageGate::new(Arc::new(NoUsage), Hub::new()).for_cli("Codex");
+    assert_eq!(codex.tag(), "usage (Codex)");
+}

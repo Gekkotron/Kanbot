@@ -95,6 +95,8 @@ pub struct UsageGate {
     state: Mutex<State>,
     /// A read is in flight.
     busy: AtomicBool,
+    /// The CLI the log lines name; empty for Claude, whose lines stay as they were.
+    cli: &'static str,
 }
 
 /// Clears the busy flag when a read ends, however it ends.
@@ -156,6 +158,22 @@ impl UsageGate {
             hub,
             state: Mutex::default(),
             busy: AtomicBool::new(false),
+            cli: "",
+        }
+    }
+
+    /// Name the CLI of this gate in its log lines (not needed for Claude).
+    pub fn for_cli(mut self, cli: &'static str) -> Self {
+        self.cli = cli;
+        self
+    }
+
+    /// The prefix of the log lines: `usage`, or `usage (Codex)`.
+    fn tag(&self) -> String {
+        if self.cli.is_empty() {
+            "usage".into()
+        } else {
+            format!("usage ({})", self.cli)
         }
     }
 
@@ -238,15 +256,16 @@ impl UsageGate {
         drop(st);
         if before.0 != after.0 {
             match &after.0 {
-                Some(h) => tracing::info!("usage: new workers and reviews wait ({h})"),
-                None => tracing::info!("usage: new workers and reviews may start again"),
+                Some(h) => tracing::info!("{}: new workers and reviews wait ({h})", self.tag()),
+                None => tracing::info!("{}: new workers and reviews may start again", self.tag()),
             }
         }
         if before.1 != after.1 {
             match &after.1 {
-                Some((_, text)) => tracing::info!("usage: {text}"),
+                Some((_, text)) => tracing::info!("{}: {text}", self.tag()),
                 None => {
-                    tracing::info!("usage: no agent cap, up to {} workers", s.agent_ceiling())
+                    let ceiling = s.agent_ceiling();
+                    tracing::info!("{}: no agent cap, up to {ceiling} workers", self.tag());
                 }
             }
         }

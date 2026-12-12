@@ -189,21 +189,22 @@ fn usage_gates(
         .ok()
         .filter(|w| w.provider == Provider::Gemini && !w.model.is_empty())
         .map(|w| w.model);
-    let gate = |s: Arc<dyn UsageSource>| Arc::new(UsageGate::new(s, state.hub.clone()));
+    let gate = |s: Arc<dyn UsageSource>, cli: &'static str| {
+        Arc::new(UsageGate::new(s, state.hub.clone()).for_cli(cli))
+    };
     Arc::new(UsageGates {
-        claude: gate(Arc::new(ClaudeUsage::from_process(
-            Arc::clone(cmd),
-            scratch.clone(),
-        ))),
-        codex: gate(Arc::new(CodexUsage::from_process(
-            Arc::clone(cmd),
-            scratch.clone(),
-        ))),
-        gemini: gate(Arc::new(GeminiUsage::from_process(
-            Arc::clone(cmd),
-            scratch,
-            model,
-        ))),
+        claude: gate(
+            Arc::new(ClaudeUsage::from_process(Arc::clone(cmd), scratch.clone())),
+            "",
+        ),
+        codex: gate(
+            Arc::new(CodexUsage::from_process(Arc::clone(cmd), scratch.clone())),
+            "Codex",
+        ),
+        gemini: gate(
+            Arc::new(GeminiUsage::from_process(Arc::clone(cmd), scratch, model)),
+            "Gemini CLI",
+        ),
     })
 }
 

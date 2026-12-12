@@ -106,6 +106,15 @@ fn worker_provider(ctx: &Ctx) -> Provider {
         .map_or(Default::default(), |w| w.provider)
 }
 
+/// A usage hold text (`held: 5-hour usage ...`) with the CLI named when it is not Claude, so
+/// a board with several CLIs says whose usage holds the starts.
+fn named(provider: Provider, hold: String) -> String {
+    match (provider, hold.strip_prefix("held: ")) {
+        (Provider::Claude, _) | (_, None) => hold,
+        (p, Some(rest)) => format!("held: {} {rest}", p.cli_name()),
+    }
+}
+
 /// The refusal text while super.engineering's refusal of the worker CLI holds the starts
 /// ([`super::provider_hold`]): nothing is claimed and no worktree is made until it ends.
 pub(super) fn provider_hold(ctx: &Ctx, now: DateTime<Utc>) -> Option<String> {
@@ -131,7 +140,7 @@ pub(super) fn hold_and_pace(
         .load
         .check(settings)
         .map(|h| h.text())
-        .or_else(|| gate.hold(settings))
+        .or_else(|| gate.hold(settings).map(|h| named(provider, h)))
         .or_else(|| provider_hold(ctx, now));
     // A hold starts nothing, so a lower cap would only add noise to its line.
     let pace = gate
