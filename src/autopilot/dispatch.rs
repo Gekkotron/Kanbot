@@ -348,6 +348,9 @@ mod gates_tests;
 #[path = "dispatch_load_tests.rs"]
 mod load_tests;
 #[cfg(test)]
+#[path = "dispatch_pace_cli_tests.rs"]
+mod pace_cli_tests;
+#[cfg(test)]
 #[path = "dispatch_provider_hold_tests.rs"]
 mod provider_hold_tests;
 #[cfg(test)]

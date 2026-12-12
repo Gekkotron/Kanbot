@@ -10,7 +10,7 @@ use super::launch::provider_refused_text;
 use super::start;
 use crate::domain::provider::Provider;
 use crate::domain::settings::Settings;
-use crate::store::command_ops;
+use crate::store::{command_ops, workers};
 
 /// The queued reviews' share of a paced cap: how many come before new workers, and the
 /// workers' total the run would have had without them.
@@ -53,17 +53,50 @@ impl ReviewShare {
     }
 }
 
-/// Reviews now: (running, queued ones that could start now); none when the store cannot
+/// What the gate of the worker CLI `p` counts now: its running and queued reviews, and the
+/// running workers on other CLIs (they fill no slot of `p`'s cap but still count toward the
+/// board total).
+struct OnProvider {
+    reviews_running: i64,
+    reviews_queued: i64,
+    workers_elsewhere: i64,
+}
+
+/// The reviews and workers now, split by `p` (the reviewer of a job is its ctx `reviewer`,
+/// else the review setting, like `workers::running_agents_on`); none when the store cannot
 /// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
 /// limit cannot take a slot yet and holds none.
-fn reviews(ctx: &Ctx, max_reviewers: i64) -> (i64, i64) {
+fn on_provider(ctx: &Ctx, p: Provider, max_reviewers: i64) -> OnProvider {
+    let setting = ctx
+        .store
+        .read(crate::store::settings::review_settings)
+        .map_or(Provider::Claude, |r| r.reviewer);
     let jobs = ctx
         .store
         .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
         .unwrap_or_default();
-    let running = jobs.iter().filter(|j| j.running).count() as i64;
-    let queued = jobs.len() as i64 - running;
-    (running, queued.min((max_reviewers - running).max(0)))
+    let running_all = jobs.iter().filter(|j| j.running).count() as i64;
+    let mine = |ctx_json: &str| {
+        serde_json::from_str::<serde_json::Value>(ctx_json)
+            .ok()
+            .and_then(|v| Provider::parse(v.get("reviewer")?.as_str()?))
+            .unwrap_or(setting)
+            == p
+    };
+    let running = jobs.iter().filter(|j| j.running && mine(&j.ctx)).count() as i64;
+    let queued = jobs.iter().filter(|j| !j.running && mine(&j.ctx)).count() as i64;
+    let elsewhere = ctx
+        .store
+        .read(workers::running_providers)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| *w != p)
+        .count() as i64;
+    OnProvider {
+        reviews_running: running,
+        reviews_queued: queued.min((max_reviewers - running_all).max(0)),
+        workers_elsewhere: elsewhere,
+    }
 }
 
 /// The CLI the workers start on, from the worker settings.
@@ -92,7 +125,8 @@ pub(super) fn hold_and_pace(
     now: DateTime<Utc>,
 ) -> (Option<String>, Option<String>, ReviewShare) {
     // The workers wait on the gate of the CLI they run on (T-611).
-    let gate = ctx.usage.get(worker_provider(ctx));
+    let provider = worker_provider(ctx);
+    let gate = ctx.usage.get(provider);
     let hold = ctx
         .load
         .check(settings)
@@ -108,12 +142,17 @@ pub(super) fn hold_and_pace(
     // worker starts one (T-603).
     let mut share = ReviewShare::default();
     if let Some(p) = &pace {
-        let (running, queued) = reviews(ctx, settings.max_reviewers);
-        share = ReviewShare {
-            queued,
-            total_without: (p.cap - running).max(0),
+        let on = on_provider(ctx, provider, settings.max_reviewers);
+        // The cap is the agents of this CLI; the running workers of other CLIs are in the
+        // run's total but take none of it, and the board's ceiling still bounds the total.
+        let room = |reviews: i64| {
+            (p.cap - reviews + on.workers_elsewhere).clamp(0, settings.agent_ceiling().max(0))
         };
-        caps.total = (p.cap - running - queued).max(0);
+        share = ReviewShare {
+            queued: on.reviews_queued,
+            total_without: room(on.reviews_running),
+        };
+        caps.total = room(on.reviews_running + on.reviews_queued);
     }
     (hold, pace.map(|p| p.text), share)
 }
