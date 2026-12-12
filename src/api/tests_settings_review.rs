@@ -328,3 +328,28 @@ async fn bad_worker_is_400() {
     assert_eq!(code, StatusCode::BAD_REQUEST);
     assert_eq!(body["detail"], "worker must be claude, codex or gemini");
 }
+
+#[tokio::test]
+async fn a_worker_model_that_cannot_follow_model_is_400() {
+    let h = Harness::new();
+    for bad in [
+        "--yolo",
+        "-x",
+        "two words",
+        "tab\tmodel",
+        "line\nbreak",
+        "bell\u{7}",
+    ] {
+        let (code, body) = patch(&h, json!({"worker": "codex", "worker_model": bad})).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{bad:?}");
+        assert_eq!(
+            body["detail"],
+            "worker_model must not start with - or contain spaces or control characters"
+        );
+    }
+    let (_, got) = h.get("/api/settings/review").await;
+    assert_eq!(got["worker"], "claude", "nothing was saved");
+    // Empty (the CLI's default) and a plain id are fine.
+    let (code, _) = patch(&h, json!({"worker_model": ""})).await;
+    assert_eq!(code, StatusCode::OK);
+}

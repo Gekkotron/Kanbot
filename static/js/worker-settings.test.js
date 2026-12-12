@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { workerPatch, workerChoices, workerPlaceholder, workerHint, workerModelAfterSwitch, workerCliLabel } from "./worker-settings.js";
 
 const providers = [
-  { id: "claude", name: "Claude Code", models: ["opus"] },
+  { id: "claude", name: "Claude", models: ["opus"] },
   { id: "codex", name: "Codex", models: ["gpt-6.2-sol"] },
-  { id: "gemini", name: "Gemini CLI", models: ["gemini-2.5-pro"] },
+  { id: "gemini", name: "Gemini", models: ["gemini-2.5-pro"] },
   { id: "groq", name: "Groq", kind: "api", models: [] },
 ];
 const current = { worker: "claude", worker_model: "" };

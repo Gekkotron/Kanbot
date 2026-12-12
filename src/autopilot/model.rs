@@ -2,6 +2,7 @@
 //! dispatcher from the card's size, so that small cards do not spend a large model's tokens.
 //! `None` means no `--model`: the provider's own default.
 
+use crate::domain::model_id::valid_model;
 use crate::domain::provider::Provider;
 
 /// The model of a worker on `provider`: the setting's model wins; Claude then follows the
@@ -115,11 +116,6 @@ pub fn parse_table(raw: &str) -> (Vec<(String, Option<String>)>, Vec<String>) {
         table.push((size, Some(model.to_string()).filter(|m| !m.is_empty())));
     }
     (table, bad)
-}
-
-/// A model id that can go after `--model`: no whitespace, and not an option itself.
-fn valid_model(model: &str) -> bool {
-    !model.is_empty() && !model.starts_with('-') && !model.chars().any(char::is_whitespace)
 }
 
 #[cfg(test)]

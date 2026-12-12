@@ -4,13 +4,10 @@
 export const WORKER_IDS = ["claude", "codex", "gemini"];
 const CLI_NAMES = { claude: "Claude Code", codex: "Codex", gemini: "Gemini CLI" };
 
-// The providers a worker can run on, in the order of WORKER_IDS.
-export function workerChoices(providers) {
-  const list = providers || [];
-  return WORKER_IDS.map(id => {
-    const p = list.find(x => x.id === id);
-    return { id, name: (p && p.name) || CLI_NAMES[id] };
-  });
+// The CLIs a worker can run on, in the order of WORKER_IDS. The names are the CLIs' own,
+// never the server's provider names ("Claude", "Gemini"), which name the model family.
+export function workerChoices(_providers) {
+  return WORKER_IDS.map(id => ({ id, name: CLI_NAMES[id] }));
 }
 
 // The model input's placeholder: Claude falls back to the size table, the others to their CLI.

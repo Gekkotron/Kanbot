@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::AppState;
 use super::errors::{ApiError, ApiJson, ApiResult};
 use crate::config::env_var;
+use crate::domain::model_id::valid_model;
 use crate::domain::provider::{
     FALLBACK_VALUES, FIXER_VALUES, Fallback, Provider, REVIEWER_VALUES, WORKER_VALUES, key_is_safe,
 };
@@ -29,6 +30,10 @@ pub fn routes() -> Router<AppState> {
 }
 
 const MAX_MODEL_CHARS: usize = 200;
+/// Refusal of a worker model that cannot follow `--model` (the filter of
+/// `KANBAN_WORKER_MODELS`).
+const WORKER_MODEL_VALUES: &str =
+    "worker_model must not start with - or contain spaces or control characters";
 const MAX_KEY_CHARS: usize = 500;
 
 /// A key is set when the board stores one or the server's environment has one.
@@ -158,6 +163,12 @@ pub async fn patch_review_settings(
     };
     if let Some(p) = new_worker {
         rows.push((KEY_WORKER, p.as_str().to_string()));
+    }
+    if let Some(v) = &req.worker_model
+        && !v.trim().is_empty()
+        && !valid_model(v.trim())
+    {
+        return Err(ApiError::bad_request(WORKER_MODEL_VALUES));
     }
     for (key, v) in [
         (KEY_REVIEWER_MODEL, &req.reviewer_model),
