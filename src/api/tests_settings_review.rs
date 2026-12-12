@@ -270,3 +270,61 @@ async fn an_unknown_reviewer_is_refused() {
         "reviewer must be claude, codex, gemini, groq or nvidia"
     );
 }
+
+#[tokio::test]
+async fn get_shows_worker_defaults() {
+    let h = Harness::new();
+    let (_, body) = h.get("/api/settings/review").await;
+    assert_eq!(body["worker"], "claude");
+    assert_eq!(body["worker_model"], "");
+}
+
+#[tokio::test]
+async fn patch_worker_and_model() {
+    let h = Harness::new();
+    let (code, body) = patch(
+        &h,
+        json!({"worker": "codex", "worker_model": "gpt-6.2-sol"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["worker"], "codex");
+    assert_eq!(body["worker_model"], "gpt-6.2-sol");
+    let (_, got) = h.get("/api/settings/review").await;
+    assert_eq!(got["worker"], "codex");
+    assert_eq!(got["worker_model"], "gpt-6.2-sol");
+}
+
+#[tokio::test]
+async fn changing_worker_clears_its_model() {
+    let h = Harness::new();
+    patch(
+        &h,
+        json!({"worker": "codex", "worker_model": "gpt-6.2-sol"}),
+    )
+    .await;
+    let (code, body) = patch(&h, json!({"worker": "gemini"})).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["worker"], "gemini");
+    assert_eq!(body["worker_model"], "");
+}
+
+#[tokio::test]
+async fn same_worker_keeps_model() {
+    let h = Harness::new();
+    patch(
+        &h,
+        json!({"worker": "codex", "worker_model": "gpt-6.2-sol"}),
+    )
+    .await;
+    let (_, body) = patch(&h, json!({"worker": "codex"})).await;
+    assert_eq!(body["worker_model"], "gpt-6.2-sol");
+}
+
+#[tokio::test]
+async fn bad_worker_is_400() {
+    let h = Harness::new();
+    let (code, body) = patch(&h, json!({"worker": "groq"})).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert_eq!(body["detail"], "worker must be claude, codex or gemini");
+}

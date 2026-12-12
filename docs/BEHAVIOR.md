@@ -29,7 +29,7 @@ Kanbot-specific behavior in one place:
 | Review fix budgets | base-branch merges (3 rounds) and code fixes for CI and review findings (2 rounds) are counted apart (A.2.3) |
 | Comment edit | `PATCH /api/tasks/{id}/comment/{hid}`: the author edits a comment in its first 60 s, until it is sent to a worker (B.1.5 `edit_comment`) |
 | Worker log | `GET /api/tasks/{id}/worker/log`: the current worker's messages and tool calls with their times, read from its Claude Code session files (A.3.4) |
-| Review providers | the reviewer can be Claude, Codex, Gemini, Groq or NVIDIA and the fixer Claude, Codex or Gemini; `GET/PATCH /api/settings/review`, a `reviewer` field on `POST /api/tasks/{id}/review` (A.2.11) |
+| Review providers | the reviewer can be Claude, Codex, Gemini, Groq or NVIDIA and the fixer Claude, Codex or Gemini; `GET/PATCH /api/settings/review`, a `reviewer` field on `POST /api/tasks/{id}/review`; `worker_provider` and `worker_model` settings choose the worker CLI (A.2.11) |
 | Review follow-up | a merge with review findings still open files them as one follow-up card, once per PR; credential exposure, data loss and regressions are never `nit` in the review prompts (A.2.3, A.2.4) |
 | Merged on GitHub | the 60 s review sweep moves a Testing or UAT card whose project PR is merged to Done (A.2.1) |
 | Logs | `kanbot.log` and `review.log` lines start with an ISO-8601 UTC time and the level or the card; each `*.log` of the log dir is kept under 5 MiB (A.5) |
@@ -65,6 +65,7 @@ Kanbot-specific behavior in one place:
   identity.
 - `KANBAN_COAUTHOR` default `Claude <noreply@anthropic.com>`: used in the `Co-Authored-By` line
   of the worker brief and the review fix prompt.
+- Settings rows `worker_provider` and `worker_model` (A.2.11): the agent CLI of workers; no row = Claude.
 - `KANBAN_AUTOPILOT_EXCLUDE`: comma list of board project ids to skip.
 - `KANBAN_WORKER_MODELS` (Kanbot): the worker's model per card size, as `S=haiku,M=sonnet,
   L=opus,XL=opus` (the default). Entries override the default for the sizes they name; an
@@ -1644,6 +1645,8 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
 | `fix_provider` | `claude`, `codex`, `gemini` | `claude` |
 | `fix_model` | free text, up to 200 chars | empty |
 | `review_fallback` | `stop`, `fixer` | `stop` |
+| `worker_provider` | `claude`, `codex`, `gemini`: the agent CLI that runs workers (T-611) | `claude` |
+| `worker_model` | free text, up to 200 chars | empty: the CLI's default |
 | `review_followup_status` | `backlog`, `approved`: the column of a follow-up card (A.2.3, T-561) | `backlog` |
 | `groq_api_key`, `nvidia_api_key` | write-only, up to 500 chars; empty clears | none |
 
@@ -1651,7 +1654,7 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   ignored when read. Default models: Groq `openai/gpt-oss-120b`, NVIDIA
   `meta/llama-3.3-70b-instruct`; Claude's is `KANBAN_REVIEW_MODEL` when set; the Codex and
   Gemini CLIs pick their own.
-- `GET /api/settings/review` -> `{reviewer, reviewer_model, fixer, fixer_model, fallback,
+- `GET /api/settings/review` -> `{reviewer, reviewer_model, fixer, fixer_model, worker, worker_model, fallback,
   followup_status, keys: {groq: bool, nvidia: bool}, providers: [{id, name, kind: "agent"|"api", default_model,
   models: [str]}]}`; `providers` lists the five in the order claude, codex, gemini, groq, nvidia
   (`name`: Claude, Codex, Gemini, Groq, NVIDIA; `models` are suggestions, any name is accepted).
@@ -1661,13 +1664,14 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   A key is never returned: `keys.<p>` is true when the board stores one or the server's own
   `GROQ_API_KEY` / `NVIDIA_API_KEY` is set.
 - `PATCH /api/settings/review`: any of `reviewer`, `reviewer_model`, `fixer`, `fixer_model`,
-  `fallback`, `followup_status`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields ->
+  `worker`, `worker_model`, `fallback`, `followup_status`, `groq_api_key`, `nvidia_api_key` (strings; unknown fields ->
   422); values are trimmed; one write, the response is the GET shape. 400: `reviewer must be
-  claude, codex, gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `fallback
+  claude, codex, gemini, groq or nvidia`; `fixer must be claude, codex or gemini`; `worker must be claude, codex or gemini`; `fallback
   must be stop or fixer`; `followup_status must be backlog or approved`; `model is longer than 200 characters`; `API key is longer than 500 characters`;
   `API key must not contain spaces, quotes or control characters` (a key is written into a curl
   config file, where a newline would add an option). Provider, fallback and follow-up values:
-  any case. The Settings dialog shows the follow-up column as `Findings still open at merge`:
+  any case. A `worker` that differs from the stored one clears `worker_model` unless the
+  same request sets it; the same worker keeps it. The Settings dialog shows the follow-up column as `Findings still open at merge`:
   `File a follow-up card in Backlog` | `in Approved`. The board reads it when it files the card;
   no job variable carries it.
 - The queue starts `kanbot review` with `KANBAN_REVIEWER` (this run's reviewer, else the setting),

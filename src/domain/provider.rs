@@ -3,8 +3,9 @@
 //! a diff, so they can review but never fix.
 
 /// A review or fix provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Provider {
+    #[default]
     Claude,
     Codex,
     Gemini,
@@ -26,6 +27,8 @@ pub enum Fallback {
 pub const REVIEWER_VALUES: &str = "reviewer must be claude, codex, gemini, groq or nvidia";
 /// Client-facing refusal of an unknown fixer.
 pub const FIXER_VALUES: &str = "fixer must be claude, codex or gemini";
+/// Client-facing refusal of an unknown worker agent.
+pub const WORKER_VALUES: &str = "worker must be claude, codex or gemini";
 /// Client-facing refusal of an unknown fallback.
 pub const FALLBACK_VALUES: &str = "fallback must be stop or fixer";
 

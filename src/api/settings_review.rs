@@ -12,12 +12,13 @@ use super::AppState;
 use super::errors::{ApiError, ApiJson, ApiResult};
 use crate::config::env_var;
 use crate::domain::provider::{
-    FALLBACK_VALUES, FIXER_VALUES, Fallback, Provider, REVIEWER_VALUES, key_is_safe,
+    FALLBACK_VALUES, FIXER_VALUES, Fallback, Provider, REVIEWER_VALUES, WORKER_VALUES, key_is_safe,
 };
 use crate::domain::review_settings::{
     FOLLOWUP_VALUES, KEY_FALLBACK, KEY_FIXER, KEY_FIXER_MODEL, KEY_FOLLOWUP, KEY_GROQ, KEY_NVIDIA,
     KEY_REVIEWER, KEY_REVIEWER_MODEL, ReviewSettings, parse_followup_status,
 };
+use crate::domain::worker_settings::{KEY_WORKER, KEY_WORKER_MODEL, WorkerSettings};
 use crate::store::settings as store_settings;
 
 pub fn routes() -> Router<AppState> {
@@ -35,7 +36,7 @@ fn key_set(stored: &Option<String>, p: Provider) -> bool {
     stored.is_some() || p.key_env().and_then(env_var).is_some()
 }
 
-fn public(s: &ReviewSettings) -> Value {
+fn public(s: &ReviewSettings, w: &WorkerSettings) -> Value {
     let providers: Vec<Value> = Provider::ALL
         .iter()
         .map(|p| {
@@ -53,6 +54,8 @@ fn public(s: &ReviewSettings) -> Value {
         "reviewer_model": s.reviewer_model,
         "fixer": s.fixer.as_str(),
         "fixer_model": s.fixer_model,
+        "worker": w.provider.as_str(),
+        "worker_model": w.model,
         "fallback": s.fallback.as_str(),
         "followup_status": s.followup_status,
         "keys": {
@@ -67,9 +70,13 @@ fn public(s: &ReviewSettings) -> Value {
 pub async fn get_review_settings(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     state
         .blocking(|st| {
-            Ok(Json(public(
-                &st.store.read(store_settings::review_settings)?,
-            )))
+            let (review, worker) = st.store.read(|c| {
+                Ok((
+                    store_settings::review_settings(c)?,
+                    store_settings::worker_settings(c)?,
+                ))
+            })?;
+            Ok(Json(public(&review, &worker)))
         })
         .await
 }
@@ -81,6 +88,8 @@ struct ReviewSettingsUpdate {
     reviewer_model: Option<String>,
     fixer: Option<String>,
     fixer_model: Option<String>,
+    worker: Option<String>,
+    worker_model: Option<String>,
     fallback: Option<String>,
     followup_status: Option<String>,
     groq_api_key: Option<String>,
@@ -114,7 +123,7 @@ fn api_key(v: &str) -> ApiResult<&str> {
 
 #[utoipa::path(patch, path = "/api/settings/review", responses(
     (status = 200, description = "The new settings, as the GET route shows them"),
-    (status = 400, description = "An unknown provider or fallback, or a value that is too long"),
+    (status = 400, description = "An unknown provider, worker or fallback, or a value that is too long"),
 ))]
 pub async fn patch_review_settings(
     State(state): State<AppState>,
@@ -139,9 +148,21 @@ pub async fn patch_review_settings(
         let s = parse_followup_status(v).ok_or_else(|| ApiError::bad_request(FOLLOWUP_VALUES))?;
         rows.push((KEY_FOLLOWUP, s.to_string()));
     }
+    let new_worker = match &req.worker {
+        Some(v) => Some(
+            Provider::parse(v)
+                .filter(|p| p.is_agent())
+                .ok_or_else(|| ApiError::bad_request(WORKER_VALUES))?,
+        ),
+        None => None,
+    };
+    if let Some(p) = new_worker {
+        rows.push((KEY_WORKER, p.as_str().to_string()));
+    }
     for (key, v) in [
         (KEY_REVIEWER_MODEL, &req.reviewer_model),
         (KEY_FIXER_MODEL, &req.fixer_model),
+        (KEY_WORKER_MODEL, &req.worker_model),
     ] {
         if let Some(v) = v {
             rows.push((key, model(v)?.to_string()));
@@ -157,13 +178,24 @@ pub async fn patch_review_settings(
     }
     state
         .blocking(move |st| {
-            let rows: Vec<(&str, Option<&str>)> =
-                rows.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
-            let after = st.store.write(|tx| {
+            let (review, worker) = st.store.write(|tx| {
+                let mut rows = rows.clone();
+                // A model belongs to its agent: switching agents clears it unless one is given.
+                if let Some(p) = new_worker
+                    && store_settings::worker_settings(tx)?.provider != p
+                    && !rows.iter().any(|(k, _)| *k == KEY_WORKER_MODEL)
+                {
+                    rows.push((KEY_WORKER_MODEL, String::new()));
+                }
+                let rows: Vec<(&str, Option<&str>)> =
+                    rows.iter().map(|(k, v)| (*k, Some(v.as_str()))).collect();
                 store_settings::set_text_settings(tx, &rows)?;
-                store_settings::review_settings(tx)
+                Ok((
+                    store_settings::review_settings(tx)?,
+                    store_settings::worker_settings(tx)?,
+                ))
             })?;
-            Ok(Json(public(&after)))
+            Ok(Json(public(&review, &worker)))
         })
         .await
 }
