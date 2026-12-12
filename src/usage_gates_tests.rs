@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use super::*;
 use crate::domain::provider::Provider::{Claude, Codex, Gemini, Groq};
 use crate::store::command_ops;
@@ -118,4 +120,41 @@ fn a_gate_parses_through_its_source() {
     assert_eq!(v["error"], Value::Null);
     assert_eq!(v["day"]["pct"], 40.0);
     assert_eq!(v["five_hour"], Value::Null);
+}
+
+/// A source that remembers the model it was last told.
+struct Models(Mutex<Option<Option<String>>>);
+
+impl crate::ext::usage::UsageSource for Models {
+    fn fetch(&self) -> Result<String, String> {
+        Err("not read".into())
+    }
+
+    fn set_model(&self, model: Option<&str>) {
+        *self.0.lock().unwrap() = Some(model.map(String::from));
+    }
+}
+
+#[test]
+fn refresh_hands_the_current_worker_model_to_the_gemini_source() {
+    let source = Arc::new(Models(Mutex::new(None)));
+    let gates = UsageGates {
+        claude: UsageGate::off(),
+        codex: UsageGate::off(),
+        gemini: Arc::new(UsageGate::new(source.clone(), crate::live::Hub::new())),
+    };
+    let snap = |model: Option<&str>| Snapshot {
+        settings: Settings::defaults(None),
+        worker: Gemini,
+        worker_model: model.map(String::from),
+        in_use: vec![(Gemini, 0)],
+    };
+    gates.refresh(&snap(Some("gemini-2.5-flash")));
+    assert_eq!(
+        source.0.lock().unwrap().clone(),
+        Some(Some("gemini-2.5-flash".into()))
+    );
+    // The setting emptied: the source goes back to the default model, without a restart.
+    gates.refresh(&snap(None));
+    assert_eq!(source.0.lock().unwrap().clone(), Some(None));
 }

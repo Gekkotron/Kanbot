@@ -69,6 +69,8 @@ impl UsageGates {
 pub struct Snapshot {
     pub settings: Settings,
     pub worker: Provider,
+    /// The worker model when the worker agent is Gemini and sets one: its quota is per model.
+    pub worker_model: Option<String>,
     pub in_use: Vec<(Provider, i64)>,
 }
 
@@ -89,6 +91,8 @@ impl Snapshot {
         Ok(Snapshot {
             settings,
             worker: w.provider,
+            worker_model: Some(w.model.clone())
+                .filter(|m| w.provider == Provider::Gemini && !m.is_empty()),
             in_use,
         })
     }
@@ -105,6 +109,7 @@ impl UsageGates {
     /// Read the gate of every CLI in use when it is due. Blocks for the reads, so call it
     /// off the async threads.
     pub fn refresh(&self, snap: &Snapshot) {
+        self.gemini.set_model(snap.worker_model.as_deref());
         for (p, agents) in &snap.in_use {
             self.get(*p).refresh(&snap.settings, *agents);
         }

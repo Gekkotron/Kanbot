@@ -33,7 +33,7 @@ fn rig() -> Rig {
         creds_file: Some(dir.path().join("oauth_creds.json")),
         settings_file: Some(dir.path().join("settings.json")),
         scratch: dir.path().join("scratch"),
-        model: Some("gemini-2.5-pro".into()),
+        model: Mutex::new(Some("gemini-2.5-pro".into())),
         env: no_env,
         now_ms: now,
         project: Mutex::new(None),
@@ -262,10 +262,14 @@ fn failures_never_show_the_token() {
 
 #[test]
 fn parse_uses_the_model() {
-    let mut r = rig();
-    r.src.model = Some("gemini-2.5-flash".into());
+    let r = rig();
+    r.src.set_model(Some("gemini-2.5-flash"));
     let d = r.src.parse(QUOTA).unwrap().day.unwrap();
     assert!((d.pct - 90.0).abs() < 1e-9);
+    // Emptied in the settings: the default model's bucket again, no restart.
+    r.src.set_model(None);
+    let d = r.src.parse(QUOTA).unwrap().day.unwrap();
+    assert!((d.pct - 90.0).abs() > 1e-9);
 }
 
 #[test]

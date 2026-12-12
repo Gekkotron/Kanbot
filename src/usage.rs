@@ -169,6 +169,11 @@ impl UsageGate {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Tell the source which worker model to read, when its quota is per model.
+    pub fn set_model(&self, model: Option<&str>) {
+        self.source.set_model(model);
+    }
+
     /// The board looked at the usage: keep it fresh for a while.
     pub fn asked(&self) {
         self.asked_at(Instant::now());

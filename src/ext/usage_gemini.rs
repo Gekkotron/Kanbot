@@ -27,7 +27,7 @@ pub struct GeminiUsage {
     /// Directory for the short-lived header file.
     pub scratch: PathBuf,
     /// The worker model whose bucket is read.
-    pub model: Option<String>,
+    pub model: Mutex<Option<String>>,
     /// Environment lookup (`GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_PROJECT_ID`).
     pub env: fn(&str) -> Option<String>,
     /// The clock, in milliseconds since the epoch.
@@ -51,7 +51,7 @@ impl GeminiUsage {
             creds_file: dir.as_ref().map(|d| d.join("oauth_creds.json")),
             settings_file: dir.map(|d| d.join("settings.json")),
             scratch,
-            model,
+            model: Mutex::new(model),
             env: crate::config::env_var,
             now_ms: system_now_ms,
             project: Mutex::new(None),
@@ -164,7 +164,12 @@ impl UsageSource for GeminiUsage {
     }
 
     fn parse(&self, body: &str) -> Result<Reading, String> {
-        parse_gemini_quota(body, self.model.as_deref())
+        let model = self.model.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        parse_gemini_quota(body, model.as_deref())
+    }
+
+    fn set_model(&self, model: Option<&str>) {
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model.map(String::from);
     }
 }
 

@@ -49,6 +49,10 @@ pub trait UsageSource: Send + Sync {
     /// The raw JSON body of a 200 answer.
     fn fetch(&self) -> Result<String, String>;
 
+    /// The worker model whose quota is read, when the quota is per model (Gemini); `None`
+    /// for the CLI's default. Nothing for the other sources.
+    fn set_model(&self, _model: Option<&str>) {}
+
     /// Read the usage windows out of what [`fetch`](Self::fetch) returned. Claude's answer
     /// by default; the Codex and Gemini sources parse their own shapes.
     fn parse(&self, body: &str) -> Result<Reading, String> {
