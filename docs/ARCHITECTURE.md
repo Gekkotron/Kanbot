@@ -59,9 +59,10 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 - **External tools** (`se`, `gh`, `git`, `claude`) are called as subprocesses, never linked,
   and always go through one `Cmd` trait so that tests can fake them. Nothing else spawns
   processes. The autopilot reaches the app that runs its workers only through the
-  `Launcher` trait (`src/ext/launcher.rs`). super.engineering is the backend in use; an
-  Orca backend (`src/ext/orca*.rs`) implements it too, not routed to yet
-  (docs/superpowers/specs/2026-12-11-orca-launcher-design.md).
+  `Launcher` trait (`src/ext/launcher.rs`), with two backends: super.engineering
+  (`src/ext/se*.rs`, the default) and Orca (`src/ext/orca*.rs`). Each project's `launcher`
+  setting picks one: `Ctx::launcher_of(project)` (docs/superpowers/specs/
+  2026-12-11-orca-launcher-design.md).
 - No Docker anywhere, and CI runs no emulators.
 
 ## What is not included
@@ -241,6 +242,7 @@ src/
     pass_log.rs           a pass's log line, only when its outcome changed
     config.rs             settings from the environment
     sync.rs               the sync pass
+    sync_route.rs         the sync's launchers: which ones it probes, per-launcher outages
     plan.rs               pure core of the sync: worker state, plan per card
     pr.rs                 the one pr_url resolver
     pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
@@ -252,9 +254,10 @@ src/
     reconcile.rs          cancelled cards, dead workers
     resume.rs             gone workers get a new agent
     cleanup.rs            pure `decide` for a released worktree
-    cleanup_run.rs        runs the cleanup
+    cleanup_run.rs        runs the cleanup (git counts when the launcher lists none)
     cleanup_retry.rs      quiet back-off for transient se failures
     dispatch.rs           the dispatcher
+    launchers.rs          launchers in use, one inventory each
     discover.rs           projects, problems
     caps.rs               caps, pick order, hold rule
     refill.rs             auto-refill: agent-ready Backlog cards up to Approved
@@ -464,11 +467,13 @@ one is active, it runs once more after it.
 
 **One run:**
 1. **Projects.** Take projects that are not archived and not in `KANBAN_AUTOPILOT_EXCLUDE`.
-   Each gets its repo path, super.engineering project id and workspace id (from `se
-   workspace list --json`, primary items) and target branch (`git symbolic-ref`, fallback `main`). It may also get a
-   `problem`:
+   The run reads one inventory per launcher those projects use (`autopilot/launchers.rs`:
+   `se workspace list --json`, or `orca repo list` and `orca worktree list`). Each project
+   gets its repo path, its launcher's project id and workspace id (primary items) and target
+   branch (`git symbolic-ref`, fallback `main`). It may also get a `problem`:
    - no path
-   - repo not in super.engineering
+   - repo not in its launcher (`repo not registered in Orca`)
+   - its launcher did not answer this run (`Orca not reachable`); the other projects go on
    - missing gh user
    - `blank_worktree_creation` present and not `available` in the workspace list
 
@@ -737,7 +742,8 @@ Plain JavaScript, embedded in the binary, no build step.
   - one card through the whole autopilot loop (`src/autopilot/lifecycle/`): Approved, worker
     start, question and answer across a restart, PR, re-open, green CI, review merge, Done and
     worktree cleanup, with a fake se/gh/git/claude world; each step guards a past
-    worker-lifecycle fix
+    worker-lifecycle fix. The same card on a project set to Orca, against a fake Orca
+    (`lifecycle/orca.rs`): start with the brief, sync, comment wake, cleanup after the merge
   - stats intervals and exactness
 - **Store tests** on a temp database, including the migration from a v13 fixture to v14 and
   the JSON worker import.

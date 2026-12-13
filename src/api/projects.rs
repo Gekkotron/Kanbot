@@ -45,7 +45,7 @@ pub async fn list_projects(
             let mut list = st.store.read(|c| projects::list(c, q.include_archived))?;
             if let Some(runner) = &st.autopilot {
                 for p in list.iter_mut().filter(|p| !p.archived) {
-                    p.problem = runner.problem_for(&p.id, p.path.as_deref());
+                    p.problem = runner.problem_for(&p.id, p.path.as_deref(), &p.launcher);
                 }
             }
             Ok(Json(json!({"projects": list})))

@@ -17,6 +17,7 @@ mod dispatch_skip;
 pub mod forced;
 pub mod intake;
 pub mod launch;
+pub mod launchers;
 pub mod model;
 pub mod pass_log;
 pub mod plan;
@@ -36,6 +37,7 @@ pub mod start;
 pub mod start_end;
 pub mod sync;
 mod sync_recovery;
+mod sync_route;
 mod sync_util;
 pub mod wake;
 pub mod wake_deliver;
@@ -48,47 +50,55 @@ use serde_json::{Value, json};
 
 pub use config::AutopilotConfig;
 
+use crate::domain::launcher as domain_launcher;
 use crate::ext::Cmd;
 use crate::ext::gh::Gh;
 use crate::ext::launcher::Launcher;
+use crate::ext::orca::Orca;
 use crate::ext::se::Se;
 use crate::hooks::Hooks;
 use crate::live::ws::Hub;
-use crate::store::Store;
+use crate::store::{Store, projects};
 
-/// The primary checkouts super.engineering knows (realpath -> its project id) as of the last
-/// pass that could read them. `GET /api/projects` reads it for the project `problem`.
+/// What each launcher listed as of the last dispatcher run that could read it, keyed by
+/// launcher (`se`, `orca`): its primary checkouts (realpath -> its project id) and the
+/// projects that cannot get worktrees. `GET /api/projects` reads it for the project
+/// `problem`.
 #[derive(Debug, Default)]
 pub struct SeCache {
-    primaries: Mutex<Option<HashMap<String, String>>>,
-    /// super.engineering project id -> `blank_worktree_creation`, when it is not `available`.
-    blocked: Mutex<HashMap<String, String>>,
+    primaries: Mutex<HashMap<String, HashMap<String, String>>>,
+    /// Launcher -> its project id -> `blank_worktree_creation`, when it is not `available`.
+    blocked: Mutex<HashMap<String, HashMap<String, String>>>,
 }
 
 impl SeCache {
-    pub fn set(&self, map: HashMap<String, String>) {
-        *self.primaries.lock().unwrap_or_else(|e| e.into_inner()) = Some(map);
+    pub fn set(&self, launcher: &str, map: HashMap<String, String>) {
+        let mut all = self.primaries.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(launcher.to_string(), map);
     }
 
-    /// `None` until a pass has read super.engineering.
-    pub fn get(&self) -> Option<HashMap<String, String>> {
+    /// `None` until a pass has read `launcher`.
+    pub fn get(&self, launcher: &str) -> Option<HashMap<String, String>> {
         self.primaries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .get(launcher)
+            .cloned()
     }
 
-    pub fn set_blocked(&self, map: HashMap<String, String>) {
-        *self.blocked.lock().unwrap_or_else(|e| e.into_inner()) = map;
+    pub fn set_blocked(&self, launcher: &str, map: HashMap<String, String>) {
+        let mut all = self.blocked.lock().unwrap_or_else(|e| e.into_inner());
+        all.insert(launcher.to_string(), map);
     }
 
-    /// The `blank_worktree_creation` value that keeps super.engineering project `se_project`
-    /// from getting worktrees.
-    pub fn blocked(&self, se_project: &str) -> Option<String> {
+    /// The `blank_worktree_creation` value that keeps `launcher`'s project `project` from
+    /// getting worktrees.
+    pub fn blocked(&self, launcher: &str, project: &str) -> Option<String> {
         self.blocked
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(se_project)
+            .get(launcher)?
+            .get(project)
             .cloned()
     }
 }
@@ -121,10 +131,33 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    /// The app that runs the workers: super.engineering for now (docs/superpowers/specs/
+    /// The app named `launcher` (`se` or `orca`; anything else is `se`), which runs the
+    /// workers of the projects set to it (docs/superpowers/specs/
     /// 2026-12-11-orca-launcher-design.md).
-    pub fn launcher(&self) -> Box<dyn Launcher + '_> {
-        Box::new(Se::new(&*self.cmd, &self.cfg.se_bin))
+    pub fn launcher_named(&self, launcher: &str) -> Box<dyn Launcher + '_> {
+        if launcher == domain_launcher::ORCA {
+            Box::new(Orca::new(&*self.cmd, &self.cfg.orca_bin))
+        } else {
+            Box::new(Se::new(&*self.cmd, &self.cfg.se_bin))
+        }
+    }
+
+    /// The launcher setting of board project `project_id`: `se` when the project is gone or
+    /// cannot be read.
+    pub fn launcher_kind(&self, project_id: &str) -> &'static str {
+        match self.store.read(|c| projects::get(c, project_id)) {
+            Ok(Some(p)) => domain_launcher::known(&p.launcher),
+            Ok(None) => domain_launcher::SE,
+            Err(e) => {
+                tracing::warn!("autopilot: launcher of {project_id} unreadable, using se: {e}");
+                domain_launcher::SE
+            }
+        }
+    }
+
+    /// The app that runs the workers of board project `project_id`.
+    pub fn launcher_of(&self, project_id: &str) -> Box<dyn Launcher + '_> {
+        self.launcher_named(self.launcher_kind(project_id))
     }
 
     /// A `gh` that reads its token once; make one per pass.
@@ -195,6 +228,8 @@ pub fn basename(p: &str) -> String {
 
 #[cfg(test)]
 mod lifecycle;
+#[cfg(test)]
+mod route_tests;
 #[cfg(test)]
 pub(crate) mod sync_fixture;
 #[cfg(test)]

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use super::Ctx;
 use super::discover::ProjectInfo;
+use crate::domain::launcher::display;
 use crate::ext::launcher::{Created, Launcher};
 use crate::ext::se::{AGENT_TIMEOUT, is_refusal, is_timeout, is_transient, pick_launched};
 use crate::store::settings;
@@ -80,23 +81,24 @@ pub fn launch(
     model: Option<&str>,
     brief: &Path,
 ) -> Result<Launched, LaunchError> {
+    let app = display(project.launcher);
     let (Some(se_project), Some(workspace)) = (
         project.se_project.as_deref(),
         project.se_workspace.as_deref(),
     ) else {
-        return Err(LaunchError::Create(
-            "no super.engineering workspace for this project".into(),
-        ));
+        return Err(LaunchError::Create(format!(
+            "no {app} workspace for this project"
+        )));
     };
     let prompt = std::fs::read_to_string(brief)
         .map_err(|e| LaunchError::Create(format!("brief {}: {e}", brief.display())))?;
     let name = worktree_name(names.0, names.1);
     let card_id = names.0;
-    let se = ctx.launcher();
+    let se = ctx.launcher_named(project.launcher);
     let (mut path, target, reused) = match se.create_worktree(workspace, se_project, label, &name) {
         Ok(made) => (made.path, made.target, false),
         // A worktree of that name left by an earlier attempt is reused.
-        Err(e) if !is_refusal(&e) => match existing(ctx, se_project, &name) {
+        Err(e) if !is_refusal(&e) => match existing(&*se, se_project, &name) {
             Some(found) => (Some(found), None, true),
             None => return Err(LaunchError::Create(e)),
         },
@@ -120,7 +122,7 @@ pub fn launch(
     }
     let Some(worktree) = path else {
         return Err(LaunchError::Create(format!(
-            "worktree {name} not found in super.engineering after creating it"
+            "worktree {name} not found in {app} after creating it"
         )));
     };
     // Sync may have closed the worktree of an earlier attempt (its files are kept, but `se`
@@ -134,7 +136,7 @@ pub fn launch(
             return Err(LaunchError::Launch { worktree, error });
         }
     }
-    match run_agent(ctx, card_id, &worktree, model, label, &prompt) {
+    match run_agent(ctx, &*se, card_id, &worktree, model, label, &prompt) {
         Ok(run) => Ok(Launched {
             target: run.target.or(target),
             worktree,
@@ -148,15 +150,15 @@ pub fn launch(
 /// tried again (see [`adopt`]).
 fn run_agent(
     ctx: &Ctx,
+    se: &dyn Launcher,
     card_id: &str,
     worktree: &str,
     model: Option<&str>,
     label: &str,
     prompt: &str,
 ) -> Result<Created, String> {
-    let se = ctx.launcher();
     let launch = || se.launch(worktree, model, label, prompt);
-    let timed_out = |e| adopt(&*se, worktree, label, e);
+    let timed_out = |e| adopt(se, worktree, label, e);
     with_retries(ctx, card_id, label, "launch", launch, timed_out)
 }
 
@@ -249,9 +251,9 @@ fn stop_reason(ctx: &Ctx, card_id: &str) -> Option<String> {
     }
 }
 
-/// The path of the worktree `name` of `se_project`, if `se` already lists it.
-fn existing(ctx: &Ctx, se_project: &str, name: &str) -> Option<String> {
-    let list = ctx.launcher().inventory(AGENT_TIMEOUT).ok()?;
+/// The path of the worktree `name` of `se_project`, if the launcher already lists it.
+fn existing(se: &dyn Launcher, se_project: &str, name: &str) -> Option<String> {
+    let list = se.inventory(AGENT_TIMEOUT).ok()?;
     list.find_worktree(se_project, name).map(|f| f.path)
 }
 

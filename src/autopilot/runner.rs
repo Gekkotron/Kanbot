@@ -224,18 +224,24 @@ impl Runner {
     }
 
     /// The autopilot problem of a project, for `GET /api/projects`: no repo path, repo not
-    /// in super.engineering (as of the last dispatcher run), or no GitHub user. Excluded
-    /// projects have none.
-    pub fn problem_for(&self, project_id: &str, path: Option<&str>) -> Option<String> {
+    /// in its launcher (`se`, `orca`; as of the last dispatcher run that read it), or no
+    /// GitHub user. Excluded projects have none.
+    pub fn problem_for(
+        &self,
+        project_id: &str,
+        path: Option<&str>,
+        launcher: &str,
+    ) -> Option<String> {
         if self.cfg.excluded(project_id) {
             return None;
         }
-        let known = self.se_cache.get();
-        project_problem(path, known.as_ref(), self.cfg.gh_user.as_deref()).or_else(|| {
-            let se_project = known?.get(&real_path(path?))?.clone();
+        let kind = crate::domain::launcher::known(launcher);
+        let known = self.se_cache.get(kind);
+        project_problem(path, known.as_ref(), self.cfg.gh_user.as_deref(), kind).or_else(|| {
+            let project = known?.get(&real_path(path?))?.clone();
             self.se_cache
-                .blocked(&se_project)
-                .and_then(|v| blank_problem(&v))
+                .blocked(kind, &project)
+                .and_then(|v| blank_problem(kind, &v))
         })
     }
 

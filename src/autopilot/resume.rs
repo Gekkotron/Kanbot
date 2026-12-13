@@ -144,7 +144,10 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     let answer_ids = question.map(|q| q.1).unwrap_or_default();
     // The same model as the lost agent: the card was started on it.
     let model = w.model.as_deref();
-    let answer = match ctx.launcher().launch(wt, model, &w.label, &text) {
+    let answer = match ctx
+        .launcher_of(&w.project_id)
+        .launch(wt, model, &w.label, &text)
+    {
         Ok(a) => a,
         Err(e) if is_refusal(&e) => return Err(e),
         Err(e) => {
@@ -213,7 +216,10 @@ pub fn block(ctx: &Ctx, w: &Worker, comment: &str) -> Result<bool, String> {
 
 /// Resume every running worker that is gone long enough and may still be resumed. Returns
 /// the card ids resumed. A card that cannot be resumed is blocked here (and not listed).
-pub fn resume_gone(ctx: &Ctx) -> Vec<String> {
+/// Only the workers of a launcher in `answered` (it answered this run's inventory) are
+/// considered; the others wait, whether their launcher was down or not read at all: a launch
+/// could fail over a passing outage and block the card.
+pub fn resume_gone(ctx: &Ctx, answered: &[&str]) -> Vec<String> {
     let running = match ctx.store.read(workers::running) {
         Ok(r) => r,
         Err(e) => {
@@ -223,6 +229,9 @@ pub fn resume_gone(ctx: &Ctx) -> Vec<String> {
     };
     let mut resumed = Vec::new();
     for w in running {
+        if !answered.contains(&ctx.launcher_kind(&w.project_id)) {
+            continue;
+        }
         let outcome = step_for(ctx, &w).and_then(|step| match step {
             Some(GoneStep::Resume(n)) if working(ctx, &w.task_id)? => resume(ctx, &w, n),
             _ => Ok(false),

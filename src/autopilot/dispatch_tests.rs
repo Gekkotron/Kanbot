@@ -242,13 +242,13 @@ fn the_se_map_is_cached_for_the_project_problem() {
     let f = Fixture::new();
     enabled(&f);
     let repo = f.project("demo", "normal");
-    assert!(f.ctx.se_cache.get().is_none());
+    assert!(f.ctx.se_cache.get("se").is_none());
     f.fake.on(
         "/fake/bin/se workspace list",
         se_list(&[(&repo, "se-demo")]),
     );
     run_dispatch(&f.ctx);
-    let cache = f.ctx.se_cache.get().unwrap();
+    let cache = f.ctx.se_cache.get("se").unwrap();
     assert_eq!(cache[&real_path(&repo)], "se-demo");
 }
 

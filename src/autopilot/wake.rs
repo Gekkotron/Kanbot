@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::caps::{Candidate, Caps};
 use super::discover::{ProjectInfo, with_target};
-use super::start::{NO_SE_WORKSPACE, Start, refusal, start_for_comment};
+use super::start::{Start, no_workspace, refusal, start_for_comment, wake_refused};
 use super::wake_deliver::{Delivered, deliver};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
@@ -66,7 +66,7 @@ enum Outcome {
     Started,
     Queued,
     Failed(String),
-    /// `se` refuses: the run stops trying.
+    /// The launcher refuses: the run stops trying. The run's error text.
     SeRefused(String),
 }
 
@@ -92,7 +92,7 @@ pub fn wake_for_comments(ctx: &Ctx, projects: &[ProjectInfo], gates: &Gates) -> 
                     .get_or_insert(format!("{card_id}: could not wake a worker: {e}"));
             }
             Ok(Outcome::SeRefused(e)) => {
-                out.error = Some(format!("super.engineering refused a comment wake: {e}"));
+                out.error = Some(e);
                 break;
             }
             Err(e) => tracing::warn!("dispatch: {card_id}: comment wake failed: {e}"),
@@ -271,7 +271,7 @@ fn wake_worker(
                 .write(|tx| worker_ops::restore_release(tx, w))
                 .map_err(es)?;
             if is_refusal(&e) {
-                return Ok(Outcome::SeRefused(e));
+                return Ok(Outcome::SeRefused(wake_refused(project.launcher, &e)));
             }
             if is_unreachable(&e) {
                 tracing::warn!("dispatch: {}: comment wake waits for se: {e}", card.id);
@@ -351,7 +351,8 @@ fn start_new(
     // The start would be skipped, run after run: say once that the comment waits, as for
     // any project problem (T-612).
     if project.se_project.is_none() || project.se_workspace.is_none() {
-        let reason = format!("its project cannot start workers: {NO_SE_WORKSPACE}");
+        let reason = no_workspace(project.launcher);
+        let reason = format!("its project cannot start workers: {reason}");
         return wait(ctx, &card.id, noted_before, &reason);
     }
     let cand = Candidate {
@@ -386,7 +387,7 @@ fn start_new(
             tracing::info!("dispatch: {}: comment start skipped ({why})", card.id);
             Ok(Outcome::Nothing)
         }
-        Start::SeRefused(e) => Ok(Outcome::SeRefused(e)),
+        Start::SeRefused(e) => Ok(Outcome::SeRefused(wake_refused(project.launcher, &e))),
         // Back where it was, in the back-off: tried again after it.
         Start::Failed(e) => Ok(Outcome::Failed(e)),
         // Blocked with the reason: a person takes it from there.

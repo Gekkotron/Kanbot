@@ -43,7 +43,7 @@ pub(super) fn case(status: &str, pr: &str, local: (i64, i64)) -> Case {
 }
 
 pub(super) fn run(c: &Case, now: &str) -> Vec<(String, String, String)> {
-    cleanup_released(&c.f.ctx, &c.f.ctx.gh(), now).unwrap()
+    cleanup_released(&c.f.ctx, &c.f.ctx.gh(), now, &[]).unwrap()
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn a_worktree_gone_from_disk_is_final_and_silent() {
                 .to_string(),
         ),
     );
-    let out = cleanup_released(&f.ctx, &f.ctx.gh(), NOW).unwrap();
+    let out = cleanup_released(&f.ctx, &f.ctx.gh(), NOW, &[]).unwrap();
     assert_eq!(out[0].2, "gone");
     assert_eq!(f.worker_row(id).worktree_cleanup.as_deref(), Some("gone"));
     assert!(f.comments(&card).is_empty(), "no comment for gone");
@@ -264,7 +264,7 @@ fn se_unreachable_is_a_failed_result_with_its_message() {
         Some("/nonexistent/wt-y"),
     );
     f.fake.missing("/fake/bin/se");
-    let out = cleanup_released(&f.ctx, &f.ctx.gh(), NOW).unwrap();
+    let out = cleanup_released(&f.ctx, &f.ctx.gh(), NOW, &[]).unwrap();
     assert_eq!(out[0].2, "failed");
     assert!(
         f.comments(&card)

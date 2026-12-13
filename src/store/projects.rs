@@ -37,7 +37,7 @@ pub struct Project {
     /// The Approved count auto-refill keeps the project at (1..=50).
     pub refill_min: i64,
     /// Kanbot: which program launches the project's workers, `se` or `orca` (docs/BEHAVIOR.md,
-    /// B.1.9). `se` by default; nothing routes on it yet.
+    /// B.1.9). `se` by default; the autopilot routes on it (A.1.6).
     pub launcher: String,
     /// Why the autopilot cannot start workers here; set by `GET /api/projects` when the
     /// autopilot runs, absent otherwise.

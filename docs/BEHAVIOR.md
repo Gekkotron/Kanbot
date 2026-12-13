@@ -59,7 +59,16 @@ Kanbot-specific behavior in one place:
   Default: the data dir. The preflight accepts any JSON answer, so any directory works.
 - `KANBAN_SE_BIN` default `~/.super.engineering/bin/se` (home expanded).
 - `KANBAN_ORCA_BIN` (Kanbot) default `orca` (`orca-ide` on Linux), looked up on the tool `PATH`
-  when it has no directory; home expanded. Read only so far: no launcher runs it yet (T-640).
+  when it has no directory; home expanded. It runs the workers of the projects set to Orca.
+- **Launcher routing (Kanbot, T-642).** A project's `launcher` (B.1.9: `se`, the default, or
+  `orca`) names the app that runs its workers. The dispatcher reads each project in its own
+  launcher's inventory (A.1.8 step 1) and starts its workers there. The sync, the relay, the
+  comment wake, the resume and the cleanup reach a worker through the launcher of its
+  `workers.project_id` project, as set now: changing a project's launcher while its workers
+  run leaves them unreachable. Messages name the launcher: `super.engineering` or `Orca`.
+  The `orca` command lines are those of the Orca backend (docs/superpowers/specs/
+  2026-12-11-orca-launcher-design.md). On a board with no project set to Orca, every command,
+  message and timeout below is unchanged and Orca is never run.
 - **`KANBAN_GH_USER` has no default.** When unset, the autopilot reports the project problem
   `set KANBAN_GH_USER ...` (A.1.8) and Review & merge refuses with that reason.
 - **`KANBAN_GIT_NAME` and `KANBAN_GIT_EMAIL` have no default.** When either is unset, the worker
@@ -136,6 +145,14 @@ Order:
 1. Preflight (else return `"skip: board or super.engineering not reachable (...)"`): the
    project list is readable (5 s timeout) and `se agents list --worktree <root> --output json`
    returns a JSON object (any JSON, even an error, passes).
+   **Kanbot (T-642):** super.engineering is probed this way when a project that is not
+   archived and not excluded uses it, or when none does, or when one of its projects has a
+   tracked worker. Orca is probed (`orca status --json`, ready and reachable) only when a
+   tracked worker's project uses it. When every probed launcher fails, the pass returns
+   `"skip: board or <Name> not reachable (<error>)"` (`; <Name> not reachable (<error>)` for
+   each further one). When only some fail, the pass goes on: the open cards of the failed
+   launcher are skipped as in the mid-pass case below, and the result starts with `"skip:
+   <Name> not reachable (<error>); skipped T-5"` (no `skipped` part when none was skipped).
 2. Kanbot (T-589): the comment intake (A.1.4) routes the new human comments, in one
    transaction (a failure is logged and the pass goes on). Then re-open (A.1.6) the workers
    whose card came back to work, then `run_once`: for every tracked card -> `_process` (so a
@@ -158,6 +175,14 @@ Order:
    T-1, T-2; synced N card(s)"` + the `failed`, `re-opened` and `released` parts (an error for
    `last_error`). Other `se` errors (one card's agent unknown, …), and transport errors after
    which the probe still succeeds (one hung agent timing out), only skip that card.
+   **Kanbot (T-642):** an outage is per launcher. Only the open cards whose worker uses the
+   launcher that went down are skipped; the others sync. Each launcher that does not answer
+   adds its own `skip: <Name> not reachable[ mid-pass] (<error>); skipped …` part, in the
+   order super.engineering, Orca, before `synced N card(s)`. The cleanup runs, but leaves the
+   worktrees of a launcher that does not answer for a later pass (so a board on
+   super.engineering alone cleans nothing in that pass, as before). Orca's unreachable errors
+   are its codes `runtime_unavailable`, `runtime_timeout`, `remote_runtime_unavailable` and
+   `invalid_runtime_response`, or `orca` not runnable.
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
@@ -553,18 +578,27 @@ Per entry:
   seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
 - Project path map from the project list (id->path). `se workspace list --json` once per pass
   (60 s timeout); walk for dicts with `id`, `project_id`, `path`; se failure => result `failed`
-  with the message.
+  with the message. **Kanbot (T-642):** the list is the worker's launcher's (`orca repo list`
+  and `orca worktree list` for Orca), read once per pass and launcher. A worker whose launcher
+  did not answer this pass (A.1.3) is skipped before anything else (no stamp, no call).
 - Item match: project ids whose `is_primary` item has realpath == project repo; the item in those
   projects whose realpath(path)==realpath(entry.worktree) (if the worktree has a `/`) or
   `item.worktree == basename(worktree)`.
 - Decision order: worktree equals repo or item.is_primary -> `failed` "primary worktree, left
   alone"; item missing: path absent on disk -> `gone` (no comment), else `failed` "worktree not
-  found in super.engineering for this project".
+  found in <Name> for this project" (`super.engineering` or `Orca`).
 - `decide`: card.status != done -> close ("card <status>"); not merged -> close ("PR not
   merged"); `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close
   ("uncommitted or unpushed work"); else delete.
 - merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
   (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
+- **Kanbot (T-642):** Orca lists no `local` counts. For a `done` card whose item lacks them,
+  git gives them before `decide`: uncommitted = the lines of `git -C <item path> status
+  --porcelain`; unpushed = 0 when uncommitted is 0 and HEAD is the head commit of one of the
+  card's PRs (the check of the `--force` exception below), else unknown. A count git cannot
+  give stays unknown, so the worktree is closed, never deleted. Orca's delete is `orca
+  worktree rm --worktree id:<item.id> [--force] --json`, its close `orca terminal close
+  --worktree id:<item.id> --all --json` (it keeps the files).
 - Actions: delete = `se worktree delete <item.id> --json`; if refused fall through to
   `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)"); close
   failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
@@ -609,6 +643,18 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    are skipped. Problems are: no path, repo not in super.engineering, missing gh user, and a
    project whose `blank_worktree_creation` is present and not `available` (`super.engineering
    cannot create worktrees for this project (<value>)`).
+   **Kanbot (T-642):** the run reads one inventory per launcher used by those projects
+   (super.engineering alone when there are none): `se workspace list`, or `orca repo list
+   --json` then `orca worktree list --json` (an Orca repo is a project, its id also the
+   workspace). Each project is looked up in its own launcher's, and the texts name it: `repo
+   not registered in Orca`, `Orca cannot create worktrees for this project (<value>)`. When no
+   launcher answers, the run returns `"skip: <Name> not reachable (<error>)"` (joined with `;
+   ` when several fail; `skip: super.engineering not reachable (...)` on a board on it alone,
+   as before). When only some answer, the projects of a launcher that did not get the problem
+   `<Name> not reachable`, the others start as usual, the run's result ends with `; <Name>
+   not reachable (<error>)`, and its `last_error` is `skip: <Name> not reachable (<error>)`
+   unless a start failed first. `GET /api/projects` reads the problem from the last run that
+   read the project's launcher.
 2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
    as `cancelled`.
 3. **Auto-refill, then queue.** Kanbot. First, for every project of step 1 with
@@ -781,7 +827,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      run's result lists the moved cards as `tried again <ids> (worker block)`.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
-     refused to create a worktree: <error>`, and the claimed card goes back to `approved`
+     refused to create a worktree: <error>` (Kanbot: `Orca refused …` for a project on Orca,
+     whose refusals are its codes `runtime_access_denied`, `incompatible_runtime`,
+     `unsupported_capability`, `capability_unsupported`, `authentication_required` and
+     `confirmation_required`), and the claimed card goes back to `approved`
      without a comment (the claim comment stays in its history). No other card is touched and
      nothing is put in back-off. While `se` refuses, each pass costs one claim and one move
      back, so two history rows.
@@ -796,6 +845,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      `<data dir>/briefs/<card>.md` when there is one. On success the row's `target` becomes the
      answer's `stable_target_id` (NULL when it has none) and `gone_since` restarts at now; the
      card gets `autopilot: the worker was gone, resumed it in <worktree> (attempt N of 5)`.
+     (Kanbot, T-642) A worker whose project's launcher did not answer this run's inventory
+     (step 1), or was not read this run (an archived or excluded project whose launcher no
+     open project uses), is not resumed this run and nothing is written; it is considered
+     again once that launcher answers.
    - **Open question.** The new agent is a new conversation, so the question the lost one
      asked goes in its prompt. That is the card's last `agent:kanban-sync` comment starting
      with `❓ Worker asks: ` since the row's `started`, unless a later `agent:kanban-sync`
@@ -857,7 +910,8 @@ id order. Writes use the actor `autopilot`.
 - Waiting: a project `problem` (`its project cannot start workers: <problem>`), the load or
   usage hold (its text without `held: `), the caps and the hold rule (`worker caps full
   (<refusal>)`), or, for a new worker, a project no super.engineering workspace holds (`its
-  project cannot start workers: no super.engineering project or workspace`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
+  project cannot start workers: no super.engineering project or workspace`; Kanbot: `no Orca
+  project or workspace` for a project on Orca). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
   once one can run` and memo `waiting_note=<why>`; later runs say nothing until the comments go
   out. A card in back-off after a failed start (step 4) is skipped quietly.
 - **Wake** (the newest row's worktree is still a directory on disk, whatever its
@@ -882,8 +936,12 @@ id order. Writes use the actor `autopilot`.
   your comment` or `…: it gets your comment once it is idle`; the sent ids leave `waiting` for
   `relayed`, and the episode (q_key, q_at, delivered) starts afresh. When `se` fails, the row
   gets its release back: a refusal stops the run's comment wakes (its `last_error` says
-  `super.engineering refused a comment wake: <error>`); an unreachable `se` leaves the comments
-  for the next run; any other error starts a new worker instead (below).
+  `super.engineering refused a comment wake: <error>`, `Orca refused …` for a project on
+  Orca); an unreachable `se` leaves the comments for the next run; any other error starts a
+  new worker instead (below). Kanbot (T-642): on Orca, a wake sends to a chat agent with
+  `orca agent send --id <id> --text <text> --json`; Orca cannot send to a terminal agent, so
+  the comment then goes to a new session in the same worktree (the Orca backend first closes
+  the worktree's terminals when a terminal Claude agent is listed there).
 - **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
   within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a
@@ -2296,9 +2354,9 @@ counter is global across projects.
 - project_sources: one per project; upsert; `last_sync_at` set by `update_source_sync_time`. get
   returns `{project_id,type,config(dict),last_sync_at,created_at}`.
 - Project binding: only `path` (project directory) + `auto_merge` + `max_workers` + `priority`
-  (+ Kanbot's `auto_refill`, `refill_min` and `launcher`) live in the DB. `launcher` only records
-  which program (`se` or `orca`) is meant to start the project's workers; nothing routes on it yet,
-  so every worker still starts through `se` (T-640). The repo / super.engineering binding is not a DB field: the autopilot resolves
+  (+ Kanbot's `auto_refill`, `refill_min` and `launcher`) live in the DB. `launcher` names the
+  program (`se` or `orca`) that starts and watches the project's workers (A.1.1, "Launcher
+  routing", T-642). The repo / super.engineering binding is not a DB field: the autopilot resolves
   it at run time (A.1.6) and records workers by `project_id`.
 
 ### B.1.10 Snapshot

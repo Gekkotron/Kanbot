@@ -83,7 +83,7 @@ fn label(w: &Worker) -> String {
 
 /// Bring the comment to the worker `w` (its row is `running` again). `card_status` is the
 /// card's column before the wake and `moved` whether it goes back to In progress. An error
-/// is `se`'s text: nothing was handed over.
+/// is the launcher's text (the launcher of the worker's project): nothing was handed over.
 pub fn deliver(
     ctx: &Ctx,
     w: &Worker,
@@ -91,7 +91,7 @@ pub fn deliver(
     moved: bool,
     text: &str,
 ) -> Result<Delivered, String> {
-    let se = ctx.launcher();
+    let se = ctx.launcher_of(&w.project_id);
     let wt = w.worktree.as_deref().unwrap_or_default();
     if w.worktree_cleanup.as_deref() == Some("closed") {
         se.worktree_open(wt, None)?;
