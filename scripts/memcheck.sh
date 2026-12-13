@@ -180,8 +180,10 @@ card=$(post /api/tasks "{\"title\":\"memcheck\",\"status\":\"testing\",\"project
   sed -n 's/^{"id":"\([^"]*\)".*/\1/p')
 [ -n "$card" ] || { echo "memcheck: could not create the review card" >&2; exit 2; }
 
+# The runner's fetch and push allow no `file` transport (docs/BEHAVIOR.md, A.2.3 step 7);
+# GIT_ALLOW_PROTOCOL, which repo config cannot set, lets them reach this local origin.
 PATH="$tmp/bin:$PATH" CLAUDE_BIN="$tmp/bin/claude" KANBAN_GH_USER=memcheck \
-  KANBAN_GIT_NAME=memcheck KANBAN_GIT_EMAIL=memcheck@example.invalid \
+  GIT_ALLOW_PROTOCOL=file KANBAN_GIT_NAME=memcheck KANBAN_GIT_EMAIL=memcheck@example.invalid \
   "$KANBOT_BIN" review "$card" button >"$tmp/review.log" 2>&1 &
 review_pid=$!
 

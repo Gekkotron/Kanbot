@@ -1178,7 +1178,9 @@ start():
      no transport that runs a local program the repo's config picks (`ext::<command>`, a
      local path's `remote.<name>.uploadpack` / `receivepack`, which are multi-valued with
      the repo's value first and cannot be pinned, `git://`'s `core.gitProxy`). The review's
-     `origin` is GitHub over HTTPS or SSH.
+     `origin` is GitHub over HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own
+     environment still wins over every `protocol.*` setting: `scripts/memcheck.sh` sets it
+     to `file`, as its scratch `origin` is a local path.
    Not covered: network config in the repo (`http.proxy`, `http.sslVerify`,
    `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
    scripts and the fixer away from `.git/config` closes that.

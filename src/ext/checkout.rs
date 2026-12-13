@@ -28,7 +28,8 @@ const ERROR_CHARS: usize = 300;
 /// - no transport that runs a local program the repo's config picks: `ext::<cmd>`, a local
 ///   path's `remote.<name>.uploadpack`/`receivepack` (multi-valued with the repo's value
 ///   first, so not pinnable), `git://`'s `core.gitProxy`. The review's origin is GitHub over
-///   HTTPS or SSH.
+///   HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own environment still wins (memcheck
+///   sets it for its local-path origin).
 const REMOTE_CONFIG: [(&str, &str); 8] = [
     ("core.hooksPath", "/dev/null"),
     ("credential.helper", ""),
