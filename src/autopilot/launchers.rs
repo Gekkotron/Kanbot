@@ -45,6 +45,15 @@ impl Views {
             .collect()
     }
 
+    /// The launchers that did not answer: their gone workers are not resumed this run.
+    pub fn down_kinds(&self) -> Vec<&'static str> {
+        self.0
+            .iter()
+            .filter(|(_, v)| v.is_err())
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
     /// Whether no launcher answered: nothing can start.
     pub fn all_down(&self) -> bool {
         self.read().next().is_none()

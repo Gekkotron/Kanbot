@@ -232,7 +232,7 @@ fn a_gone_orca_worker_is_resumed_through_orca() {
         &format!("{ORCA} agent launch"),
         orca_ok(json!({"outcome": {"kind": "structured", "sessionId": "chat-9"}})),
     );
-    assert_eq!(super::resume::resume_gone(&f.ctx), [card]);
+    assert_eq!(super::resume::resume_gone(&f.ctx, &[]), [card]);
     let launch = orca_calls(&f)
         .into_iter()
         .find(|c| c.contains("agent launch"))
@@ -245,4 +245,37 @@ fn a_gone_orca_worker_is_resumed_through_orca() {
     );
     assert_eq!(f.worker_row(row).target.as_deref(), Some("chat-9"));
     assert!(!f.fake.calls().iter().any(|c| c.starts_with("/fake/bin/se")));
+}
+
+/// A running worker of an `in_progress` card of `project`, gone since long ago, whose
+/// worktree `name` exists.
+fn gone_worker(f: &Fixture, project: &str, name: &str) -> (String, i64) {
+    let wt = f.dir.path().join(name);
+    std::fs::create_dir_all(&wt).unwrap();
+    let card = f.card_in(project, name, "in_progress", "normal");
+    let row = f.worker(&card, project, WorkerState::Running, wt.to_str());
+    f.ctx
+        .store
+        .write(|tx| {
+            crate::store::worker_ops::set_gone_since(tx, row, Some("2026-01-01T00:00:00+00:00"))
+        })
+        .unwrap();
+    (card, row)
+}
+
+#[test]
+fn a_gone_worker_of_a_launcher_that_is_down_waits_instead_of_being_blocked() {
+    let f = Fixture::new();
+    f.project("demo", "normal");
+    set_launcher(&f, "demo", "orca");
+    let (orca_card, orca_row) = gone_worker(&f, "demo", "wt-orca");
+    let (se_card, _) = gone_worker(&f, "default", "wt-se");
+    f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::ok(r#"{"response":{"stable_target_id":"terminal:new"}}"#),
+    );
+    assert_eq!(super::resume::resume_gone(&f.ctx, &["orca"]), [se_card]);
+    assert!(orca_calls(&f).is_empty(), "{:?}", orca_calls(&f));
+    assert_eq!(f.status(&orca_card), "in_progress");
+    assert_eq!(f.worker_row(orca_row).state, WorkerState::Running);
 }

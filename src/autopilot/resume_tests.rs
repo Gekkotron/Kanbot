@@ -97,7 +97,7 @@ fn a_gone_worker_is_resumed_in_its_worktree() {
         "THE BRIEF",
     )
     .unwrap();
-    assert_eq!(resume_gone(&g.f.ctx), std::slice::from_ref(&g.card));
+    assert_eq!(resume_gone(&g.f.ctx, &[]), std::slice::from_ref(&g.card));
     let calls = launches(&g);
     assert_eq!(calls.len(), 1);
     assert!(
@@ -143,7 +143,7 @@ fn a_worker_is_resumed_on_the_model_it_was_started_with() {
         .store
         .write(|tx| worker_ops::set_model(tx, g.row, Some("haiku")))
         .unwrap();
-    assert_eq!(resume_gone(&g.f.ctx), std::slice::from_ref(&g.card));
+    assert_eq!(resume_gone(&g.f.ctx, &[]), std::slice::from_ref(&g.card));
     let calls = launches(&g);
     assert!(
         calls[0].starts_with(&format!(
@@ -160,7 +160,7 @@ fn a_worker_is_resumed_on_the_model_it_was_started_with() {
 fn a_worker_gone_for_a_short_while_is_left_alone() {
     let g = gone(10 * MIN);
     answer_launch(&g);
-    assert!(resume_gone(&g.f.ctx).is_empty());
+    assert!(resume_gone(&g.f.ctx, &[]).is_empty());
     assert!(launches(&g).is_empty());
 }
 
@@ -180,7 +180,7 @@ fn resumes_are_counted_per_start_and_the_sixth_time_blocks() {
                 Ok(())
             })
             .unwrap();
-        assert_eq!(resume_gone(&g.f.ctx).len(), 1, "resume {n}");
+        assert_eq!(resume_gone(&g.f.ctx, &[]).len(), 1, "resume {n}");
         assert!(
             g.f.comments(&g.card)
                 .pop()
@@ -194,7 +194,7 @@ fn resumes_are_counted_per_start_and_the_sixth_time_blocks() {
         .store
         .write(|tx| worker_ops::set_resumed(tx, g.row, Some("terminal:x"), &since).map(|_| ()))
         .unwrap();
-    assert!(resume_gone(&g.f.ctx).is_empty(), "no sixth resume");
+    assert!(resume_gone(&g.f.ctx, &[]).is_empty(), "no sixth resume");
     assert_eq!(block_dead(&g.f.ctx).unwrap(), std::slice::from_ref(&g.card));
     assert_eq!(g.f.status(&g.card), "blocked");
     assert_eq!(launches(&g).len(), 5);
@@ -205,7 +205,7 @@ fn a_worktree_missing_on_disk_is_blocked_without_a_resume() {
     let g = gone(16 * MIN);
     answer_launch(&g);
     std::fs::remove_dir_all(&g.wt).unwrap();
-    assert!(resume_gone(&g.f.ctx).is_empty());
+    assert!(resume_gone(&g.f.ctx, &[]).is_empty());
     assert_eq!(block_dead(&g.f.ctx).unwrap(), std::slice::from_ref(&g.card));
     assert!(launches(&g).is_empty());
 }
@@ -222,7 +222,7 @@ fn cards_no_longer_being_worked_on_are_not_resumed() {
                 .map_err(Into::into)
         })
         .unwrap();
-    assert!(resume_gone(&g.f.ctx).is_empty());
+    assert!(resume_gone(&g.f.ctx, &[]).is_empty());
     assert!(launches(&g).is_empty());
 }
 
@@ -233,7 +233,7 @@ fn a_failed_resume_blocks_the_card() {
         "/fake/bin/se layout run",
         CmdOutput::fail(1, "no such worktree"),
     );
-    assert!(resume_gone(&g.f.ctx).is_empty());
+    assert!(resume_gone(&g.f.ctx, &[]).is_empty());
     assert_eq!(g.f.status(&g.card), "blocked");
     let last = g.f.comments(&g.card).pop().unwrap().1;
     assert!(
@@ -252,7 +252,7 @@ fn a_refusing_super_engineering_leaves_the_card_for_the_next_pass() {
     let g = gone(16 * MIN);
     g.f.fake
         .on("/fake/bin/se layout run", CmdOutput::fail(3, "forbidden"));
-    assert!(resume_gone(&g.f.ctx).is_empty());
+    assert!(resume_gone(&g.f.ctx, &[]).is_empty());
     assert_eq!(g.f.status(&g.card), "in_progress");
     assert_eq!(g.f.worker_row(g.row).state, WorkerState::Running);
     assert!(block_dead(&g.f.ctx).unwrap().is_empty(), "still resumable");
@@ -290,7 +290,7 @@ fn the_answer_to_a_question_asked_before_the_restart_goes_in_the_resume_prompt()
     answer_launch(&g);
     say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
     say(&g, "user", "sqlite", 20 * MIN);
-    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    assert_eq!(resume_gone(&g.f.ctx, &[]).len(), 1);
     let prompt = resume_prompt(&g);
     assert!(
         prompt.contains("Before the restart you asked the human: which db?"),
@@ -314,7 +314,7 @@ fn an_unanswered_question_is_to_be_asked_again() {
     let g = gone(16 * MIN);
     answer_launch(&g);
     say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
-    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    assert_eq!(resume_gone(&g.f.ctx, &[]).len(), 1);
     let prompt = resume_prompt(&g);
     assert!(prompt.contains("which db?"), "{prompt}");
     assert!(prompt.contains("no answer yet"), "{prompt}");
@@ -329,7 +329,7 @@ fn a_question_already_handed_to_the_worker_is_left_out() {
     say(&g, SYNC_ACTOR, &asked_comment("which db?"), 30 * MIN);
     say(&g, "user", "sqlite", 25 * MIN);
     say(&g, SYNC_ACTOR, SENT, 24 * MIN);
-    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    assert_eq!(resume_gone(&g.f.ctx, &[]).len(), 1);
     assert!(!resume_prompt(&g).contains("which db?"));
     assert!(g.f.comments(&g.card).pop().unwrap().1.starts_with(RESUMED));
 }
@@ -355,7 +355,7 @@ fn an_answer_sent_in_the_resume_prompt_is_not_relayed_again() {
             Ok((answer, 999_999))
         })
         .unwrap();
-    assert_eq!(resume_gone(&g.f.ctx).len(), 1);
+    assert_eq!(resume_gone(&g.f.ctx, &[]).len(), 1);
     let memo =
         g.f.ctx
             .store
