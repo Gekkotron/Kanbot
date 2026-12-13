@@ -1,0 +1,2 @@
+{ "id": "rpc-4", "ok": true, "result": { "removed": true, "branchDeleted": false,
+  "branchDeleteOutcome": "skipped" }, "_meta": { "runtimeId": "rt-1" } }

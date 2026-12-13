@@ -1,0 +1,3 @@
+{ "id": "rpc-11", "ok": true, "result": { "status": "accepted", "receipt": { "v": 1,
+  "kind": "chat", "orcaSessionId": "chat-0001", "requestId": "req-1",
+  "delivery": "admitted_queued" } }, "_meta": { "runtimeId": "rt-1" } }

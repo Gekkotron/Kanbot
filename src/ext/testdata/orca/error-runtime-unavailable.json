@@ -1,0 +1,11 @@
+{
+  "id": "local",
+  "ok": false,
+  "error": {
+    "code": "runtime_unavailable",
+    "message": "Could not read Orca runtime metadata at <app support>/orca/orca-runtime.json."
+  },
+  "_meta": {
+    "runtimeId": null
+  }
+}

@@ -59,8 +59,9 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 - **External tools** (`se`, `gh`, `git`, `claude`) are called as subprocesses, never linked,
   and always go through one `Cmd` trait so that tests can fake them. Nothing else spawns
   processes. The autopilot reaches the app that runs its workers only through the
-  `Launcher` trait (`src/ext/launcher.rs`); super.engineering is its one backend so far
-  (Orca is planned: docs/superpowers/specs/2026-12-11-orca-launcher-design.md).
+  `Launcher` trait (`src/ext/launcher.rs`). super.engineering is the backend in use; an
+  Orca backend (`src/ext/orca*.rs`) implements it too, not routed to yet
+  (docs/superpowers/specs/2026-12-11-orca-launcher-design.md).
 - No Docker anywhere, and CI runs no emulators.
 
 ## What is not included
@@ -318,6 +319,10 @@ src/
     launcher.rs           `Launcher`: the app that runs the workers, and its types
     se.rs                 `se`: typed calls
     se_launcher.rs        super.engineering as a `Launcher`
+    orca.rs               `orca`: typed calls and their failure texts
+    orca_parse.rs         readers of the `orca … --json` results
+    orca_errors.rs        what an `orca` failure means (the shared classifiers ask it)
+    orca_launcher.rs      Orca as a `Launcher`
     se_agent.rs           which of a worktree's agents is the worker
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
