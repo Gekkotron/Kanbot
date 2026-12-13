@@ -1,0 +1,17 @@
+{
+  "id": "local-status",
+  "ok": true,
+  "result": {
+    "target": { "kind": "local" },
+    "app": { "running": true, "pid": 4242, "desktopWindowStatus": "available" },
+    "runtime": {
+      "state": "ready",
+      "reachable": true,
+      "connectionState": "connected",
+      "runtimeId": "rt-1",
+      "appVersion": "1.4.305"
+    },
+    "graph": { "state": "ready" }
+  },
+  "_meta": { "runtimeId": "rt-1" }
+}

@@ -138,6 +138,12 @@ fn recoverable() -> &'static [(Class, &'static str, Regex)] {
                 "server",
                 re("http 5\\d\\d\\b|\\b5\\d\\d (bad gateway|service unavailable|gateway timeout|internal server error)|bad gateway|service unavailable|gateway timeout|internal server error"),
             ),
+            // GitHub's GraphQL 5xx wording: `GraphQL: Something went wrong while executing your query on <ts>`.
+            (
+                Class::ApiOutage,
+                "graphql",
+                re("something went wrong while executing your query"),
+            ),
             (Class::ApiOutage, "se", re("could not verify app instance")),
             (Class::Network, "sleep", re("went to sleep")),
             (

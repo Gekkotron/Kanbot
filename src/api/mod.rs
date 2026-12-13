@@ -370,6 +370,8 @@ mod tests_phone_lan;
 #[cfg(test)]
 mod tests_projects;
 #[cfg(test)]
+mod tests_projects_launcher;
+#[cfg(test)]
 mod tests_review;
 #[cfg(test)]
 mod tests_review_budget;

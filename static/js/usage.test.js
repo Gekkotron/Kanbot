@@ -208,3 +208,14 @@ test("server strings are escaped", () => {
   assert.doesNotMatch(html, /<b>/);
   assert.match(html, /&lt;b&gt;/);
 });
+
+test("pacingLine says the cap is still rising toward the estimate", () => {
+  const u = { forecast: { cap: 4, of: 8, target: 8, estimated: true, auto: true, five_hour: null } };
+  assert.equal(pacingLine(u), "Auto: 4 of 8 agents may run, rising to 8");
+  // At the target, above it (falling), or without one: the plain line.
+  for (const target of [4, 2, null, undefined]) {
+    assert.equal(pacingLine({ forecast: { ...u.forecast, target } }), "Auto: 4 of 8 agents may run");
+  }
+  // Manual pacing climbs one step per read too.
+  assert.equal(pacingLine({ forecast: { ...u.forecast, auto: false } }), "Pacing: 4 of 8 agents may run, rising to 8");
+});

@@ -5,6 +5,7 @@
 //! readings; the forecast at the reset is `used + burn × time left`. The burn divided by the
 //! agents gives a per-agent rate (smoothed), and the budget left before the hold gives how many
 //! agents can run until the reset: the cap. It moves one step per read, so it does not flap.
+//! With auto agents a reset never lowers the cap: it frees budget (T-647).
 
 use super::{Limits, PACE_GRACE_SECS, Reading, WINDOW_SECS, Window};
 
@@ -125,9 +126,13 @@ pub struct Forecast {
     pub of: i64,
     /// The window whose budget sets the cap, when one does.
     pub bound: Option<Kind>,
+    /// The agents the estimate allows, 1..=`of`, which the cap steps toward; `None` without
+    /// an estimate.
+    pub target: Option<i64>,
     /// A per-agent rate is known: a board agent has run. `cap` is then usually the estimate,
-    /// but right after a 5-hour reset it may be the default (`of`, or the auto start value)
-    /// when neither window has an estimate yet; the week window usually has one.
+    /// but right after a 5-hour reset it may be the default (`of`; with auto agents the cap
+    /// before the reset, at least the start value) when neither window has an estimate yet;
+    /// the week window usually has one.
     pub estimated: bool,
     /// Auto agents are on: the cap may sit at the ceiling and still counts.
     pub auto: bool,
@@ -183,6 +188,9 @@ pub struct Forecaster {
     /// Percent per hour per agent, by [`Kind`].
     per_agent: [Option<f64>; 3],
     cap: Option<i64>,
+    /// Auto agents: a new 5-hour or weekly window opened and no estimate has run since, so the
+    /// next one may lower the cap at once.
+    renewed: bool,
 }
 
 impl Forecaster {
@@ -258,22 +266,31 @@ impl Forecaster {
     }
 
     /// Take one good read: keep it, update the per-agent rates, and step the cap toward the
-    /// allowed agents (only while the pace rule is on). A new 5-hour window restarts the cap.
+    /// allowed agents (only while the pace rule is on). A new 5-hour window restarts the cap;
+    /// with auto agents a new 5-hour or weekly window keeps it (at least the start value) until
+    /// the next estimate, which may lower it at once.
     pub fn record(&mut self, s: Sample, l: &Limits, total: i64) {
+        // The short window: the 5-hour one, else the day window when there is no 5-hour.
         let short = if s.reading.five_hour.is_some() {
             Kind::FiveHour
         } else {
             Kind::Day
         };
-        let new_window = match (
-            self.last().and_then(|p| short.of(&p.reading)),
-            short.of(&s.reading),
-        ) {
-            (Some(a), Some(b)) => !same(a, b),
-            _ => false,
-        };
-        if new_window {
-            self.cap = None;
+        let new_window =
+            |k: Kind| match (self.last().and_then(|p| k.of(&p.reading)), k.of(&s.reading)) {
+                (Some(a), Some(b)) => !same(a, b),
+                _ => false,
+            };
+        let (new_short, new_week) = (new_window(short), new_window(Kind::Week));
+        match l.start {
+            Some(start) if new_short || new_week => {
+                let top = total.max(1);
+                let start = start.clamp(1, top);
+                self.cap = Some(self.cap.map_or(start, |c| c.max(start)).min(top));
+                self.renewed = true;
+            }
+            None if new_short => self.cap = None,
+            _ => {}
         }
         let at = s.at;
         self.samples.retain(|p| p.at > at - KEEP_SECS && p.at < at);
@@ -291,6 +308,7 @@ impl Forecaster {
         }
         if !l.pace {
             self.cap = None;
+            self.renewed = false;
             return;
         }
         if let Some((a, _)) = self.allowed(l, at) {
@@ -298,9 +316,13 @@ impl Forecaster {
                 // Auto agents: the first estimate may lower the start at once, but raises it
                 // one step per read like any other cap.
                 (None, Some(start)) => step(None, a, total).min(start.clamp(1, total.max(1))),
+                // The first estimate after a reset: lower at once, never higher than the cap
+                // kept through the reset.
+                (Some(c), Some(_)) if self.renewed => step(None, a, total).min(c),
                 (prev, _) => step(prev, a, total),
             };
             self.cap = Some(next);
+            self.renewed = false;
         }
     }
 
@@ -317,6 +339,7 @@ impl Forecaster {
         let allowed = self.allowed(l, now);
         let estimated = self.per_agent.iter().any(Option::is_some);
         let bound = allowed.filter(|(a, _)| *a < of as f64).map(|(_, k)| k);
+        let target = allowed.map(|(a, _)| ((a + EPS).floor().min(of as f64) as i64).max(1));
         // The chart: the 5-hour window, else the day window when there is no 5-hour.
         let chart = if last.reading.five_hour.is_some() {
             Kind::FiveHour
@@ -341,6 +364,7 @@ impl Forecaster {
             cap,
             of,
             bound,
+            target,
             estimated,
             auto: l.start.is_some(),
             readings,

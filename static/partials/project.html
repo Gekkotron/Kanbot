@@ -56,6 +56,14 @@
           <span class="field__hint">The autopilot starts High projects' Approved cards first and Low ones last. A High project also keeps a worker slot while it has cards waiting.</span>
         </div>
         <div class="field">
+          <label for="p-launcher">Launcher</label>
+          <select id="p-launcher">
+            <option value="se" selected>super.engineering</option>
+            <option value="orca">Orca</option>
+          </select>
+          <span class="field__hint">The program meant to start and watch this project's workers. The autopilot still uses super.engineering for every project; Orca is saved for when it can launch workers.</span>
+        </div>
+        <div class="field">
           <label>Color</label>
           <div class="color-palette" id="p-palette">
             <button class="swatch is-active" data-color="#F10D30" style="background:#F10D30" aria-label="red"></button>

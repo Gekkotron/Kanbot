@@ -19,6 +19,16 @@ pub const HEARTBEAT_SECS: i64 = 120;
 /// The Co-Authored-By value when `KANBAN_COAUTHOR` is unset.
 pub const DEFAULT_COAUTHOR: &str = "Claude <noreply@anthropic.com>";
 
+/// The Orca command a bare install has on the tool `PATH`: `orca`, but `orca-ide` on Linux,
+/// where `orca` is another program.
+pub fn default_orca_bin() -> &'static str {
+    orca_bin_for(std::env::consts::OS)
+}
+
+fn orca_bin_for(os: &str) -> &'static str {
+    if os == "linux" { "orca-ide" } else { "orca" }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutopilotConfig {
     pub data_dir: PathBuf,
@@ -26,6 +36,9 @@ pub struct AutopilotConfig {
     pub root: PathBuf,
     /// `KANBAN_SE_BIN`, default `~/.super.engineering/bin/se`.
     pub se_bin: PathBuf,
+    /// `KANBAN_ORCA_BIN`, default `orca` (`orca-ide` on Linux), found on the tool `PATH`.
+    /// Runs the workers of the projects set to Orca.
+    pub orca_bin: PathBuf,
     pub gh_user: Option<String>,
     pub git_name: Option<String>,
     pub git_email: Option<String>,
@@ -61,6 +74,10 @@ impl AutopilotConfig {
             &set("KANBAN_SE_BIN").unwrap_or_else(|| "~/.super.engineering/bin/se".into()),
             home,
         );
+        let orca_bin = expand_home(
+            &set("KANBAN_ORCA_BIN").unwrap_or_else(|| default_orca_bin().into()),
+            home,
+        );
         let board_url = set("KANBAN_URL").unwrap_or_else(|| {
             format!(
                 "http://{}:{}",
@@ -72,6 +89,7 @@ impl AutopilotConfig {
             data_dir: data_dir.to_path_buf(),
             root,
             se_bin,
+            orca_bin,
             gh_user: set("KANBAN_GH_USER"),
             git_name: set("KANBAN_GIT_NAME"),
             git_email: set("KANBAN_GIT_EMAIL"),
@@ -94,6 +112,7 @@ impl AutopilotConfig {
             data_dir: data_dir.to_path_buf(),
             root: data_dir.to_path_buf(),
             se_bin: PathBuf::from("/fake/bin/se"),
+            orca_bin: PathBuf::from("/fake/bin/orca"),
             gh_user: Some("bot".into()),
             git_name: Some("Bot Name".into()),
             git_email: Some("bot@example.test".into()),
@@ -133,11 +152,19 @@ mod tests {
         assert_eq!((c.gh_user, c.git_name, c.git_email), (None, None, None));
         assert_eq!(c.coauthor, None);
         assert_eq!(c.se_bin, Path::new("/h/.super.engineering/bin/se"));
+        assert_eq!(c.orca_bin, Path::new(default_orca_bin()));
         assert_eq!(c.root, Path::new("/d"));
         assert_eq!(c.board_url, "http://127.0.0.1:7777");
         assert!(c.exclude.is_empty());
         assert_eq!(c.worker_models, WorkerModels::from_env(None, None));
         assert_eq!(c.worker_models.for_size("S"), Some("haiku"));
+    }
+
+    #[test]
+    fn orca_is_orca_ide_on_linux_only() {
+        assert_eq!(orca_bin_for("linux"), "orca-ide");
+        assert_eq!(orca_bin_for("macos"), "orca");
+        assert_eq!(orca_bin_for("windows"), "orca");
     }
 
     #[test]
@@ -152,6 +179,7 @@ mod tests {
                 ("KANBAN_AUTOPILOT_EXCLUDE", "a, b,,c"),
                 ("KANBAN_AUTOPILOT_ROOT", "~/root"),
                 ("KANBAN_SE_BIN", "/opt/se/bin/se"),
+                ("KANBAN_ORCA_BIN", "~/bin/orca-x"),
                 ("KANBAN_HOST", "10.0.0.2"),
                 ("KANBAN_PORT", "9000"),
                 ("KANBAN_WORKER_MODELS", "S=sonnet"),
@@ -165,6 +193,7 @@ mod tests {
         assert!(c.excluded("b") && !c.excluded("d"));
         assert_eq!(c.root, Path::new("/h/root"));
         assert_eq!(c.tool_path(), "/opt/se/bin:/opt/homebrew/bin:/usr/bin:/bin");
+        assert_eq!(c.orca_bin, Path::new("/h/bin/orca-x"));
         assert_eq!(c.board_url, "http://10.0.0.2:9000");
         assert_eq!(c.worker_models.for_size("S"), Some("sonnet"));
         assert_eq!(c.worker_models.for_size(""), Some("opus"));

@@ -5,6 +5,7 @@
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::relay::{self, Answer};
 use super::sync_recovery::{after_send, apply_stop, fill};
+use super::sync_route::Routes;
 use super::sync_util::{clip, notify};
 use super::{Ctx, cleanup_run, es, intake, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
@@ -18,7 +19,7 @@ use crate::ext::se::is_unreachable;
 use crate::store::agent_status::{self, NewAgentStatus};
 use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
-use crate::store::{StoreError, history, projects, task_ops, tasks, worker_ops};
+use crate::store::{StoreError, history, task_ops, tasks, worker_ops};
 
 /// Characters of the first card error kept in the pass message.
 const FIRST_ERROR_CHARS: usize = 200;
@@ -289,17 +290,16 @@ fn execute(
         .map_err(es)
 }
 
-/// Whether `se` and the board answer at all.
-fn preflight(ctx: &Ctx) -> Result<(), String> {
-    ctx.store.read(|c| projects::list(c, false)).map_err(es)?;
-    ctx.launcher().probe(&ctx.cfg.root)
-}
-
 /// One full sync pass; the message for the status line. Never fails: problems become
 /// `skip:` or `error:` messages.
 pub fn run_sync(ctx: &Ctx) -> String {
-    if let Err(e) = preflight(ctx) {
-        return format!("skip: board or super.engineering not reachable ({e})");
+    // The preflight: the board and the launchers the pass needs answer.
+    let mut routes = match Routes::new(ctx) {
+        Ok(r) => r,
+        Err(e) => return format!("skip: board or super.engineering not reachable ({e})"),
+    };
+    if let Err(msg) = routes.probe(ctx) {
+        return msg;
     }
     // The comment intake (A.1.3 step 2): this pass already relays the new comments.
     if let Err(e) = intake::run_intake(ctx, Autopilot::On) {
@@ -315,23 +315,24 @@ pub fn run_sync(ctx: &Ctx) -> String {
         Ok(t) => t,
         Err(e) => return format!("error: {e}"),
     };
-    let se = ctx.launcher();
     let gh = ctx.gh();
     let mut synced = 0;
     let mut failed: Vec<(&str, String)> = Vec::new();
-    // The first error saying `se` stopped answering, confirmed by a second probe: the open
-    // cards after it wait for the next pass instead of each waiting for its own `se` call to
-    // fail. Without the probe, one hung agent timing out would hold back every later card.
-    let mut down: Option<String> = None;
-    let mut skipped: Vec<&str> = Vec::new();
+    // The first error saying a launcher stopped answering, confirmed by a second probe: the
+    // open cards of that launcher after it wait for the next pass instead of each waiting for
+    // its own call to fail. Without the probe, one hung agent timing out would hold back
+    // every later card.
     for w in &tracked {
-        match process_card(ctx, &*se, &gh, w, &now, down.is_none()) {
+        let kind = routes.kind(&w.project_id);
+        let up = !routes.is_down(kind);
+        let app = routes.app(kind);
+        match process_card(ctx, app, &gh, w, &now, up) {
             Ok(Outcome::Synced) => synced += 1,
             Ok(Outcome::Untouched) => {}
-            Ok(Outcome::Deferred) => skipped.push(&w.task_id),
-            Err(e) if down.is_none() && is_unreachable(&e) && se.still_down(&ctx.cfg.root) => {
-                skipped.push(&w.task_id);
-                down = Some(e);
+            Ok(Outcome::Deferred) => routes.skip(kind, &w.task_id),
+            Err(e) if up && is_unreachable(&e) && app.still_down(&ctx.cfg.root) => {
+                routes.went_down(kind, e);
+                routes.skip(kind, &w.task_id);
             }
             Err(e) => {
                 tracing::warn!("sync: {}: {e}", w.task_id);
@@ -339,19 +340,8 @@ pub fn run_sync(ctx: &Ctx) -> String {
             }
         }
     }
-    let mut msg = match &down {
-        Some(e) => {
-            tracing::warn!(
-                "sync: super.engineering stopped answering, skipping {} card(s) ({}): {e}",
-                skipped.len(),
-                skipped.join(", ")
-            );
-            format!(
-                "skip: super.engineering not reachable mid-pass ({}); skipped {}; synced {synced} card(s)",
-                clip(e, FIRST_ERROR_CHARS),
-                skipped.join(", ")
-            )
-        }
+    let mut msg = match routes.message() {
+        Some(skip) => format!("{skip}; synced {synced} card(s)"),
         None => format!("synced {synced} card(s)"),
     };
     if let Some((id, e)) = failed.first() {
@@ -375,11 +365,8 @@ pub fn run_sync(ctx: &Ctx) -> String {
         Ok(_) => {}
         Err(e) => return format!("error: {e}"),
     }
-    if down.is_some() {
-        // the cleanup lists and deletes through `se`
-        return msg;
-    }
-    match cleanup_run::cleanup_released(ctx, &gh, &now) {
+    // The cleanup lists and deletes through the launchers: not through one that is down.
+    match cleanup_run::cleanup_released(ctx, &gh, &now, &routes.down_kinds()) {
         Ok(cleaned) if !cleaned.is_empty() => {
             let list: Vec<String> = cleaned
                 .iter()

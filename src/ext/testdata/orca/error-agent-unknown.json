@@ -1,0 +1,3 @@
+{ "id": "rpc-12", "ok": false, "error": { "code": "agent_unknown",
+  "message": "No agent chat-9 on this Orca. If it runs on another host, pass --environment." },
+  "_meta": { "runtimeId": "rt-1" } }

@@ -1,0 +1,7 @@
+{ "id": "rpc-13", "ok": true, "result": {
+  "outcome": { "kind": "terminal", "handle": "term_ab12", "paneKey": "tab-5:leaf-1" },
+  "worktreeId": "repo-1::/srv/wt/kb-t-1-x",
+  "receipt": { "mode": "terminal", "preferred": "terminal", "reason": "user_default",
+               "detail": "Started a terminal, as your setting says." },
+  "prompt": { "outcome": "handed-to-terminal" }, "operationId": "op-1" },
+  "_meta": { "runtimeId": "rt-1" } }

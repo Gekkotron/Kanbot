@@ -265,7 +265,7 @@ fn public_has_the_documented_shape() {
                 "week": {"pct": 18.3, "burn": 0.13, "at_reset": 21.3,
                          "resets_at": "2027-01-16T08:00:00+00:00", "hold": 98, "hold_at": null},
                 "day": null,
-                "cap": 2, "of": 4, "bound": "5-hour", "estimated": true, "auto": false,
+                "cap": 2, "of": 4, "bound": "5-hour", "target": 2, "estimated": true, "auto": false,
                 "readings": [{"at": "2027-01-15T08:00:00+00:00", "pct": 20.0}],
             },
             "error": null,
@@ -342,4 +342,30 @@ fn the_log_lines_name_a_cli_that_is_not_claude() {
     assert_eq!(claude.tag(), "usage");
     let codex = UsageGate::new(Arc::new(NoUsage), Hub::new()).for_cli("Codex");
     assert_eq!(codex.tag(), "usage (Codex)");
+}
+
+#[test]
+fn a_read_failure_and_the_recovery_get_one_log_line_each() {
+    assert_eq!(read_error_change("usage", None, None), None);
+    assert_eq!(
+        read_error_change("usage", None, Some("usage request failed: HTTP 429")),
+        Some("usage: read failed: usage request failed: HTTP 429".into())
+    );
+    assert_eq!(
+        read_error_change("usage", Some("x"), Some("x")),
+        None,
+        "the same failure again says nothing"
+    );
+    assert_eq!(
+        read_error_change("usage", Some("x"), Some("y")),
+        Some("usage: read failed: y".into())
+    );
+    assert_eq!(
+        read_error_change("usage", Some("x"), None),
+        Some("usage: read again after a failure".into())
+    );
+    assert_eq!(
+        read_error_change("usage (Codex)", None, Some("y")),
+        Some("usage (Codex): read failed: y".into())
+    );
 }

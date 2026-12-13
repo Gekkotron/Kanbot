@@ -1,0 +1,4 @@
+{ "id": "rpc-15", "ok": true, "result": { "models": [
+  { "id": "claude-sonnet-5-5" }, { "id": "claude-opus-5-5" }, { "id": "claude-opus-5-1" },
+  { "id": "claude-haiku-5-5" } ], "origin": "provider", "fetchedAt": 1760000000000 },
+  "_meta": { "runtimeId": "rt-1" } }

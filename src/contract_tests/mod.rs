@@ -39,6 +39,7 @@ const AUTO_AGENTS: &str = "Kanbot can let the usage forecast set the number of a
 
 /// T-546: a project can top its Approved column up from agent-ready Backlog cards.
 const REFILL: &str = "Kanbot projects carry the auto-refill switch and its minimum (A.1.8)";
+const LAUNCHER: &str = "Kanbot projects carry the launcher that starts their workers (B.1.9)";
 
 /// The Python note named its LLM main agent; Kanbot's workers come from the autopilot.
 const STATS_NOTE: &str = "the worker note names the autopilot instead of kanban-main";
@@ -148,6 +149,31 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "mcp/01-projects.json",
         path: "$.response.data.projects[*].refill_min",
         reason: REFILL,
+    },
+    Allow {
+        fixture: "rest/board.json",
+        path: "$.body.project.launcher",
+        reason: LAUNCHER,
+    },
+    Allow {
+        fixture: "rest/board-alpha.json",
+        path: "$.body.project.launcher",
+        reason: LAUNCHER,
+    },
+    Allow {
+        fixture: "rest/projects.json",
+        path: "$.body.projects[*].launcher",
+        reason: LAUNCHER,
+    },
+    Allow {
+        fixture: "rest/projects-archived.json",
+        path: "$.body.projects[*].launcher",
+        reason: LAUNCHER,
+    },
+    Allow {
+        fixture: "mcp/01-projects.json",
+        path: "$.response.data.projects[*].launcher",
+        reason: LAUNCHER,
     },
     Allow {
         fixture: "rest/projects.json",

@@ -83,6 +83,7 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
     let none = || false;
     assert_eq!(
         evaluate(
+            "super.engineering",
             "/nonexistent/repo",
             "/nonexistent/repo",
             &ok_items(),
@@ -100,11 +101,20 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
     .map(it)
     .collect());
     assert_eq!(
-        evaluate("x", "/nonexistent/repo", &primary_item, "done", None, none),
+        evaluate(
+            "super.engineering",
+            "x",
+            "/nonexistent/repo",
+            &primary_item,
+            "done",
+            None,
+            none
+        ),
         Outcome::Result("failed", "primary worktree, left alone".into())
     );
     assert_eq!(
         evaluate(
+            "super.engineering",
             "/nonexistent/missing",
             "/nonexistent/repo",
             &ok_items(),
@@ -118,7 +128,15 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
     let dir = tempfile::tempdir().unwrap();
     let here = dir.path().to_string_lossy().into_owned();
     assert_eq!(
-        evaluate(&here, "/nonexistent/repo", &ok_items(), "done", None, none),
+        evaluate(
+            "super.engineering",
+            &here,
+            "/nonexistent/repo",
+            &ok_items(),
+            "done",
+            None,
+            none
+        ),
         Outcome::Result(
             "failed",
             "worktree not found in super.engineering for this project".into()
@@ -126,6 +144,7 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
     );
     assert_eq!(
         evaluate(
+            "super.engineering",
             "wt-zzz",
             "/nonexistent/repo",
             &ok_items(),
@@ -141,6 +160,7 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
     );
     assert_eq!(
         evaluate(
+            "super.engineering",
             "wt-a",
             "/nonexistent/repo",
             &Err("se broke".into()),
@@ -155,6 +175,7 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
 #[test]
 fn evaluate_asks_for_the_decided_action() {
     let out = evaluate(
+        "super.engineering",
         "/nonexistent/wt-a",
         "/nonexistent/repo",
         &ok_items(),
@@ -171,6 +192,7 @@ fn evaluate_asks_for_the_decided_action() {
         }
     );
     let out = evaluate(
+        "super.engineering",
         "/nonexistent/wt-a",
         "/nonexistent/repo",
         &ok_items(),
@@ -191,6 +213,7 @@ fn evaluate_asks_for_the_decided_action() {
 #[test]
 fn a_closed_worktree_that_still_closes_makes_no_se_call() {
     let out = evaluate(
+        "super.engineering",
         "/nonexistent/wt-a",
         "/nonexistent/repo",
         &ok_items(),
@@ -201,6 +224,7 @@ fn a_closed_worktree_that_still_closes_makes_no_se_call() {
     assert_eq!(out, Outcome::Result("closed", "card blocked".into()));
     // but once it can be deleted the re-check acts
     let out = evaluate(
+        "super.engineering",
         "/nonexistent/wt-a",
         "/nonexistent/repo",
         &ok_items(),

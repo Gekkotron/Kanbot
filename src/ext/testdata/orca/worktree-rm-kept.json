@@ -1,0 +1,2 @@
+{ "id": "rpc-6", "ok": true, "result": { "removed": false, "replacementCheckoutAtPath": true,
+  "warning": "A checkout is still at the path." }, "_meta": { "runtimeId": "rt-1" } }

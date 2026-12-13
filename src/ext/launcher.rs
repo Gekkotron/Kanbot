@@ -1,7 +1,7 @@
 //! The app that runs the workers' worktrees and agents (docs/superpowers/specs/
 //! 2026-12-11-orca-launcher-design.md). The autopilot asks a [`Launcher`] and reads only the
-//! types here; each backend turns its own answers into them. super.engineering
-//! (`super::se::Se`) is the only backend so far.
+//! types here; each backend turns its own answers into them: super.engineering
+//! (`super::se::Se`, the default) and Orca (`super::orca::Orca`), picked per project.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -102,7 +102,8 @@ pub struct Created {
 }
 
 /// The app that creates worktrees and runs agents in them. Errors are the backend's text;
-/// `super::se::{is_refusal, is_transient, is_unreachable, is_timeout}` classify them.
+/// `super::se::{is_refusal, is_transient, is_unreachable, is_timeout}` classify them (an
+/// `orca …` text through `super::orca_errors`).
 pub trait Launcher {
     /// The app's name, for messages.
     fn name(&self) -> &'static str;

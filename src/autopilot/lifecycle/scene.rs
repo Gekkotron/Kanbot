@@ -79,26 +79,9 @@ impl Scene {
         self.runner = Runner::standard(self.f.ctx.clone());
     }
 
-    /// Everything the board recorded happened `secs` earlier (timestamps have a 1 s
-    /// resolution and the relay compares them, so the scenario moves the past instead of
-    /// sleeping).
+    /// Everything the board recorded happened `secs` earlier (see [`time_passes`]).
     pub fn time_passes(&self, secs: i64) {
-        self.f
-            .ctx
-            .store
-            .write(|tx| {
-                for (table, col) in CLOCKED {
-                    tx.execute(
-                        &format!(
-                            "UPDATE {table} SET {col} = strftime('%Y-%m-%dT%H:%M:%S+00:00', \
-                             {col}, '-{secs} seconds') WHERE {col} IS NOT NULL"
-                        ),
-                        [],
-                    )?;
-                }
-                Ok(())
-            })
-            .expect("move the clock");
+        time_passes(&self.f, secs);
     }
 
     fn worker_actor(&self) -> String {
@@ -231,4 +214,24 @@ impl Scene {
             .filter(|c| c.starts_with(prefix))
             .count()
     }
+}
+
+/// Everything the board recorded happened `secs` earlier (timestamps have a 1 s resolution
+/// and the relay compares them, so the scenarios move the past instead of sleeping).
+pub fn time_passes(f: &Fixture, secs: i64) {
+    f.ctx
+        .store
+        .write(|tx| {
+            for (table, col) in CLOCKED {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET {col} = strftime('%Y-%m-%dT%H:%M:%S+00:00', \
+                         {col}, '-{secs} seconds') WHERE {col} IS NOT NULL"
+                    ),
+                    [],
+                )?;
+            }
+            Ok(())
+        })
+        .expect("move the clock");
 }

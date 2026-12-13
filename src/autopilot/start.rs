@@ -16,6 +16,7 @@ use super::reopen::returning;
 use super::start_end::{abandon, block_half_started, record_started, start_failed};
 use super::{Ctx, basename, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::launcher::display;
 use crate::domain::provider::Provider;
 use crate::domain::time::now_iso;
 #[cfg(test)]
@@ -30,8 +31,16 @@ const SHORT_TITLE: usize = 40;
 
 pub const CLAIM_COMMENT: &str = "autopilot: claimed, starting a worktree";
 
-/// Why a project's cards cannot start: super.engineering holds no project or workspace for it.
-pub const NO_SE_WORKSPACE: &str = "no super.engineering project or workspace";
+/// Why a project's cards cannot start: its launcher (`se`, `orca`) holds no project or
+/// workspace for it.
+pub fn no_workspace(launcher: &str) -> String {
+    format!("no {} project or workspace", display(launcher))
+}
+
+/// The run's error when `launcher` refuses a comment wake (docs/BEHAVIOR.md, A.1.8).
+pub fn wake_refused(launcher: &str, error: &str) -> String {
+    format!("{} refused a comment wake: {error}", display(launcher))
+}
 
 /// How starting a card ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,7 +268,7 @@ fn start(
 ) -> Start {
     let card_id = cand.card_id.as_str();
     if project.se_project.is_none() || project.se_workspace.is_none() {
-        return Start::Skipped(NO_SE_WORKSPACE.into());
+        return Start::Skipped(no_workspace(project.launcher));
     }
     let row_id = match ctx.store.write(|tx| claim_row(tx, gate, project, card_id)) {
         Ok(Claim::Row(id)) => id,

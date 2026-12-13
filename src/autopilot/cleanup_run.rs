@@ -93,14 +93,55 @@ fn comes_back(ctx: &Ctx, id: &str) -> bool {
         )
 }
 
-/// Clean up every pending released worktree. Returns `(card, worktree name, result)` for
-/// each result that changed. A `closed` or `failed` result is looked at again after an
-/// hour and reported only when it changes. A first attempt that fails on a transient `se`
-/// error is tried again quietly, with back-off, before it is reported as `failed`.
+/// Orca lists no git counts: for a done card, the worktree's own git gives them (the files
+/// `status --porcelain` shows; nothing unpushed when HEAD is the head commit of one of the
+/// card's PRs). A count git cannot give stays unknown, so the worktree is closed, not
+/// deleted. `None` when the item has its counts, or is not listed.
+fn with_git_counts(
+    ctx: &Ctx,
+    gh: &Gh,
+    w: &Worker,
+    card: &Task,
+    (wt, repo): (&str, &str),
+    items: &Result<Vec<WorktreeItem>, String>,
+) -> Option<Result<Vec<WorktreeItem>, String>> {
+    let list = items.as_ref().ok()?;
+    let found = cleanup::find_item(list, repo, wt)?;
+    if found.is_primary || (found.uncommitted.is_some() && found.unpushed.is_some()) {
+        return None;
+    }
+    let mut list = list.clone();
+    let id = found.id.clone();
+    let item = list.iter_mut().find(|i| i.id == id)?;
+    let path = item.path.clone();
+    if item.uncommitted.is_none() {
+        item.uncommitted = git::uncommitted(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(&path))
+            .map_err(|e| tracing::warn!("sync: {}: {path}: {e}", w.task_id))
+            .ok();
+    }
+    if item.unpushed.is_none() && item.uncommitted == Some(0) {
+        item.unpushed = match head_is_pr_head(ctx, gh, w, card, &path) {
+            Ok(()) => Some(0),
+            Err(why) => {
+                tracing::info!("sync: {}: {path}: unpushed work unknown: {why}", w.task_id);
+                None
+            }
+        };
+    }
+    Some(Ok(list))
+}
+
+/// Clean up every pending released worktree, each through the launcher of its worker's
+/// project, except those of the launchers in `down` (they do not answer this pass). Returns
+/// `(card, worktree name, result)` for each result that changed. A `closed` or `failed`
+/// result is looked at again after an hour and reported only when it changes. A first
+/// attempt that fails on a transient launcher error is tried again quietly, with back-off,
+/// before it is reported as `failed`.
 pub fn cleanup_released(
     ctx: &Ctx,
     gh: &Gh,
     now: &str,
+    down: &[&str],
 ) -> Result<Vec<(String, String, String)>, String> {
     let pending = ctx
         .store
@@ -108,9 +149,13 @@ pub fn cleanup_released(
         .map_err(es)?;
     let mut done = Vec::new();
     let mut repos: Option<HashMap<String, String>> = None;
-    let mut items: Option<Result<Vec<WorktreeItem>, String>> = None;
+    let mut items: HashMap<&'static str, Result<Vec<WorktreeItem>, String>> = HashMap::new();
     for w in pending {
         if ctx.cleanup_retry.waiting(w.id, now) {
+            continue;
+        }
+        let kind = ctx.launcher_kind(&w.project_id);
+        if down.contains(&kind) {
             continue;
         }
         let wt = w.worktree.clone().unwrap_or_default();
@@ -172,21 +217,30 @@ pub fn cleanup_released(
             .as_ref()
             .and_then(|r| r.get(&card.project_id))
             .map_or("", String::as_str);
-        let items = items.get_or_insert_with(|| {
-            ctx.launcher()
-                .inventory(WORKTREE_TIMEOUT)
-                .map(|inv| inv.items)
-        });
-        let outcome = cleanup::evaluate(&wt, repo, items, &card.status, seen.as_deref(), || {
-            merged_on_github(gh, &w, &card)
-        });
+        let app = ctx.launcher_named(kind);
+        let items = items
+            .entry(kind)
+            .or_insert_with(|| app.inventory(WORKTREE_TIMEOUT).map(|inv| inv.items));
+        let counted = (card.status == "done")
+            .then(|| with_git_counts(ctx, gh, &w, &card, (&wt, repo), items))
+            .flatten();
+        let items = counted.as_ref().unwrap_or(items);
+        let outcome = cleanup::evaluate(
+            app.name(),
+            &wt,
+            repo,
+            items,
+            &card.status,
+            seen.as_deref(),
+            || merged_on_github(gh, &w, &card),
+        );
         let (mut result, mut reason) = match outcome {
             Outcome::Result(r, why) => (r, why),
             Outcome::Act {
                 action,
                 item_id,
                 reason,
-            } => cleanup::act(&*ctx.launcher(), action, &item_id, reason, || {
+            } => cleanup::act(&*app, action, &item_id, reason, || {
                 head_is_pr_head(ctx, gh, &w, &card, &wt)
             }),
         };

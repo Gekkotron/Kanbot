@@ -58,6 +58,17 @@ Kanbot-specific behavior in one place:
 - `KANBAN_AUTOPILOT_ROOT`: directory passed as `--worktree` in the sync preflight (A.1.3).
   Default: the data dir. The preflight accepts any JSON answer, so any directory works.
 - `KANBAN_SE_BIN` default `~/.super.engineering/bin/se` (home expanded).
+- `KANBAN_ORCA_BIN` (Kanbot) default `orca` (`orca-ide` on Linux), looked up on the tool `PATH`
+  when it has no directory; home expanded. It runs the workers of the projects set to Orca.
+- **Launcher routing (Kanbot, T-642).** A project's `launcher` (B.1.9: `se`, the default, or
+  `orca`) names the app that runs its workers. The dispatcher reads each project in its own
+  launcher's inventory (A.1.8 step 1) and starts its workers there. The sync, the relay, the
+  comment wake, the resume and the cleanup reach a worker through the launcher of its
+  `workers.project_id` project, as set now: changing a project's launcher while its workers
+  run leaves them unreachable. Messages name the launcher: `super.engineering` or `Orca`.
+  The `orca` command lines are those of the Orca backend (docs/superpowers/specs/
+  2026-12-11-orca-launcher-design.md). On a board with no project set to Orca, every command,
+  message and timeout below is unchanged and Orca is never run.
 - **`KANBAN_GH_USER` has no default.** When unset, the autopilot reports the project problem
   `set KANBAN_GH_USER ...` (A.1.8) and Review & merge refuses with that reason.
 - **`KANBAN_GIT_NAME` and `KANBAN_GIT_EMAIL` have no default.** When either is unset, the worker
@@ -137,6 +148,14 @@ Order:
 1. Preflight (else return `"skip: board or super.engineering not reachable (...)"`): the
    project list is readable (5 s timeout) and `se agents list --worktree <root> --output json`
    returns a JSON object (any JSON, even an error, passes).
+   **Kanbot (T-642):** super.engineering is probed this way when a project that is not
+   archived and not excluded uses it, or when none does, or when one of its projects has a
+   tracked worker. Orca is probed (`orca status --json`, ready and reachable) only when a
+   tracked worker's project uses it. When every probed launcher fails, the pass returns
+   `"skip: board or <Name> not reachable (<error>)"` (`; <Name> not reachable (<error>)` for
+   each further one). When only some fail, the pass goes on: the open cards of the failed
+   launcher are skipped as in the mid-pass case below, and the result starts with `"skip:
+   <Name> not reachable (<error>); skipped T-5"` (no `skipped` part when none was skipped).
 2. Kanbot (T-589): the comment intake (A.1.4) routes the new human comments, in one
    transaction (a failure is logged and the pass goes on). Then re-open (A.1.6) the workers
    whose card came back to work, then `run_once`: for every tracked card -> `_process` (so a
@@ -159,6 +178,14 @@ Order:
    T-1, T-2; synced N card(s)"` + the `failed`, `re-opened` and `released` parts (an error for
    `last_error`). Other `se` errors (one card's agent unknown, …), and transport errors after
    which the probe still succeeds (one hung agent timing out), only skip that card.
+   **Kanbot (T-642):** an outage is per launcher. Only the open cards whose worker uses the
+   launcher that went down are skipped; the others sync. Each launcher that does not answer
+   adds its own `skip: <Name> not reachable[ mid-pass] (<error>); skipped …` part, in the
+   order super.engineering, Orca, before `synced N card(s)`. The cleanup runs, but leaves the
+   worktrees of a launcher that does not answer for a later pass (so a board on
+   super.engineering alone cleans nothing in that pass, as before). Orca's unreachable errors
+   are its codes `runtime_unavailable`, `runtime_timeout`, `remote_runtime_unavailable` and
+   `invalid_runtime_response`, or `orca` not runnable.
 
 Tracked cards: the `workers` rows that have a `worktree` (any state, running or released); for
 a card started more than once, the newest row.
@@ -186,8 +213,12 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    sync sets `workers.gone_since` on the first pass that finds no worker and clears it when one
    is found again.
 5. PR + CI: PR url = first valid (`^https://github\.com/[^/]+/[^/]+/pull/\d+$`) of: worker row
-   `pr`; card `links[]` with `type=="pr"`; the agent status `pr_url`; else if the row has a
-   `branch`: `gh pr list --head <branch> --json url --limit 1` (cwd=worktree). If url: `gh pr
+   `pr`; card `links[]` with `type=="pr"`; the agent status `pr_url`; else `gh pr list --head
+   <branch> --json url --limit 1` (cwd=worktree), first for the branch checked out in the
+   worktree (`git -C <worktree> rev-parse --abbrev-ref HEAD`, run only when no URL is known:
+   a worker may switch to a branch of its own; skipped when git fails or `HEAD` is detached),
+   then, if that found no PR and it differs, for the row's `branch` (the PR may have been
+   opened there before the switch); no branch at all, no lookup. If url: `gh pr
    view <url> --json number,state,statusCheckRollup` -> number, CI state. gh env: `GH_TOKEN`
    from `gh auth token --user <gh_user>` (cached per pass). On any gh error keep the last memo
    values for pr_url/pr_number/ci.
@@ -486,7 +517,12 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     it starts at `min(max_workers_total, auto_agents_max)` (also the cap while no per-agent
     rate exists, and after a read error or a stale reading the dispatcher's total), the first
     estimate may lower that start at once but raises it one step per read, and the cap applies
-    even at the ceiling (`at most 8 of 8 agents`). Turned off, a cap above `max_workers_total`
+    even at the ceiling (`at most 8 of 8 agents`). (T-647) A reset frees budget, so it never lowers
+    the auto cap: through a new 5-hour or weekly window the cap is kept (raised to the start value
+    if below it), and the first estimate after that reset may lower it at once, then it rises one step per
+    read again. While no window has an outlook (right after a reset, before the new window has a
+    burn) and a per-agent rate is known, the cap still applies, with the text `usage reset, no burn
+    yet: at most 8 of 8 agents`, so the dispatcher does not fall back to the start value. Turned off, a cap above `max_workers_total`
     is clamped to it at the next forecast. Running agents are never stopped, and the holds
     still apply.
     The cap counts workers and reviews: while it is below the ceiling (or auto agents are on) the
@@ -511,7 +547,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   line each: `usage: new workers and reviews wait (<hold>)`, `usage: new workers and reviews
   may start again`, `usage: <cap text>`, `usage: no agent cap, up to N workers`; the gates of
   Codex and Gemini CLI say `usage (Codex): ...` and `usage (Gemini CLI): ...`) and publishes
-  live `{"type":"autopilot"}`.
+  live `{"type":"autopilot"}`. (T-647) A read that fails with a new or different error logs the
+  WARN line `usage: read failed: <error>` (the same error again logs nothing), and the first good
+  read after a failure logs `usage: read again after a failure` (with the same `usage (<CLI>)`
+  prefix for Codex and Gemini CLI).
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
   One gate per CLI (Kanbot, T-611; `src/usage_gates.rs`): Claude, Codex and Gemini each have
   their own gate, readings, forecast and agent cap. The dispatcher holds and caps workers on the
@@ -598,18 +637,27 @@ Per entry:
   seen is not None re-stamp `cleanup_checked` and continue; else (seen None) wait.
 - Project path map from the project list (id->path). `se workspace list --json` once per pass
   (60 s timeout); walk for dicts with `id`, `project_id`, `path`; se failure => result `failed`
-  with the message.
+  with the message. **Kanbot (T-642):** the list is the worker's launcher's (`orca repo list`
+  and `orca worktree list` for Orca), read once per pass and launcher. A worker whose launcher
+  did not answer this pass (A.1.3) is skipped before anything else (no stamp, no call).
 - Item match: project ids whose `is_primary` item has realpath == project repo; the item in those
   projects whose realpath(path)==realpath(entry.worktree) (if the worktree has a `/`) or
   `item.worktree == basename(worktree)`.
 - Decision order: worktree equals repo or item.is_primary -> `failed` "primary worktree, left
   alone"; item missing: path absent on disk -> `gone` (no comment), else `failed` "worktree not
-  found in super.engineering for this project".
+  found in <Name> for this project" (`super.engineering` or `Orca`).
 - `decide`: card.status != done -> close ("card <status>"); not merged -> close ("PR not
   merged"); `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close
   ("uncommitted or unpushed work"); else delete.
 - merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
   (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
+- **Kanbot (T-642):** Orca lists no `local` counts. For a `done` card whose item lacks them,
+  git gives them before `decide`: uncommitted = the lines of `git -C <item path> status
+  --porcelain`; unpushed = 0 when uncommitted is 0 and HEAD is the head commit of one of the
+  card's PRs (the check of the `--force` exception below), else unknown. A count git cannot
+  give stays unknown, so the worktree is closed, never deleted. Orca's delete is `orca
+  worktree rm --worktree id:<item.id> [--force] --json`, its close `orca terminal close
+  --worktree id:<item.id> --all --json` (it keeps the files).
 - Actions: delete = `se worktree delete <item.id> --json`; if refused fall through to
   `se worktree close <item.id> --json` -> `closed` (reason "delete refused (...)"); close
   failure -> `failed`. (`se` calls here use `--json`, 60 s timeout.)
@@ -654,6 +702,18 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    are skipped. Problems are: no path, repo not in super.engineering, missing gh user, and a
    project whose `blank_worktree_creation` is present and not `available` (`super.engineering
    cannot create worktrees for this project (<value>)`).
+   **Kanbot (T-642):** the run reads one inventory per launcher used by those projects
+   (super.engineering alone when there are none): `se workspace list`, or `orca repo list
+   --json` then `orca worktree list --json` (an Orca repo is a project, its id also the
+   workspace). Each project is looked up in its own launcher's, and the texts name it: `repo
+   not registered in Orca`, `Orca cannot create worktrees for this project (<value>)`. When no
+   launcher answers, the run returns `"skip: <Name> not reachable (<error>)"` (joined with `;
+   ` when several fail; `skip: super.engineering not reachable (...)` on a board on it alone,
+   as before). When only some answer, the projects of a launcher that did not get the problem
+   `<Name> not reachable`, the others start as usual, the run's result ends with `; <Name>
+   not reachable (<error>)`, and its `last_error` is `skip: <Name> not reachable (<error>)`
+   unless a start failed first. `GET /api/projects` reads the problem from the last run that
+   read the project's launcher.
 2. **Reconcile.** Release every running worker whose card went back to `approved` or `backlog`
    as `cancelled`.
 3. **Auto-refill, then queue.** Kanbot. First, for every project of step 1 with
@@ -832,7 +892,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      run's result lists the moved cards as `tried again <ids> (worker block)`.
    - If `se` refuses (an error with `forbidden`, `permission` or
      `unavailable`): the pass stops, `status.dispatch.last_error` says `super.engineering
-     refused to create a worktree: <error>`, and the claimed card goes back to `approved`
+     refused to create a worktree: <error>` (Kanbot: `Orca refused …` for a project on Orca,
+     whose refusals are its codes `runtime_access_denied`, `incompatible_runtime`,
+     `unsupported_capability`, `capability_unsupported`, `authentication_required` and
+     `confirmation_required`), and the claimed card goes back to `approved`
      without a comment (the claim comment stays in its history). No other card is touched and
      nothing is put in back-off. While `se` refuses, each pass costs one claim and one move
      back, so two history rows.
@@ -862,6 +925,10 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      `<data dir>/briefs/<card>.md` when there is one. On success the row's `target` becomes the
      answer's `stable_target_id` (NULL when it has none) and `gone_since` restarts at now; the
      card gets `autopilot: the worker was gone, resumed it in <worktree> (attempt N of 5)`.
+     (Kanbot, T-642) A worker whose project's launcher did not answer this run's inventory
+     (step 1), or was not read this run (an archived or excluded project whose launcher no
+     open project uses), is not resumed this run and nothing is written; it is considered
+     again once that launcher answers.
    - **Open question.** The new agent is a new conversation, so the question the lost one
      asked goes in its prompt. That is the card's last `agent:kanban-sync` comment starting
      with `❓ Worker asks: ` since the row's `started`, unless a later `agent:kanban-sync`
@@ -924,7 +991,8 @@ id order. Writes use the actor `autopilot`.
   hold, or the usage or refusal hold (step 4) of the CLI the worker runs on: a released
   worker's own CLI, the worker setting's for a new one (its text without `held: `), the caps and the hold rule (`worker caps full
   (<refusal>)`), or, for a new worker, a project no super.engineering workspace holds (`its
-  project cannot start workers: no super.engineering project or workspace`). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
+  project cannot start workers: no super.engineering project or workspace`; Kanbot: `no Orca
+  project or workspace` for a project on Orca). The first time, the card gets `⏳ queued: <why>; your comment goes to a worker
   once one can run` and memo `waiting_note=<why>`; later runs say nothing until the comments go
   out. A card in back-off after a failed start (step 4) is skipped quietly.
 - **Wake** (the newest row's worktree is still a directory on disk, whatever its
@@ -949,8 +1017,12 @@ id order. Writes use the actor `autopilot`.
   your comment` or `…: it gets your comment once it is idle`; the sent ids leave `waiting` for
   `relayed`, and the episode (q_key, q_at, delivered) starts afresh. When `se` fails, the row
   gets its release back: a refusal stops the run's comment wakes (its `last_error` says
-  `super.engineering refused a comment wake: <error>`); an unreachable `se` leaves the comments
-  for the next run; any other error starts a new worker instead (below).
+  `super.engineering refused a comment wake: <error>`, `Orca refused …` for a project on
+  Orca); an unreachable `se` leaves the comments for the next run; any other error starts a
+  new worker instead (below). Kanbot (T-642): on Orca, a wake sends to a chat agent with
+  `orca agent send --id <id> --text <text> --json`; Orca cannot send to a terminal agent, so
+  the comment then goes to a new session in the same worktree (the Orca backend first closes
+  the worktree's terminals when a terminal Claude agent is listed there).
 - **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
   within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a
@@ -1441,7 +1513,8 @@ crashed: <e>`, exit 1. (Kanbot) An unexpected error that is a network error (bel
 timeout`, `i/o timeout`, `operation timed out`, `connection timed out`, `connection reset`,
 `connection refused`, `could not resolve host`, `no such host`, `network is unreachable`,
 `unexpected eof`, `http 5\d\d`, `bad gateway`, `service unavailable`, `gateway timeout`,
-`5\d\d internal server error`, or gh's offline message `error connecting to <host>` /
+`5\d\d internal server error`, `something went wrong while executing your query` (GitHub's
+GraphQL 5xx), or gh's offline message `error connecting to <host>` /
 `check your internet connection`. Every `gh` call of the runner except `gh pr merge` is run again
 after 2 s and then 5 s when it fails with one; the board's GitHub sweeps do not retry (they run
 again within a minute).
@@ -1914,16 +1987,19 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   always set and `of` is that ceiling); `projected` is the forecast at the reset of the window
   that sets it. `limits.pace` is true while auto agents are on; `limits.auto` (T-623) is
   `auto_agents`.
-  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"day":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|null,
-  "estimated":bool,"auto":bool,"readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
+  `forecast` (T-531): `{"five_hour":O|null,"week":O|null,"day":O|null,"cap":n|null,"of":n,"bound":"5-hour"|"weekly"|"daily"|null,
+  "target":n|null,"estimated":bool,"auto":bool,"readings":[{"at":iso,"pct"}]}` with `O = {"pct","burn","at_reset","resets_at","hold","hold_at":iso|null}`:
   `burn` in %/h (two decimals), `at_reset` (one decimal) the forecast at the reset, `hold` the
   target percent, `hold_at` when it is reached at this burn if before the reset; `cap` is the
   agent cap (null while `usage_pace` is off), `of` the ceiling, `bound` the window whose budget is below
-  the ceiling (the tighter one: `5-hour`, `weekly` or `daily`), `estimated` true once a per-agent rate is known, that is once a
+  the ceiling (the tighter one: `5-hour`, `weekly` or `daily`), (T-647) `target` the agents the
+  estimate allows (`floor(allowed)` of the tighter window, clamped to [1, `of`], null without an
+  estimate), which `cap` steps toward one per read, `estimated` true once a per-agent rate is known, that is once a
   board agent has run (T-596; until then `cap` is `of` by default, not an estimate, or the start
   value with auto agents; `cap` may also fall back to that default right after a 5-hour reset,
   with `estimated` still true, when neither window has an estimate yet: the week window usually
-  has one, and then sets the cap on that same read, T-622),
+  has one, and then sets the cap on that same read, T-622; with auto agents it keeps the cap from
+  before the reset instead, at least the start value, also after a weekly reset, T-647),
   `auto` (T-623) true while auto agents are on, `readings` the kept readings of the current
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last
@@ -2152,7 +2228,8 @@ The log dir is `KANBAN_LOG_DIR`, else `<data dir>/logs`.
 ''; sort_order INT NN 0; archived INT NN 0; path TEXT NULL; created_at TEXT NN; auto_merge INT NN
 0 (v7); max_workers INT NULL (v8; NULL = default); description TEXT NN '' (v11); goal TEXT NN ''
 (v11); priority TEXT NN 'normal' (v12; high|normal|low); Kanbot: auto_refill INT NN 0 and
-refill_min INT NN 5 (added on every open when missing, version stays 14; A.1.8 step 3). A legacy `high_priority` column (v10) is
+refill_min INT NN 5 (added on every open when missing, version stays 14; A.1.8 step 3) and
+launcher TEXT NN 'se' (added the same way; `se` or `orca`, an existing row becomes `se`). A legacy `high_priority` column (v10) is
 dropped in v13 (the drop is skipped silently on SQLite < 3.35; the column may still exist and is
 ignored).
 
@@ -2341,6 +2418,7 @@ counter is global across projects.
 - Task public JSON: id,title,status,priority,size,assignee,description,acceptance,external_blocker,created_at,moved_at,column_order,project_id,archived_at,links[{type,value}],history[{id,task_id,ts,actor,action,from_status,to_status,comment}],history_total,blockers[ids],agent|null,attachments[{id,filename,mime,size,created_at,actor,url:"/api/tasks/{tid}/attachments/{aid}",path:<abs file path>}].
 - Project public JSON: id,name,color,icon,sort_order,archived(bool),created_at,path,task_counts{status:n}
   (non-archived tasks only),total_tasks,needs_me,auto_merge(bool),max_workers,priority,description,goal,
+  Kanbot: auto_refill,refill_min,launcher (`se` or `orca`, default `se`),
   and `problem` (the autopilot problem text, absent or null when there is none). `needs_me` =
   count of non-archived tasks with agent state in (question, approval), or `idle` with a
   non-empty `detail` while the card has a running worker (stopped on an error), and agent
@@ -2370,14 +2448,16 @@ counter is global across projects.
 ### B.1.9 Project operations
 - create_project(id, name, color='#F10D30', icon='' → name[:1].upper(), sort_order None → max+1,
   path, description, goal).
-- update_project: `max_workers` distinguishes "absent" from null (null = clear to NULL); path ""
+- update_project (`launcher` is validated against se|orca like `priority`): `max_workers` distinguishes "absent" from null (null = clear to NULL); path ""
   → NULL; name/color/icon/sort_order/path/description/goal/priority set if present; auto_merge
   and auto_refill bool→0/1; refill_min stored as given (the API clamps it); priority validated against high|normal|low; unknown → not found; no fields → returns
   current.
 - project_sources: one per project; upsert; `last_sync_at` set by `update_source_sync_time`. get
   returns `{project_id,type,config(dict),last_sync_at,created_at}`.
 - Project binding: only `path` (project directory) + `auto_merge` + `max_workers` + `priority`
-  (+ Kanbot's `auto_refill` and `refill_min`) live in the DB. The repo / super.engineering binding is not a DB field: the autopilot resolves
+  (+ Kanbot's `auto_refill`, `refill_min` and `launcher`) live in the DB. `launcher` names the
+  program (`se` or `orca`) that starts and watches the project's workers (A.1.1, "Launcher
+  routing", T-642). The repo / super.engineering binding is not a DB field: the autopilot resolves
   it at run time (A.1.6) and records workers by `project_id`.
 
 ### B.1.10 Snapshot
@@ -2492,7 +2572,7 @@ Body shapes: Task = the task JSON in B.1.6.
 | GET /api/board | q: project (or project_id alias; default DEFAULT_PROJECT_ID), include_archived=false | `{columns:[status_meta], tasks:{status:[card]}, project:{public}, archived_count}`; card = id,title,status,priority,size,assignee,external_blocker,blockers[],created_at,moved_at,archived_at,project_id,running[rule names],queued[{rule,position}],agent{}\|null,worker{started,branch,worktree}\|null,attachments(count); cards in `blocked` also carry blocked_reason{comment,actor,ts}\|null (A.2.9); Kanbot: cards with a `pr` link also carry pr_url (the first one), and a Testing card with a PR carries auto_review:true while the board can still review it by itself (project Auto-merge on, automation not paused, a GitHub account for reviews, and the auto review of this stay in Testing not fired yet; no key otherwise) | 404 project. archived_count = archived tasks hidden (0 when include_archived). `running/queued` come from the review job queue, `worker` from the `workers` table |
 | GET /api/projects | include_archived=false | `{projects:[public]}` | |
 | POST /api/projects | `{id,name,color?,icon?,sort_order?,path?,description?(≤4000),goal?(≤2000)}` | 201 project | id regex `^[a-z][a-z0-9-]{1,31}$` else 400; duplicate 409 `project {id} already exists`; path normalized (`~` expand + absolute, "" → null, no existence check); description/goal stripped; live `{type:"project",id}` |
-| PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal; Kanbot: auto_refill(bool),refill_min(int, clamped to 1..50; null leaves it) | project | 404; 422 a non-bool auto_refill or non-integer refill_min; path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; a change of max_workers, priority, auto_refill or refill_min wakes the dispatcher; live project |
+| PATCH /api/projects/{id} | any of name,color,icon,sort_order,path,auto_merge(bool),max_workers(int 1..20 or null=clear; "present in body" matters),priority(high\|normal\|low),description,goal; Kanbot: auto_refill(bool),refill_min(int, clamped to 1..50; null leaves it),launcher(`se` or `orca`; null or anything else is refused) | project | 404; 422 a non-bool auto_refill, non-integer refill_min or a launcher other than `se` and `orca` (`loc` `["body","launcher"]`); path "" clears; turning auto_merge on triggers `maybe_auto_review` for every Testing card of the project; a change of max_workers, priority, auto_refill or refill_min wakes the dispatcher; live project |
 | POST /api/projects/{id}/archive | `{archived:true}` | project | 400 if default project and archived; 404; live project |
 | GET /api/projects/{id}/plan-candidates | | `{items:[{file,size,modified,prio}],root}` or `{items:[],reason}` ("project has no path" / "path does not exist: ...") | 404 project |
 | GET /api/system/list-md-files | q: path | same shape; `{items:[],reason:"directory not found"}` | scan, see B.2.4 |
@@ -2729,9 +2809,9 @@ immediately).
 | Task modal | status select listing the board's columns (Kanbot: the keyboard way to move a card; a pick with the pointer moves at once, a keyboard change (arrows, type-ahead) is held, outlined dashed, until Enter or leaving the control, and Escape puts the shown status back; a live refresh keeps a held choice, and leaves a focused select alone, while the server status is unchanged; a second commit before the dialog has reloaded (Enter then Tab, a second pick) is dropped and the control shows the card's real status again; the move is the human's move with `expected_from` = the shown status and keeps the dialog open; a 409 is the toast `T-n was moved meanwhile, not moved`); edit title/priority/size ("Not sized yet" option)/assignee/description/acceptance/external blocker; history (HISTORY_LIMIT 200, "older entries" notice); links add; comment; Edit on the browser's own (`user`) comments for their first minute unless a machine's `↪ sent to the…` row follows them (inline textarea, Enter or Save, Escape or Cancel; a refusal is a toast); blockers display; worker panel with a Show log button (the worker log above Activity: summary, Refresh, Hide, one line per entry with its local time to the second, a badge and the text; scrolled to the newest; hidden again when another card opens); Approve button; Start now button (Approved cards without a running worker); Review split button (Review & merge, Review only, Fix now… with a brief pre-filled from the last review's important findings or the failing CI, Force; shown for any open card with a PR, A.2.10) + auto-merge toggle; under it (Kanbot) the card's review tokens from `review_usage`, `Review tokens: 15 in · 3.1k out · 230.2k cache · $0.75 (2 calls)` (cache = reads + writes; no cost part when none was reported; hidden before the first call); archive/unarchive; copy card link; images (upload, paste, drop, delete) | GET /api/tasks/{id}?history_limit=200; GET /api/tasks/{id}/worker/log?limit=200; PATCH /api/tasks/{id}; POST …/assign; POST …/links; POST …/comment; PATCH …/comment/{hid}; POST …/archive; POST …/move (approve, status select `{to_status,expected_from}`); POST …/start; POST …/review; PATCH /api/projects/{id} `{auto_merge}`; POST …/attachments?filename= (raw bytes, via fetch not api()); DELETE attachment url |
 | New task modal | all fields, links, pending images sent after create (Kanbot: size defaults to "Set during analysis", sent as size "") | POST /api/tasks; POST attachments |
 | Dictation | a mic button next to the new-card Title and Description and the card dialog's Description; hidden without `SpeechRecognition`/`webkitSpeechRecognition` or outside a secure context. Click starts, click again stops, Esc cancels and restores the fields. Clicking another mic button while one listens (or is still stopping) keeps the text on screen, interim text included, and starts the new one. While it listens, the button pulses, the fields are read-only and the interim text shows live. The text goes in at the caret, after any selection, with spaces around it. The Title button does a quick capture: the first sentence (or the first recognised segment when the engine adds no punctuation), on one line, goes into the title and the rest into the description as a new line. Errors are toasts ("Microphone access was denied…" for a refused mic). Settings › Dictation language: Browser language (default, `navigator.language`), en-US, en-GB, fr-FR, de-DE, es-ES (kb.dictationLang, applies immediately); privacy note (Chrome sends the audio to Google, Safari can recognise on the device, Kanbot never receives audio); where the browser has `SpeechRecognition.available()`, the on-device status, a Download button for a downloadable language pack (`install()`), and `processLocally` once it is available | none (browser only) |
-| Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, auto-refill switch and its minimum (1..50, default 5; a new project sends them in the second PATCH only when not off/5), plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
+| Project modal | create/edit (id slug auto-fill from name, color swatches, icon, path with native picker, description, goal, priority, max_workers, auto-refill switch and its minimum (1..50, default 5; a new project sends them in the second PATCH only when not off/5), launcher select (super.engineering or Orca; sent in that PATCH only when Orca), plan source wizard tabs: new / local plan files with candidate list, connect to MCP | POST/PATCH /api/projects; POST /api/system/pick-folder; GET /api/system/list-md-files; GET /api/projects/{id}/plan-candidates; GET/POST …/source…; POST …/connect |
 | Settings modal | Kanbot: grouped in titled sections, Appearance (profile, dictation language), Agents, Workers (worker CLI select: `Claude Code`, `Codex`, `Gemini CLI`, whatever names the server sends; model input; a hint `New workers start on <CLI>. Running workers keep theirs.` and the line `Install the CLI, log in to it and turn it on in super.engineering first.`), Review (reviewer, fixer, fallback, API keys), Usage, Autopilot, Phone access and Maintenance (snapshot, update, auto_update); agent limits (max_workers_total, per_project, max_reviewers, max_load "Hold new work above load", 0..1000; Kanbot: usage_hold_5h "Hold new work at 5-hour usage (%)" and usage_hold_week "Hold new work at weekly usage (%)", 0..100, hint `0 = off`, a refused value is the toast `The usage limit must be a whole number from 0 to 100`; checkbox usage_pace "Pace the agents so the usage lands on the hold at the reset"; (T-623) the Agents section starts with the checkbox auto_agents "Auto agents: set the number of agents from the usage forecast" and, shown only while it is ticked, auto_agents_max "Agents at most (auto)" (1..50, a refused value is the toast `Auto agents: a whole number from 1 to 50`); while it is ticked the fields max_workers_total, max_workers_per_project and usage_pace are hidden, their values kept and still saved as they are; the switches are sent as booleans; under them the usage line from `GET /api/usage` when the modal opens, nothing on failure), autopilot toggle + status (sync and dispatch lines, polled every 5 s) + Run now, profile select, snapshot; Update Kanbot (Kanbot): a hint with the running version and the source, one click arms the button ("Click again to update", 5 s), a second click starts the update; the page then polls the status every 3 s, shows the last log line, and reloads once a server with another `started_at` answers ("Kanbot updated (vX). Reloading…"); a failure is an error toast with the last log line and the log path; `done` says to restart kanbot by hand; it stops watching after 20 min; under the hint `N merged change(s) not running` while `behind` > 0, and the checkbox auto_update "Update automatically when idle" (saved at once, a refused save puts it back with an error toast); Phone access (Kanbot, B.7): a switch "Open the board on a phone (home network only)" that applies at once; when it listens, the QR code (`qr.svg`), the pairing URL in a read-only field with Copy, "Listening on <ip:port>.", the note "Your phone must be on the same Wi-Fi. Anyone with this code gets full control of Kanbot, like this browser." plus the macOS firewall prompt, and Disconnect phones (one click arms it, "Click again to disconnect", 5 s; a second click rotates the token); `error` (or a refused PATCH) shows in the section; the section stays hidden when `GET /api/phone-access` fails, which is how it hides on a phone (404 on the LAN listener) | GET/PATCH /api/settings; GET /api/usage; GET /api/autopilot/status; POST /api/autopilot/run; POST /api/snapshot; GET/POST /api/system/update; GET/PATCH /api/phone-access, GET /api/phone-access/qr.svg, POST /api/phone-access/rotate |
-| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`, T-596): the drawer starts with one `<CLI> usage` section per CLI in use (the worker's CLI first, then the reviewer's and fixer's: `Claude usage`, `Codex usage`, `Gemini CLI usage`), each with one meter per window present (`5-hour window`, then `Week`; `Today` for Gemini CLI's daily window): a title row with `resets HH:MM` (local time; a reset more than 24 h away shows the weekday); a bar from 0 to 100 % with the used part, a hatched part from it to the forecast at the reset (`forecast.<window>.at_reset`, capped at 100 %; none without a forecast of that window) and, while that window's hold setting (`limits.hold_5h`, `limits.hold_week`) is on, a tick labelled `hold N%`; under it `32% now → 39% at reset` (`→ …` left out without a forecast) and a status with a colored dot: `held until HH:MM` (used >= the hold, red), `hits the hold at HH:MM` (`hold_at` set, amber), `stays under the hold` (green, with a forecast), none while the hold is off; (T-636, `usage-chart.js`) under the 5-hour meter, with two or more `forecast.readings` inside the window (its reset minus 5 h to its reset), a line chart of them (x: the window, whole local hours as `HH:00` ticks; y: 0 to 100 %) in the meter's color with a dot on the latest reading, and a dashed `Even pace` line from 0 % at the window start to the hold target at the reset (`forecast.five_hour.hold`, else `limits.hold_5h`, 100 while that hold is off); hovering a reading shows a crosshair and `HH:MM · N%`; under the meters the pacing line `Pacing: 3 of 4 agents may run · 5-hour burn 14%/h` (the burn whole from 10 %/h, else one decimal), `Pacing: no estimate yet (no board agent has run since Kanbot started)` while `forecast.estimated` is false, (T-623) `Auto: 6 of 8 agents may run` instead of `Pacing: …` while `forecast.auto` is true and an estimate exists, no pacing part while `usage_pace` is off (`cap` null), no burn part without a 5-hour forecast. With neither window the drawer shows `<CLI> usage unknown: <error>` instead (the Settings modal's usage line). While `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
+| Agents panel | right drawer: workers, jobs; elapsed clock tick 60 s; row click opens the card. While `hold` is set (A.1.6) the Agents button says `· held` (dashed amber border, the reason as its title), the drawer opens with the reason and when work resumes, and a queued review's hint and chip say `held: load …`. Usage (Kanbot, `usage.js`, T-596): the drawer starts with one `<CLI> usage` section per CLI in use (the worker's CLI first, then the reviewer's and fixer's: `Claude usage`, `Codex usage`, `Gemini CLI usage`), each with one meter per window present (`5-hour window`, then `Week`; `Today` for Gemini CLI's daily window): a title row with `resets HH:MM` (local time; a reset more than 24 h away shows the weekday); a bar from 0 to 100 % with the used part, a hatched part from it to the forecast at the reset (`forecast.<window>.at_reset`, capped at 100 %; none without a forecast of that window) and, while that window's hold setting (`limits.hold_5h`, `limits.hold_week`) is on, a tick labelled `hold N%`; under it `32% now → 39% at reset` (`→ …` left out without a forecast) and a status with a colored dot: `held until HH:MM` (used >= the hold, red), `hits the hold at HH:MM` (`hold_at` set, amber), `stays under the hold` (green, with a forecast), none while the hold is off; (T-636, `usage-chart.js`) under the 5-hour meter, with two or more `forecast.readings` inside the window (its reset minus 5 h to its reset), a line chart of them (x: the window, whole local hours as `HH:00` ticks; y: 0 to 100 %) in the meter's color with a dot on the latest reading, and a dashed `Even pace` line from 0 % at the window start to the hold target at the reset (`forecast.five_hour.hold`, else `limits.hold_5h`, 100 while that hold is off); hovering a reading shows a crosshair and `HH:MM · N%`; under the meters the pacing line `Pacing: 3 of 4 agents may run · 5-hour burn 14%/h` (the burn whole from 10 %/h, else one decimal), `Pacing: no estimate yet (no board agent has run since Kanbot started)` while `forecast.estimated` is false, (T-623) `Auto: 6 of 8 agents may run` instead of `Pacing: …` while `forecast.auto` is true and an estimate exists, (T-647) either one followed by `, rising to N` while `forecast.target` N is above `cap` (the cap climbs one step per read), no pacing part while `usage_pace` is off (`cap` null), no burn part without a 5-hour forecast. With neither window the drawer shows `<CLI> usage unknown: <error>` instead (the Settings modal's usage line). While `usage.hold` is set the drawer shows `⏸ <hold>. New workers and queued reviews start after the reset; running ones go on.` and the Agents button says `· held` with the title `New workers and reviews wait: <hold>` (the load hold's text wins when both hold) | GET /api/agents |
 | Statistics | modal with period (today/7d/30d/all; kb.statsPeriod), per-project table, daily SVG chart; browser tz via Intl; Kanbot: a "Review tokens by card, last 24 h" table from `review_tokens` (card id linking to `/t/{id}` and title, calls, in, out, cache, cost or `—`; `No review calls in the last 24 h` when empty), whatever the period | GET /api/stats?project=&tz= |
 | Header | theme toggle (kb.theme), profile cycle standard/cyberpunk/horizon (kb.profile), Claude auth indicator (poll 60 s; click starts login), automation pause/resume banner (poll 30 s), live dot; Kanbot: a button `N merged change(s) not running — Update` while `behind` > 0 (read on load, then every 5 min; hidden when 0 or unknown), a click opens Settings | GET /api/system/claude-auth-status; POST …/claude-auth-login; GET /api/automation/status; POST /api/automation/pause; GET /api/system/update |
 | Live | WebSocket /ws (B.2.5) | GET /ws |

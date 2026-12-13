@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::{Result, StoreError};
 use crate::domain::agent::NEEDS_ME_STALE_SECONDS;
+use crate::domain::launcher::parse_launcher;
 use crate::domain::priority::parse_project_priority;
 use crate::domain::time::{format_iso, now_iso};
 
@@ -35,6 +36,9 @@ pub struct Project {
     pub auto_refill: bool,
     /// The Approved count auto-refill keeps the project at (1..=50).
     pub refill_min: i64,
+    /// Kanbot: which program launches the project's workers, `se` or `orca` (docs/BEHAVIOR.md,
+    /// B.1.9). `se` by default; the autopilot routes on it (A.1.6).
+    pub launcher: String,
     /// Why the autopilot cannot start workers here; set by `GET /api/projects` when the
     /// autopilot runs, absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,7 +46,7 @@ pub struct Project {
 }
 
 const COLUMNS: &str = "id, name, color, icon, sort_order, archived, created_at, path, \
-     auto_merge, max_workers, priority, description, goal, auto_refill, refill_min";
+     auto_merge, max_workers, priority, description, goal, auto_refill, refill_min, launcher";
 
 fn from_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -64,6 +68,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Project> {
         goal: r.get(12)?,
         auto_refill: r.get::<_, i64>(13)? != 0,
         refill_min: r.get(14)?,
+        launcher: r.get(15)?,
         problem: None,
     })
 }
@@ -245,12 +250,17 @@ pub struct ProjectPatch {
     pub auto_refill: Option<bool>,
     /// Stored as given; the API clamps it to 1..=50.
     pub refill_min: Option<i64>,
+    /// `se` or `orca`.
+    pub launcher: Option<String>,
 }
 
 /// Update a project; no fields returns it as it is.
 pub fn update(conn: &Connection, id: &str, patch: &ProjectPatch) -> Result<Project> {
     if let Some(p) = &patch.priority {
         parse_project_priority(p)?;
+    }
+    if let Some(l) = &patch.launcher {
+        parse_launcher(l)?;
     }
     let mut sets: Vec<(&str, Value)> = Vec::new();
     let text = |v: &Option<String>| v.clone().map(Value::Text);
@@ -287,6 +297,7 @@ pub fn update(conn: &Connection, id: &str, patch: &ProjectPatch) -> Result<Proje
             patch.auto_refill.map(|b| Value::Integer(i64::from(b))),
         ),
         ("refill_min", patch.refill_min.map(Value::Integer)),
+        ("launcher", text(&patch.launcher)),
     ] {
         if let Some(v) = val {
             sets.push((col, v));

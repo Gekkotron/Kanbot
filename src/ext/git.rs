@@ -85,6 +85,13 @@ pub fn count_between(
         .map_err(|_| format!("git rev-list gave no count: {out}"))
 }
 
+/// How many files have uncommitted changes in a worktree, untracked ones included
+/// (`status --porcelain`, one line per file).
+pub fn uncommitted(cmd: &dyn Cmd, path: &str, worktree: &Path) -> Result<i64, String> {
+    let out = git(cmd, path, worktree, &["status", "--porcelain"])?;
+    Ok(out.lines().filter(|l| !l.trim().is_empty()).count() as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +189,26 @@ mod tests {
             count_between(&fake, "/bin", Path::new("/r"), "abc", "origin/main"),
             Err("git rev-list gave no count: many".into())
         );
+    }
+
+    #[test]
+    fn uncommitted_counts_the_changed_files() {
+        let fake = FakeCmd::new();
+        fake.once("git -C /wt status", CmdOutput::ok(""));
+        fake.once(
+            "git -C /wt status",
+            CmdOutput::ok(" M src/a.rs\n?? new.txt\n"),
+        );
+        fake.once(
+            "git -C /wt status",
+            CmdOutput::fail(128, "not a git repository"),
+        );
+        assert_eq!(uncommitted(&fake, "/bin", Path::new("/wt")), Ok(0));
+        assert_eq!(uncommitted(&fake, "/bin", Path::new("/wt")), Ok(2));
+        assert_eq!(
+            uncommitted(&fake, "/bin", Path::new("/wt")),
+            Err("git status failed: not a git repository".into())
+        );
+        assert_eq!(fake.calls()[0], "git -C /wt status --porcelain");
     }
 }

@@ -91,6 +91,7 @@ export function openNewProj() {
   setMaxWorkersField(null);
   setRefillFields(false, 5);
   $("#p-priority").value = "normal";
+  $("#p-launcher").value = "se";
   $("#proj-modal-title").textContent = "New project";
   $("#btn-create-proj").textContent = "Create";
   $("#p-name").value = "";
@@ -120,6 +121,7 @@ export function openEditProj(p) {
   setMaxWorkersField(p.max_workers);
   setRefillFields(p.auto_refill, p.refill_min);
   $("#p-priority").value = p.priority || "normal";
+  $("#p-launcher").value = p.launcher || "se";
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === p.color));
   resetSourceWizard();
   showCurrentSource(p.id);
@@ -182,15 +184,17 @@ export function validateProjForm({ name, id, path, maxWorkersRaw, refillMinRaw, 
 
 // Settings a new project gets in a second request, or null when they are the defaults.
 // `refill`: { on, min } from the auto-refill fields (default off, 5).
-export function createExtraPatch(maxWorkers, priority, refill = { on: false, min: 5 }) {
+// `launcher`: "se" (the default) or "orca".
+export function createExtraPatch(maxWorkers, priority, refill = { on: false, min: 5 }, launcher = "se") {
   const refillDefault = !refill.on && refill.min === 5;
-  if (maxWorkers === null && priority === "normal" && refillDefault) return null;
+  if (maxWorkers === null && priority === "normal" && refillDefault && launcher === "se") return null;
   const extra = { priority };
   if (maxWorkers !== null) extra.max_workers = maxWorkers;
   if (!refillDefault) {
     extra.auto_refill = refill.on;
     extra.refill_min = refill.min;
   }
+  if (launcher !== "se") extra.launcher = launcher;
   return extra;
 }
 
@@ -225,6 +229,7 @@ export async function saveProj() {
   const maxWorkers = check.maxWorkers;
   const priority = $("#p-priority").value;
   const refill = { on: $("#p-auto-refill").checked, min: check.refillMin };
+  const launcher = $("#p-launcher").value;
 
   // Save base project (create or edit)
   let savedId = editingProjId;
@@ -233,6 +238,7 @@ export async function saveProj() {
       await api("PATCH", `/api/projects/${editingProjId}`, {
         name, color, icon, path, max_workers: maxWorkers, priority,
         description, goal, auto_refill: refill.on, refill_min: refill.min,
+        launcher,
       });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
@@ -246,7 +252,7 @@ export async function saveProj() {
       toast(`Error: ${e.message}`, "err");
       return;
     }
-    const extra = createExtraPatch(maxWorkers, priority, refill);
+    const extra = createExtraPatch(maxWorkers, priority, refill, launcher);
     if (extra) {
       try {
         await api("PATCH", `/api/projects/${id}`, extra);

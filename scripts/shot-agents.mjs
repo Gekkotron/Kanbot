@@ -16,10 +16,19 @@ if (!profile) {
   console.error("usage: shot-agents.mjs CHROME URL OUT_FILE WIDTH HEIGHT PROFILE_DIR");
   process.exit(2);
 }
+if (typeof globalThis.WebSocket !== "function") {
+  console.error("shot-agents: needs Node 22 or later (for the global WebSocket)");
+  process.exit(2);
+}
 
 const proc = spawn(chrome, ["--headless=new", "--disable-gpu", "--hide-scrollbars",
   "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
   `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+// Whatever ends this script (fail(), an uncaught error, a rejected await), Chrome goes too:
+// it is not detached, and the caller deletes its profile dir next.
+process.on("exit", () => {
+  if (proc.exitCode === null && proc.signalCode === null) proc.kill();
+});
 
 function fail(msg) {
   console.error(`shot-agents: ${msg}`);
@@ -40,7 +49,15 @@ const endpoint = await new Promise((resolve) => {
 });
 
 const ws = new WebSocket(endpoint);
-await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+// Only a failed connect is fatal here. Chrome drops the socket on Browser.close without a
+// close frame, which fires an `error` event on every successful run.
+await new Promise((resolve) => {
+  ws.onopen = () => {
+    ws.onerror = null;
+    resolve();
+  };
+  ws.onerror = () => fail("DevTools connection failed");
+});
 let nextId = 0;
 const pending = new Map();
 const listeners = [];
