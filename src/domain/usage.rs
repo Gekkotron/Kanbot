@@ -119,13 +119,24 @@ pub struct PaceCap {
 }
 
 /// The cap of the forecast, when the pace rule is on and it is below the ceiling, or at any
-/// value while auto agents are on.
+/// value while auto agents are on (then also while no window has an outlook, once a per-agent
+/// rate is known).
 pub fn pace_cap(f: &Forecast) -> Option<PaceCap> {
     let cap = f.cap.filter(|c| *c < f.of || f.auto)?;
     let (name, o) = match (f.bound, &f.five_hour, &f.week) {
         (Some(Kind::Week), _, Some(w)) => ("weekly", w),
         (_, Some(o), _) => ("5-hour", o),
         (_, None, Some(w)) => ("weekly", w),
+        // Auto agents right after a reset, before either window has a burn: the cap still
+        // holds (T-647), so the dispatcher does not fall back to the start value.
+        (_, None, None) if f.auto && f.estimated => {
+            return Some(PaceCap {
+                cap,
+                of: f.of,
+                projected: 0.0,
+                text: format!("usage reset, no burn yet: at most {cap} of {} agents", f.of),
+            });
+        }
         (_, None, None) => return None,
     };
     let text = format!(

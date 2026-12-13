@@ -156,6 +156,7 @@ fn fc(cap: Option<i64>, of: i64, bound: Option<Kind>) -> Forecast {
         cap,
         of,
         bound,
+        target: None,
         estimated: true,
         auto: false,
         readings: Vec::new(),
@@ -209,4 +210,22 @@ fn pace_cap_at_ceiling_when_auto() {
 #[test]
 fn pace_cap_at_ceiling_without_auto_is_none() {
     assert_eq!(pace_cap(&fc(Some(8), 8, None)), None);
+}
+
+#[test]
+fn pace_cap_without_outlook_needs_auto_and_an_estimate() {
+    let mut f = fc(Some(5), 8, None);
+    f.five_hour = None;
+    f.week = None;
+    assert_eq!(pace_cap(&f), None, "manual pacing: no outlook, no cap");
+    f.auto = true;
+    let c = pace_cap(&f).unwrap();
+    assert_eq!((c.cap, c.of), (5, 8));
+    assert_eq!(c.text, "usage reset, no burn yet: at most 5 of 8 agents");
+    f.estimated = false;
+    assert_eq!(
+        pace_cap(&f),
+        None,
+        "no per-agent rate: the start value as before"
+    );
 }

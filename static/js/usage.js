@@ -96,14 +96,16 @@ export function usageMeters(u, now = new Date()) {
   return html ? `<div class="usage-meters">${html}</div>` : "";
 }
 
-// "Pacing: 3 of 4 agents may run · 5-hour burn 14%/h"; "no estimate yet" while no agent ran.
+// "Pacing: 3 of 4 agents may run · 5-hour burn 14%/h"; "no estimate yet" while no agent ran;
+// ", rising to 8" while the cap still climbs (one step per read) toward the estimate's target.
 export function pacingLine(u) {
   const f = u && u.forecast;
   if (!f) return "";
   const parts = [];
   if (f.cap != null) {
     const label = f.auto ? "Auto" : "Pacing";
-    parts.push(f.estimated ? `${label}: ${f.cap} of ${f.of} agents may run`
+    const rising = f.target != null && f.target > f.cap ? `, rising to ${f.target}` : "";
+    parts.push(f.estimated ? `${label}: ${f.cap} of ${f.of} agents may run${rising}`
       : "Pacing: no estimate yet (no board agent has run since Kanbot started)");
   }
   if (f.five_hour) parts.push(`5-hour burn ${burnText(f.five_hour.burn)}%/h`);
