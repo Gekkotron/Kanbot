@@ -49,8 +49,13 @@ const endpoint = await new Promise((resolve) => {
 });
 
 const ws = new WebSocket(endpoint);
+// Only a failed connect is fatal here. Chrome drops the socket on Browser.close without a
+// close frame, which fires an `error` event on every successful run.
 await new Promise((resolve) => {
-  ws.onopen = resolve;
+  ws.onopen = () => {
+    ws.onerror = null;
+    resolve();
+  };
   ws.onerror = () => fail("DevTools connection failed");
 });
 let nextId = 0;
