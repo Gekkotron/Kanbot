@@ -1,0 +1,8 @@
+{ "id": "rpc-14", "ok": true, "result": {
+  "outcome": { "kind": "structured", "sessionId": "chat-0003", "handle": "structworker_9",
+               "tabId": "tab-6" },
+  "worktreeId": "repo-1::/srv/wt/kb-t-1-x",
+  "receipt": { "mode": "structured", "preferred": "structured", "reason": "user_default",
+               "detail": "Started a chat." },
+  "prompt": { "outcome": "journaled" }, "operationId": "op-2" },
+  "_meta": { "runtimeId": "rt-1" } }

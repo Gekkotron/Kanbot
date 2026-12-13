@@ -1,0 +1,14 @@
+{
+  "id": "rpc-1",
+  "ok": true,
+  "result": {
+    "repos": [
+      { "id": "repo-1", "path": "/srv/repo", "displayName": "repo", "badgeColor": "#64748b",
+        "addedAt": 1760000000000, "kind": "git", "externalWorktreeVisibilityLegacy": false },
+      { "id": "folder-1", "path": "/srv/notes", "displayName": "notes", "badgeColor": "#64748b",
+        "addedAt": 1760000000001, "kind": "folder", "externalWorktreeVisibilityLegacy": false }
+    ],
+    "repoIconIds": {}
+  },
+  "_meta": { "runtimeId": "rt-1" }
+}

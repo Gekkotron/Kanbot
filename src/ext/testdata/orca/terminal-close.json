@@ -1,0 +1,2 @@
+{ "id": "rpc-7", "ok": true, "result": { "closed": 1, "stopped": 1, "retiredSurfaces": true },
+  "_meta": { "runtimeId": "rt-1" } }
