@@ -309,3 +309,57 @@ fn a_comment_wake_during_the_pass_is_not_undone_by_its_save() {
     assert_eq!(m.waiting, [43], "42 is not woken a second time");
     assert_eq!(m.relayed, [42]);
 }
+
+/// The worktree's checked-out branch for the PR lookup, then `gh pr view` of [`PR`].
+fn pr_on_branch(s: &Setup, checked_out: &str, pr_branch: &str) {
+    s.f.fake.on(
+        &format!("git -C {} rev-parse --abbrev-ref HEAD", s.wt),
+        CmdOutput::ok(format!("{checked_out}\n")),
+    );
+    s.f.fake.on(
+        &format!("gh pr list --head {pr_branch}"),
+        CmdOutput::ok(format!(r#"[{{"url":"{PR}"}}]"#)),
+    );
+    s.f.fake.on(
+        &format!("gh pr view {PR}"),
+        CmdOutput::ok(r#"{"number":7,"state":"OPEN","statusCheckRollup":[]}"#),
+    );
+    s.f.fake.on("gh auth token", CmdOutput::ok("tok"));
+}
+
+#[test]
+fn the_pr_is_found_on_the_branch_the_worker_switched_to() {
+    let s = setup();
+    agent_rules(&s, "idle", "done");
+    pr_on_branch(&s, "fix/renamed", "fix/renamed");
+    run_sync(&s.f.ctx);
+    let st = status(&s).unwrap();
+    assert_eq!((st.pr_url.as_deref(), st.pr_number), (Some(PR), Some(7)));
+    assert!(
+        !s.f.fake
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("gh pr list --head feat/x")),
+        "the recorded branch is not asked once the checked-out one is known"
+    );
+}
+
+#[test]
+fn a_pr_left_on_the_recorded_branch_is_still_found_after_a_switch() {
+    let s = setup();
+    agent_rules(&s, "idle", "done");
+    s.f.fake
+        .on("gh pr list --head fix/renamed", CmdOutput::ok("[]"));
+    pr_on_branch(&s, "fix/renamed", "feat/x");
+    run_sync(&s.f.ctx);
+    assert_eq!(status(&s).unwrap().pr_url.as_deref(), Some(PR));
+}
+
+#[test]
+fn a_detached_head_falls_back_to_the_recorded_branch() {
+    let s = setup();
+    agent_rules(&s, "idle", "done");
+    pr_on_branch(&s, "HEAD", "feat/x");
+    run_sync(&s.f.ctx);
+    assert_eq!(status(&s).unwrap().pr_url.as_deref(), Some(PR));
+}
