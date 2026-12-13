@@ -200,7 +200,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     // A card moved back holds its slot until the sync re-opens its worker: every claim counts
     // the rows the sync will re-open (`reopen::returning`), in this run and the next ones.
     let worker_blocks = recover_worker::recover_worker_blocks(ctx, now, &room);
-    let resumed = resume::resume_gone(ctx, &views.down_kinds());
+    let resumed = resume::resume_gone(ctx, &views.answered_kinds());
     let blocked = reconcile::block_dead(ctx).unwrap_or_else(|e| {
         tracing::warn!("dispatch: dead worker check failed: {e}");
         Vec::new()

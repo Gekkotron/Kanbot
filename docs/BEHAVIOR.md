@@ -846,8 +846,9 @@ the review runner, an agent) does not wake it: only a person or an outside clien
      answer's `stable_target_id` (NULL when it has none) and `gone_since` restarts at now; the
      card gets `autopilot: the worker was gone, resumed it in <worktree> (attempt N of 5)`.
      (Kanbot, T-642) A worker whose project's launcher did not answer this run's inventory
-     (step 1) is not resumed this run and nothing is written; it is considered again once
-     that launcher answers.
+     (step 1), or was not read this run (an archived or excluded project whose launcher no
+     open project uses), is not resumed this run and nothing is written; it is considered
+     again once that launcher answers.
    - **Open question.** The new agent is a new conversation, so the question the lost one
      asked goes in its prompt. That is the card's last `agent:kanban-sync` comment starting
      with `❓ Worker asks: ` since the row's `started`, unless a later `agent:kanban-sync`

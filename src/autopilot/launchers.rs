@@ -45,13 +45,9 @@ impl Views {
             .collect()
     }
 
-    /// The launchers that did not answer: their gone workers are not resumed this run.
-    pub fn down_kinds(&self) -> Vec<&'static str> {
-        self.0
-            .iter()
-            .filter(|(_, v)| v.is_err())
-            .map(|(k, _)| *k)
-            .collect()
+    /// The launchers that answered: only their gone workers are resumed this run.
+    pub fn answered_kinds(&self) -> Vec<&'static str> {
+        self.read().map(|(k, _)| k).collect()
     }
 
     /// Whether no launcher answered: nothing can start.
@@ -157,6 +153,7 @@ mod tests {
         );
         assert!(!views.all_down());
         assert_eq!(views.read().map(|(k, _)| k).collect::<Vec<_>>(), [SE]);
+        assert_eq!(views.answered_kinds(), [SE]);
         let none = Views(vec![(ORCA, Err("x".into()))]);
         assert!(none.all_down());
     }

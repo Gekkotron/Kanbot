@@ -216,9 +216,10 @@ pub fn block(ctx: &Ctx, w: &Worker, comment: &str) -> Result<bool, String> {
 
 /// Resume every running worker that is gone long enough and may still be resumed. Returns
 /// the card ids resumed. A card that cannot be resumed is blocked here (and not listed).
-/// The workers of a launcher in `down` (it did not answer this run's inventory) wait: a
-/// launch would fail over a passing outage and block the card.
-pub fn resume_gone(ctx: &Ctx, down: &[&str]) -> Vec<String> {
+/// Only the workers of a launcher in `answered` (it answered this run's inventory) are
+/// considered; the others wait, whether their launcher was down or not read at all: a launch
+/// could fail over a passing outage and block the card.
+pub fn resume_gone(ctx: &Ctx, answered: &[&str]) -> Vec<String> {
     let running = match ctx.store.read(workers::running) {
         Ok(r) => r,
         Err(e) => {
@@ -228,7 +229,7 @@ pub fn resume_gone(ctx: &Ctx, down: &[&str]) -> Vec<String> {
     };
     let mut resumed = Vec::new();
     for w in running {
-        if down.contains(&ctx.launcher_kind(&w.project_id)) {
+        if !answered.contains(&ctx.launcher_kind(&w.project_id)) {
             continue;
         }
         let outcome = step_for(ctx, &w).and_then(|step| match step {

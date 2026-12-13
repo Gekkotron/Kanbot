@@ -8,6 +8,7 @@ use super::cleanup_run::cleanup_released;
 use super::sync::run_sync;
 use super::sync_fixture::{agent_rules, setup};
 use super::testutil::Fixture;
+use crate::domain::launcher::{ORCA as ORCA_KIND, SE as SE_KIND};
 use crate::domain::worker::WorkerState;
 use crate::ext::cmd::CmdOutput;
 
@@ -232,7 +233,7 @@ fn a_gone_orca_worker_is_resumed_through_orca() {
         &format!("{ORCA} agent launch"),
         orca_ok(json!({"outcome": {"kind": "structured", "sessionId": "chat-9"}})),
     );
-    assert_eq!(super::resume::resume_gone(&f.ctx, &[]), [card]);
+    assert_eq!(super::resume::resume_gone(&f.ctx, &[ORCA_KIND]), [card]);
     let launch = orca_calls(&f)
         .into_iter()
         .find(|c| c.contains("agent launch"))
@@ -274,8 +275,39 @@ fn a_gone_worker_of_a_launcher_that_is_down_waits_instead_of_being_blocked() {
         "/fake/bin/se layout run",
         CmdOutput::ok(r#"{"response":{"stable_target_id":"terminal:new"}}"#),
     );
-    assert_eq!(super::resume::resume_gone(&f.ctx, &["orca"]), [se_card]);
+    assert_eq!(super::resume::resume_gone(&f.ctx, &[SE_KIND]), [se_card]);
     assert!(orca_calls(&f).is_empty(), "{:?}", orca_calls(&f));
     assert_eq!(f.status(&orca_card), "in_progress");
     assert_eq!(f.worker_row(orca_row).state, WorkerState::Running);
+}
+
+#[test]
+fn a_gone_worker_of_a_launcher_not_read_this_run_waits_instead_of_being_blocked() {
+    // Every open project uses Orca, so super.engineering is not read this run; an archived
+    // project on super.engineering still has a gone running worker.
+    let f = Fixture::new();
+    f.project("old", "normal");
+    let (se_card, se_row) = gone_worker(&f, "old", "wt-se");
+    f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE projects SET archived=1 WHERE id='old'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    set_launcher(&f, "default", "orca");
+    let kinds = super::launchers::in_use(&f.ctx).unwrap();
+    assert_eq!(kinds, [ORCA_KIND]);
+    f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::fail(1, "super.engineering is down"),
+    );
+    assert!(super::resume::resume_gone(&f.ctx, &kinds).is_empty());
+    assert!(
+        !f.fake.calls().iter().any(|c| c.starts_with("/fake/bin/se")),
+        "{:?}",
+        f.fake.calls()
+    );
+    assert_eq!(f.status(&se_card), "in_progress");
+    assert_eq!(f.worker_row(se_row).state, WorkerState::Running);
 }
