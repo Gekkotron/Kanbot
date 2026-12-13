@@ -14,6 +14,7 @@ use super::errors::{
     ApiError, ApiJson, ApiQuery, ApiResult, check_range, double_option, lenient_bool,
 };
 use crate::config::expand_home;
+use crate::domain::launcher::LAUNCHERS;
 use crate::domain::priority::PROJECT_PRIORITIES;
 use crate::store::projects::{self, NewProject, ProjectPatch};
 use crate::store::tasks::{self, ListQuery};
@@ -152,6 +153,8 @@ struct ProjectUpdate {
     goal: Option<String>,
     auto_refill: Option<bool>,
     refill_min: Option<i64>,
+    #[serde(default, deserialize_with = "double_option")]
+    launcher: Option<Option<String>>,
 }
 
 /// The range of `refill_min`; a value outside is clamped, not refused.
@@ -169,6 +172,17 @@ fn patch_from(req: ProjectUpdate) -> ApiResult<ProjectPatch> {
                 "body",
                 "priority",
                 "Input should be 'high', 'normal' or 'low'",
+            ));
+        }
+    };
+    let launcher = match req.launcher {
+        None => None,
+        Some(Some(l)) if LAUNCHERS.contains(&l.as_str()) => Some(l),
+        Some(_) => {
+            return Err(ApiError::invalid_field(
+                "body",
+                "launcher",
+                "Input should be 'se' or 'orca'",
             ));
         }
     };
@@ -197,6 +211,7 @@ fn patch_from(req: ProjectUpdate) -> ApiResult<ProjectPatch> {
         goal: req.goal.map(|g| g.trim().to_string()),
         auto_refill: req.auto_refill,
         refill_min: req.refill_min.map(|n| n.clamp(REFILL_MIN.0, REFILL_MIN.1)),
+        launcher,
     })
 }
 

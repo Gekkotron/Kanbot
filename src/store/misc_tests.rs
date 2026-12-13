@@ -269,6 +269,24 @@ fn projects_create_update_archive_and_list() {
     };
     let p = s.write(|tx| projects::update(tx, "demo", &refill)).unwrap();
     assert_eq!((p.auto_refill, p.refill_min), (true, 8));
+    assert_eq!(p.launcher, "se", "super.engineering by default");
+    let orca = ProjectPatch {
+        launcher: Some("orca".into()),
+        ..Default::default()
+    };
+    let p = s.write(|tx| projects::update(tx, "demo", &orca)).unwrap();
+    assert_eq!(p.launcher, "orca");
+    let junk = ProjectPatch {
+        launcher: Some("Orca".into()),
+        ..Default::default()
+    };
+    assert!(s.write(|tx| projects::update(tx, "demo", &junk)).is_err());
+    let back = ProjectPatch {
+        launcher: Some("se".into()),
+        ..Default::default()
+    };
+    let p = s.write(|tx| projects::update(tx, "demo", &back)).unwrap();
+    assert_eq!(p.launcher, "se");
     let clear = ProjectPatch {
         max_workers: Some(None),
         path: Some(String::new()),

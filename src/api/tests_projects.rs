@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::testutil::{Harness, keys};
 
-const PROJECT_KEYS: [&str; 18] = [
+const PROJECT_KEYS: [&str; 19] = [
     "id",
     "name",
     "color",
@@ -24,6 +24,7 @@ const PROJECT_KEYS: [&str; 18] = [
     "goal",
     "auto_refill",
     "refill_min",
+    "launcher",
 ];
 
 #[tokio::test]

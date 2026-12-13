@@ -103,6 +103,15 @@ test("a new project sends extra settings only when they differ from the defaults
     { priority: "normal", auto_refill: false, refill_min: 9 });
 });
 
+test("a new project sends its launcher only when it is not super.engineering", () => {
+  const off = { on: false, min: 5 };
+  assert.equal(createExtraPatch(null, "normal", off, "se"), null);
+  assert.deepEqual(createExtraPatch(null, "normal", off, "orca"),
+    { priority: "normal", launcher: "orca" });
+  assert.deepEqual(createExtraPatch(2, "high", off, "orca"),
+    { priority: "high", max_workers: 2, launcher: "orca" });
+});
+
 test("the current source names its plan files and last sync", () => {
   assert.equal(sourceLabel({ type: "plan_md", config: { files: ["PLAN.md", "TODO.md"] } }),
     "Plan files (2): PLAN.md, TODO.md");

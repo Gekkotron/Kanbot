@@ -8,6 +8,7 @@ pub mod comment_route;
 pub mod followup;
 pub mod glob;
 pub mod ids;
+pub mod launcher;
 pub mod links;
 pub mod model_id;
 pub mod policy;
