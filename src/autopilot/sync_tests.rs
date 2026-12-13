@@ -345,6 +345,17 @@ fn the_pr_is_found_on_the_branch_the_worker_switched_to() {
 }
 
 #[test]
+fn a_pr_left_on_the_recorded_branch_is_still_found_after_a_switch() {
+    let s = setup();
+    agent_rules(&s, "idle", "done");
+    s.f.fake
+        .on("gh pr list --head fix/renamed", CmdOutput::ok("[]"));
+    pr_on_branch(&s, "fix/renamed", "feat/x");
+    run_sync(&s.f.ctx);
+    assert_eq!(status(&s).unwrap().pr_url.as_deref(), Some(PR));
+}
+
+#[test]
 fn a_detached_head_falls_back_to_the_recorded_branch() {
     let s = setup();
     agent_rules(&s, "idle", "done");

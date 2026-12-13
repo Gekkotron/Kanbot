@@ -184,10 +184,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    is found again.
 5. PR + CI: PR url = first valid (`^https://github\.com/[^/]+/[^/]+/pull/\d+$`) of: worker row
    `pr`; card `links[]` with `type=="pr"`; the agent status `pr_url`; else `gh pr list --head
-   <branch> --json url --limit 1` (cwd=worktree), where `<branch>` is the one checked out in
-   the worktree (`git -C <worktree> rev-parse --abbrev-ref HEAD`, run only when no URL is
-   known: a worker may switch to a branch of its own), else, when git fails or `HEAD` is
-   detached, the row's `branch`; no branch at all, no lookup. If url: `gh pr
+   <branch> --json url --limit 1` (cwd=worktree), first for the branch checked out in the
+   worktree (`git -C <worktree> rev-parse --abbrev-ref HEAD`, run only when no URL is known:
+   a worker may switch to a branch of its own; skipped when git fails or `HEAD` is detached),
+   then, if that found no PR and it differs, for the row's `branch` (the PR may have been
+   opened there before the switch); no branch at all, no lookup. If url: `gh pr
    view <url> --json number,state,statusCheckRollup` -> number, CI state. gh env: `GH_TOKEN`
    from `gh auth token --user <gh_user>` (cached per pass). On any gh error keep the last memo
    values for pr_url/pr_number/ci.

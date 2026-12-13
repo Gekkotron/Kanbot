@@ -150,17 +150,24 @@ pub fn lookup(
     }
 }
 
-/// The branch to look a PR up by: the one checked out in the worktree (a worker may have
-/// switched to a branch of its own), else the recorded `workers.branch` (git failed, or a
-/// detached `HEAD`).
-fn lookup_branch(ctx: &Ctx, w: &Worker) -> Option<String> {
+/// The branches to look a PR up by, in order: the one checked out in the worktree (a worker
+/// may have switched to a branch of its own; skipped when git fails or `HEAD` is detached),
+/// then the recorded `workers.branch` (the PR may have been opened there before the
+/// switch). Empty names and repeats are dropped.
+fn lookup_branches(ctx: &Ctx, w: &Worker) -> Vec<String> {
     let checked_out = w
         .worktree
         .as_deref()
         .filter(|wt| !wt.is_empty())
         .and_then(|wt| git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(wt)).ok())
-        .filter(|b| !b.is_empty() && b != "HEAD");
-    checked_out.or_else(|| w.branch.clone())
+        .filter(|b| b != "HEAD");
+    let mut out: Vec<String> = Vec::new();
+    for b in checked_out.into_iter().chain(w.branch.clone()) {
+        if !b.is_empty() && !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out
 }
 
 /// The PR of a card and its CI: the URL, the number and the state.
@@ -176,13 +183,16 @@ fn pr_and_ci(
         agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
     };
     let worktree = Path::new(w.worktree.as_deref().unwrap_or_default());
-    // git runs only when no PR is known yet
-    let branch = known_pr_url(&src)
-        .is_none()
-        .then(|| lookup_branch(ctx, w))
-        .flatten();
-    let lookup = branch.as_deref().map(|b| (gh, worktree, b));
-    let url = resolve_pr_url(&src, lookup)?;
+    let mut url = known_pr_url(&src);
+    // git and `gh pr list` run only when no PR is known yet; the first branch with a PR wins
+    if url.is_none() {
+        for b in lookup_branches(ctx, w) {
+            url = resolve_pr_url(&src, Some((gh, worktree, &b)))?;
+            if url.is_some() {
+                break;
+            }
+        }
+    }
     let Some(u) = &url else {
         return Ok((None, None, "none".into()));
     };
