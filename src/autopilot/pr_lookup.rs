@@ -7,12 +7,13 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use super::pr::{PrSources, resolve_pr_url};
+use super::pr::{PrSources, known_pr_url, resolve_pr_url};
 use super::{Ctx, es};
 use crate::domain::actor::SYNC_ACTOR;
 use crate::domain::ci::ci_state;
 use crate::domain::time::parse_iso;
 use crate::ext::gh::Gh;
+use crate::ext::git;
 use crate::store::tasks::Task;
 use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
@@ -120,7 +121,7 @@ pub fn lookup(
     if !lookup_due(memo.pr_denied.as_deref(), now) {
         return Ok(last(memo.pr_denied.clone()));
     }
-    match pr_and_ci(gh, w, card) {
+    match pr_and_ci(ctx, gh, w, card) {
         Ok((url, number, ci)) => Ok(Found {
             url,
             number,
@@ -149,8 +150,22 @@ pub fn lookup(
     }
 }
 
+/// The branch to look a PR up by: the one checked out in the worktree (a worker may have
+/// switched to a branch of its own), else the recorded `workers.branch` (git failed, or a
+/// detached `HEAD`).
+fn lookup_branch(ctx: &Ctx, w: &Worker) -> Option<String> {
+    let checked_out = w
+        .worktree
+        .as_deref()
+        .filter(|wt| !wt.is_empty())
+        .and_then(|wt| git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(wt)).ok())
+        .filter(|b| !b.is_empty() && b != "HEAD");
+    checked_out.or_else(|| w.branch.clone())
+}
+
 /// The PR of a card and its CI: the URL, the number and the state.
 fn pr_and_ci(
+    ctx: &Ctx,
     gh: &Gh,
     w: &Worker,
     card: &Task,
@@ -161,7 +176,12 @@ fn pr_and_ci(
         agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
     };
     let worktree = Path::new(w.worktree.as_deref().unwrap_or_default());
-    let lookup = w.branch.as_deref().map(|b| (gh, worktree, b));
+    // git runs only when no PR is known yet
+    let branch = known_pr_url(&src)
+        .is_none()
+        .then(|| lookup_branch(ctx, w))
+        .flatten();
+    let lookup = branch.as_deref().map(|b| (gh, worktree, b));
     let url = resolve_pr_url(&src, lookup)?;
     let Some(u) = &url else {
         return Ok((None, None, "none".into()));
