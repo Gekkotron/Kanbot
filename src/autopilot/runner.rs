@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 use super::config::SYNC_EVERY;
 use super::discover::{blank_problem, project_problem};
 use super::forced::Forced;
-use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, real_path, sync};
+use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, intake, real_path, sync};
 use crate::domain::settings::Settings;
 use crate::live::ws::Hub;
 use crate::store::Store;
@@ -24,6 +24,10 @@ pub const POLL: Duration = Duration::from_millis(500);
 
 /// One kind of pass, ready to run on a worker thread.
 pub type Pass = Arc<dyn Fn() -> PassResult + Send + Sync>;
+
+/// What runs on the sync's schedule while the autopilot is off (`false`) or paused (`true`):
+/// the comment intake, so a person's comment is noted at once (A.1.4).
+pub type OffPass = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Why `POST /api/autopilot/run` did not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +74,8 @@ struct State {
     again: bool,
     /// When the next sync is due; `None`: right away.
     next_sync: Option<Instant>,
+    /// When the next off pass is due, while the autopilot is off or paused.
+    next_off: Option<Instant>,
 }
 
 pub struct Runner {
@@ -77,6 +83,7 @@ pub struct Runner {
     hub: Hub,
     sync_pass: Pass,
     dispatch_pass: Pass,
+    off_pass: OffPass,
     state: Mutex<State>,
     wake: Notify,
     wanted: AtomicBool,
@@ -128,6 +135,26 @@ impl Runner {
             poll,
             Arc::default(),
             Arc::default(),
+            Arc::new(|_| {}),
+        )
+    }
+
+    /// A runner whose sync and dispatcher do nothing, with `off_pass`.
+    #[cfg(test)]
+    fn with_off_pass(store: Store, sync_every: Duration, off_pass: OffPass) -> Arc<Runner> {
+        let idle: Pass = Arc::new(|| PassResult::ok("nothing"));
+        let cfg = Arc::new(AutopilotConfig::for_tests(std::path::Path::new("/data")));
+        Self::build(
+            store,
+            Hub::new(),
+            cfg,
+            idle.clone(),
+            idle,
+            sync_every,
+            POLL,
+            Arc::default(),
+            Arc::default(),
+            off_pass,
         )
     }
 
@@ -142,12 +169,14 @@ impl Runner {
         poll: Duration,
         se_cache: Arc<SeCache>,
         forced: Arc<Forced>,
+        off_pass: OffPass,
     ) -> Arc<Runner> {
         Arc::new(Runner {
             store,
             hub,
             sync_pass,
             dispatch_pass,
+            off_pass,
             state: Mutex::default(),
             wake: Notify::new(),
             wanted: AtomicBool::new(false),
@@ -169,6 +198,8 @@ impl Runner {
         let sync_pass: Pass =
             Arc::new(move || PassResult::classify(s.awake_after(sync::run_sync(&s))));
         let dispatch_pass: Pass = Arc::new(move || d.awake_after(dispatch::run_dispatch(&d)));
+        let o = ctx.clone();
+        let off_pass: OffPass = Arc::new(move |paused| intake::run_while_off(&o, paused));
         Self::build(
             ctx.store.clone(),
             ctx.hub.clone(),
@@ -179,6 +210,7 @@ impl Runner {
             POLL,
             ctx.se_cache.clone(),
             ctx.forced.clone(),
+            off_pass,
         )
     }
 
@@ -278,3 +310,7 @@ pub use hooks::AutopilotHooks;
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "runner_off_tests.rs"]
+mod off_tests;

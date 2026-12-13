@@ -5,7 +5,9 @@
 # cards through the REST API, and captures the pages with headless Chrome. It never opens
 # your own board or database. Nothing outside the demo is touched: autopilot stays off and
 # skips the demo projects, PATH holds only the system directories so `gh` and `se` are not
-# found, and `claude` is a stub that only answers `claude auth status` as logged in.
+# found, and `claude` is a stub that only answers `claude auth status` as logged in. The
+# Agents drawer shot (scripts/shot-agents.mjs, which needs Node 22 or later) also shows
+# made-up workers and Claude usage, put over the demo's GET /api/agents in the page.
 #
 #   scripts/screenshots.sh                     # builds a release binary, then captures
 #   KANBOT_BIN=path/to/kanbot scripts/screenshots.sh
@@ -45,6 +47,7 @@ find_chrome() {
 }
 CHROME_BIN=$(find_chrome)
 [ -n "$CHROME_BIN" ] || die "Chrome not found: set CHROME"
+command -v node >/dev/null 2>&1 || die "node not found: the Agents drawer shot needs Node 22 or later"
 
 if curl -s -o /dev/null "$URL/"; then die "port $DEMO_PORT is busy: set DEMO_PORT"; fi
 
@@ -173,3 +176,5 @@ shot board-dark.png 1920 760 "/p/webshop?theme=dark&profile=standard"
 shot card-detail.png 1600 1000 "/p/webshop/t/$DOUBLE_CHARGE?theme=light&profile=standard"
 shot board-horizon.png 1600 640 "/p/webshop?theme=dark&profile=horizon"
 shot board-cyberpunk.png 1600 640 "/p/webshop?theme=dark&profile=cyberpunk"
+node "$ROOT/scripts/shot-agents.mjs" "$CHROME_BIN" "$URL/p/webshop?theme=light&profile=standard" \
+  "$OUT_DIR/agents-usage.png" 1200 880 "$TMP/chrome-agents" || die "capture of agents-usage.png failed"

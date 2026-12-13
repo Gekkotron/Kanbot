@@ -67,6 +67,14 @@ shown again. Both have a free tier, but Groq's is about 8K tokens per minute, so
 follows the "When Codex, Gemini, Groq or NVIDIA cannot review" setting (a Claude limit still waits, as before): stop and say why, or review with the fixer.
 The Review & merge menu on a card can pick another reviewer for one run.
 
+**Pacing on your Claude usage.** The Agents panel shows your Claude subscription usage, read
+with Claude Code's own login: one meter for the 5-hour window and one for the week, each with
+its forecast at the reset, and a chart of the 5-hour readings against an even pace. New
+workers and reviews wait once a window reaches its hold (90 % and 98 % by default), and the
+forecast caps how many agents run so the usage lasts until the reset; running agents are
+never stopped. With **Auto agents** on, the forecast also raises the number of agents when
+there is room.
+
 ## Screenshots
 
 <table>
@@ -86,10 +94,17 @@ The Review & merge menu on a card can pick another reviewer for one run.
     <td align="center"><b>Horizon</b> style</td>
     <td align="center"><b>Cyberpunk</b> style</td>
   </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/img/agents-usage.png" width="70%" alt="The Agents panel: 5-hour and weekly Claude usage meters with their forecast at the reset, a chart of the 5-hour readings against an even pace, the pacing line, the running workers and a queued review" /></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><b>Agents panel</b>: Claude usage now and at the reset, the 5-hour chart, and what runs</td>
+  </tr>
 </table>
 
 The screenshots show made-up data. `scripts/screenshots.sh` rebuilds them from a demo board
-on a throwaway database (it needs Chrome or Chromium).
+on a throwaway database (it needs Chrome or Chromium, and Node 22 or later for the
+Agents panel).
 
 ## Status
 

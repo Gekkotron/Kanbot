@@ -1,0 +1,94 @@
+# Orca as a worker launcher (T-610)
+
+## Intent
+
+The autopilot starts, watches, wakes and cleans up its workers through super.engineering
+(`se`). [Orca](https://orca.dev) (stablyai/orca, MIT, Electron, macOS, Windows and Linux) does
+the same job: coding agents in git worktrees, driven by an `orca` CLI with `--json` output.
+The user wants Kanbot to drive workers in Orca as well.
+
+## Decisions (from the card)
+
+- **Scope:** a full second launcher. For a project bound to Orca, the autopilot starts, syncs,
+  wakes and cleans up workers through Orca, the way it does through `se` today.
+- **Choice:** per project. super.engineering stays the default. Existing projects and
+  databases keep today's behavior.
+- **Phasing:** the first PR extracts a launcher abstraction and changes no behavior. The Orca
+  backend comes in follow-up cards, written test-first against fakes of the documented CLI.
+
+## Goals
+
+1. Projects bound to super.engineering (all of them by default) see no change: the same
+   command lines, messages, timeouts and retries.
+2. The autopilot calls one `Launcher` trait (`src/ext/launcher.rs`) and no longer reads `se`
+   JSON itself. Each backend turns its own answers into the shared types (`Inventory`,
+   `WorktreeItem`, `Agent`).
+3. An Orca backend implements the same trait. A project's `launcher` setting picks the
+   backend.
+
+## Non-goals
+
+- No HTTP or socket client for Orca. Its CLI is the documented interface, and the CLI runs
+  through `src/ext` (`Cmd`) like every other external program.
+- No Orca orchestration features (`orca orchestration …`, which is experimental). Kanbot stays
+  the orchestrator.
+- No Windows support for the autopilot (docs/ARCHITECTURE.md, non-goals), even though Orca runs
+  there.
+
+## The trait (PR 1)
+
+`Launcher` covers exactly what the autopilot asks of `se` today:
+
+| Operation | super.engineering | Orca (follow-up, from the docs) |
+|---|---|---|
+| `probe`, `still_down` | `se agents list --worktree <root>` | `orca status --json` |
+| `inventory` (projects, primary checkouts, worktrees) | `se workspace list --json` | `orca worktree list --json` plus the repo list (not documented yet) |
+| `worktree_create` (blank) | `se worktree create … --background` | `orca worktree create --repo id:<r> --name <n> --branch <n> --setup skip --json` |
+| `launch` (agent with the brief) | `se layout run tabs … --prompt` | `orca agent launch --agent claude [--model] --prompt … --json` in that worktree |
+| `agents`, `agent` | `se agents list` | `orca agent list --json` |
+| `last_text` | `se agent read --last 1` | `orca agent read orca_session_id:<id> --limit 1 --json` |
+| `send` | `se agent send` | `orca agent send orca_session_id:<id> <text> --json` (chat agents only; `false` for a terminal agent, so the caller relaunches, as it already does when the workspace is gone) |
+| `worktree_delete[_force]` | `se worktree delete <id> [--force]` | `orca worktree rm --worktree id:<id> [--force] --json` |
+| `worktree_close` | `se worktree close <id>` | `orca terminal close --worktree id:<id> --all --json` (the CLI cannot sleep a workspace) |
+| `worktree_open` | `se worktree open <path>` | nothing to do: Orca keeps the worktree registered |
+
+The shared types:
+
+- `Inventory`: the primary checkouts (path → project id), the per-project metadata
+  (`ProjectMeta`: workspace id, `blank_worktree_creation`), the worktree items for the
+  cleanup, and a lookup of a worktree by project and name.
+- `WorktreeItem`: id, project id, path, worktree name, branch, whether it is the primary
+  checkout, the uncommitted and unpushed counts, and the PR state. The cleanup decisions
+  (`cleanup::decide`, `find_item`, `is_clean`) read these fields instead of raw JSON.
+- `Agent`: the former `SeAgent` (state, target id, provider, label).
+- `Created`: the worktree path and agent target a create or launch answer gives.
+
+The error texts stay the backend's own (`se worktree create failed (3): …`). The
+classifiers (`is_refusal`, `is_transient`, `is_unreachable`, `is_timeout`) read those texts.
+An Orca backend must write its errors so the same classifiers work, or the trait grows a
+classifier per backend; the Orca card decides which.
+
+`Ctx::launcher()` returns the backend. In PR 1 it is always `Se`.
+
+## Follow-up cards
+
+1. **Per-project launcher setting.** A `launcher` column on `projects` (`se` by default,
+   `orca`), added by an idempotent migration, plus the REST field, the project settings UI
+   and BEHAVIOR.md. `KANBAN_ORCA_BIN` (default `orca` on the tool `PATH`; `orca-ide` on Linux).
+2. **Orca backend.** `src/ext/orca.rs` implements `Launcher`, test-first with `FakeCmd`
+   answers taken from the documented CLI, and from a real Orca once the human allows
+   installing it. It settles the open points below.
+3. **Per-project routing.** `Ctx::launcher(project)`. The dispatcher reads one inventory per
+   launcher in use, the sync probes each launcher that has workers, and the messages name the
+   launcher (`skip: Orca not reachable (…)`).
+
+## Open points for the Orca backend
+
+- The JSON schemas of `orca worktree list`, `orca worktree create`, `orca agent list` and
+  `orca agent launch` are not documented. They must be captured from a running Orca.
+- How a repo's id is found from its path (`--repo id:<repoId>`): the repo listing command is
+  not in the CLI reference.
+- `orca agent send` refuses terminal agents. If Claude Code runs as a terminal agent in Orca,
+  a comment wake becomes a relaunch in the same worktree. That needs the running agent
+  stopped first, or two workers would share the worktree.
+- Whether `orca agent launch` takes a worktree selector or only works on the active one.

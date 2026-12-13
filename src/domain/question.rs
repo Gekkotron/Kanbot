@@ -31,6 +31,8 @@ pub fn asked_comment(question: &str) -> String {
 pub struct Pending {
     pub question: String,
     pub answer: Option<String>,
+    /// The history ids of the comments that make up `answer` (empty without one).
+    pub answer_ids: Vec<i64>,
 }
 
 /// The card's last question since `since` (the worker row's start) that was neither handed
@@ -61,8 +63,15 @@ pub fn pending_question(history: &[HistoryRow], since: &str) -> Option<Pending> 
         .strip_suffix(ASKED_SUFFIX)
         .unwrap_or(&body[ASKED_PREFIX.len()..])
         .to_string();
-    let answer = relay_text(history, Some(&asked.ts), &[]).map(|(t, _)| t);
-    Some(Pending { question, answer })
+    let (answer, answer_ids) = match relay_text(history, Some(&asked.ts), &[]) {
+        Some((text, ids)) => (Some(text), ids),
+        None => (None, Vec::new()),
+    };
+    Some(Pending {
+        question,
+        answer,
+        answer_ids,
+    })
 }
 /// Prefix of the human's comments sent to an idle or stopped worker.
 pub const MESSAGE_PREFIX: &str = "Message from the human (via the board): ";

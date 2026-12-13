@@ -1,0 +1,96 @@
+//! What the dispatcher reads before it starts anything: why starts wait (the machine load,
+//! the Claude usage) and the paced worker total (docs/BEHAVIOR.md, A.1.8).
+
+use super::Ctx;
+use super::caps::Caps;
+use super::discover::ProjectInfo;
+use super::start;
+use crate::domain::settings::Settings;
+use crate::store::command_ops;
+
+/// The queued reviews' share of a paced cap: how many come before new workers, and the
+/// workers' total the run would have had without them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ReviewShare {
+    pub queued: i64,
+    pub total_without: i64,
+}
+
+impl ReviewShare {
+    /// Whether this share is what refused a claim on `project`: the same check with the
+    /// total it had without the queued reviews would have let it through (T-616). Running
+    /// workers that fill the cap anyway, a full project, or a slot held for a high-priority
+    /// project at that total are not the reviews' doing.
+    pub fn refused(&self, ctx: &Ctx, caps: &Caps, high: &[String], project: &ProjectInfo) -> bool {
+        if self.queued == 0 {
+            return false;
+        }
+        let without = Caps {
+            total: self.total_without,
+            ..*caps
+        };
+        ctx.store
+            .read(|c| start::refusal(c, &without, high, project))
+            .is_ok_and(|r| r.is_none())
+    }
+
+    /// [`Self::refused`] for any of `projects`: a board-cap refusal ends the run, so the
+    /// reviews are named when their share kept any project still in the queue waiting.
+    pub fn refused_any<'a>(
+        &self,
+        ctx: &Ctx,
+        caps: &Caps,
+        high: &[String],
+        projects: impl IntoIterator<Item = &'a ProjectInfo>,
+    ) -> bool {
+        projects
+            .into_iter()
+            .any(|p| self.refused(ctx, caps, high, p))
+    }
+}
+
+/// Reviews now: (running, queued ones that could start now); none when the store cannot
+/// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
+/// limit cannot take a slot yet and holds none.
+fn reviews(ctx: &Ctx, max_reviewers: i64) -> (i64, i64) {
+    let jobs = ctx
+        .store
+        .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
+        .unwrap_or_default();
+    let running = jobs.iter().filter(|j| j.running).count() as i64;
+    let queued = jobs.len() as i64 - running;
+    (running, queued.min((max_reviewers - running).max(0)))
+}
+
+/// Why starts wait, if they do (the machine overloaded: crate::load; the Claude usage:
+/// crate::usage), and the usage forecast's lower worker total, which `caps` takes. Only forced
+/// starts go while a hold lasts.
+pub(super) fn hold_and_pace(
+    ctx: &Ctx,
+    settings: &Settings,
+    caps: &mut Caps,
+) -> (Option<String>, Option<String>, ReviewShare) {
+    let hold = ctx
+        .load
+        .check(settings)
+        .map(|h| h.text())
+        .or_else(|| ctx.usage.hold(settings));
+    // A hold starts nothing, so a lower cap would only add noise to its line.
+    let pace = ctx
+        .usage
+        .cap(settings, settings.agent_ceiling())
+        .filter(|_| hold.is_none());
+    // The cap counts workers and reviews: the running reviews take their share, and the
+    // queued ones that can start now come first, since a review finishes a card and a
+    // worker starts one (T-603).
+    let mut share = ReviewShare::default();
+    if let Some(p) = &pace {
+        let (running, queued) = reviews(ctx, settings.max_reviewers);
+        share = ReviewShare {
+            queued,
+            total_without: (p.cap - running).max(0),
+        };
+        caps.total = (p.cap - running - queued).max(0);
+    }
+    (hold, pace.map(|p| p.text), share)
+}

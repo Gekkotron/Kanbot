@@ -26,6 +26,7 @@ pub mod meta;
 mod migrate;
 pub mod phone;
 pub mod projects;
+pub mod recovery;
 pub mod review_usage;
 pub mod settings;
 pub mod slots;

@@ -22,12 +22,9 @@ impl Run<'_> {
     }
 
     /// After a merge: file the open findings as a follow-up card, at most one per PR. A
-    /// failure is a comment; the merge stands.
+    /// failure is a comment; the merge stands. The count is that of the findings the board
+    /// files (`FollowUp::filed`: a blank summary is left out); none of them, nothing to file.
     pub(super) fn file_open_findings(&self, number: i64) {
-        let n = self.open_findings.len();
-        if n == 0 {
-            return;
-        }
         let req = FollowUp {
             pr_url: self.url.clone(),
             findings: self
@@ -41,6 +38,10 @@ impl Run<'_> {
                 })
                 .collect(),
         };
+        let n = req.filed().findings.len();
+        if n == 0 {
+            return;
+        }
         match self.t.board.followup(&self.task_id, &req) {
             Ok((card, true)) => {
                 let what = if n == 1 { "finding" } else { "findings" };

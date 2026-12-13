@@ -81,3 +81,21 @@ fn a_v14_database_from_an_older_kanbot_gains_the_stats_indexes() {
     );
     assert_eq!(store.read(schema_version).unwrap(), 14);
 }
+
+#[test]
+fn a_v14_database_gains_the_recovery_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    {
+        let store = Store::open_with(&path, OpenMode::Create, &DefaultProject::default()).unwrap();
+        assert!(cols(&store, "recovery").contains("episode"));
+    }
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE recovery").unwrap();
+    }
+    let store = open(&path);
+    assert!(cols(&store, "recovery").contains("next_at"));
+    let version = store.read(schema_version).unwrap();
+    assert_eq!(version, 14);
+}

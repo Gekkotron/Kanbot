@@ -34,6 +34,9 @@ const LOAD: &str = "Kanbot holds new workers and reviews above a load limit and 
 /// T-523: new work waits while the Claude usage is over a limit.
 const USAGE: &str = "Kanbot reads the Claude usage, shows it and holds or slows new work on it";
 
+/// T-623: the usage forecast may set the number of agents, up to a ceiling of its own.
+const AUTO_AGENTS: &str = "Kanbot can let the usage forecast set the number of agents";
+
 /// T-546: a project can top its Approved column up from agent-ready Backlog cards.
 const REFILL: &str = "Kanbot projects carry the auto-refill switch and its minimum (A.1.8)";
 
@@ -195,6 +198,16 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "rest/settings.json",
         path: "$.body.usage_pace",
         reason: USAGE,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.auto_agents",
+        reason: AUTO_AGENTS,
+    },
+    Allow {
+        fixture: "rest/settings.json",
+        path: "$.body.auto_agents_max",
+        reason: AUTO_AGENTS,
     },
     Allow {
         fixture: "rest/settings.json",

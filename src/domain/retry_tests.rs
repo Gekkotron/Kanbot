@@ -42,6 +42,16 @@ fn usage_limit_waits_for_the_reset() {
 }
 
 #[test]
+fn a_reset_of_the_next_window_is_ignored() {
+    let class = Class::UsageLimit { resets_at: None };
+    let next_window = t0() + TimeDelta::hours(6);
+    assert_eq!(
+        next_try_at(class, 1, t0(), Some(next_window)),
+        t0() + TimeDelta::minutes(5)
+    );
+}
+
+#[test]
 fn usage_limit_falls_back_in_order() {
     let text_reset = t0() + TimeDelta::hours(1);
     let class = Class::UsageLimit {

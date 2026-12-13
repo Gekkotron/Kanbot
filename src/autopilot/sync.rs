@@ -4,31 +4,24 @@
 
 use super::plan::{Actions, Snapshot, StatusPut, plan_card, record_push, worker_state};
 use super::relay::{self, Answer};
-use super::{Ctx, cleanup_run, es, pr_lookup, release, reopen};
+use super::sync_recovery::{after_send, apply_stop, fill};
+use super::sync_util::{clip, notify};
+use super::{Ctx, cleanup_run, es, intake, pr_lookup, release, reopen};
 use crate::domain::actor::SYNC_ACTOR;
+use crate::domain::comment_route::Autopilot;
 use crate::domain::question::extract_question;
 use crate::domain::time::now_iso;
 use crate::domain::worker::WorkerState;
 use crate::ext::gh::Gh;
-use crate::ext::se::{Se, is_unreachable};
+use crate::ext::launcher::Launcher;
+use crate::ext::se::is_unreachable;
 use crate::store::agent_status::{self, NewAgentStatus};
 use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
 use crate::store::{StoreError, history, projects, task_ops, tasks, worker_ops};
 
-/// Rows of history read when a worker waits (asks a question or is idle).
-const HISTORY_ROWS: usize = 100;
 /// Characters of the first card error kept in the pass message.
 const FIRST_ERROR_CHARS: usize = 200;
-
-/// `text` on one line, cut to `max` characters (with `…` when cut).
-fn clip(text: &str, max: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(max) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line,
-    }
-}
 
 /// Post a comment as the sync.
 pub(super) fn post_comment(ctx: &Ctx, task_id: &str, text: &str) -> Result<(), String> {
@@ -70,18 +63,6 @@ fn put_status(ctx: &Ctx, task_id: &str, put: &StatusPut) -> Result<(), String> {
     Ok(())
 }
 
-/// A best-effort desktop notification.
-fn notify(ctx: &Ctx, msg: &str) {
-    let script = format!("display notification \"{msg}\" with title \"Kanban\"");
-    let spec = crate::ext::CmdSpec::new("osascript")
-        .args(["-e", &script])
-        .env("PATH", ctx.cfg.tool_path())
-        .timeout(crate::ext::se::AGENT_TIMEOUT);
-    if let Err(e) = ctx.cmd.run(&spec) {
-        tracing::debug!("sync: notify failed: {e}");
-    }
-}
-
 /// What one tracked card's sync did.
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
@@ -96,7 +77,7 @@ enum Outcome {
 /// this pass.
 fn process_card(
     ctx: &Ctx,
-    se: &Se,
+    se: &dyn Launcher,
     gh: &Gh,
     w: &Worker,
     now: &str,
@@ -135,13 +116,15 @@ fn process_card(
         pr_url: None,
         pr_number: None,
         ci: "none".into(),
-        history: Vec::new(),
+        pending: Vec::new(),
         last_text: None,
         running: w.state == WorkerState::Running,
+        moved_at: card.moved_at.clone(),
+        ..Snapshot::default()
     };
     if closed {
         let acts = plan_card(&snap, &memo, now);
-        finish_closed(ctx, &acts, &w.task_id)?;
+        finish_closed(ctx, &acts, &memo, &w.task_id)?;
         return Ok(Outcome::Synced);
     }
 
@@ -181,15 +164,16 @@ fn process_card(
     let found = pr_lookup::lookup(ctx, gh, w, &card, &memo, now)?;
     let (pr_url, pr_number, ci) = (found.url, found.number, found.ci);
     snap.state = state;
+    fill(ctx, &mut snap)?;
     snap.question = question.clone();
     snap.pr_url = pr_url.clone();
     snap.pr_number = pr_number;
     snap.ci = ci.clone();
     snap.last_text = text;
-    if matches!(state, "question" | "idle") {
-        snap.history = ctx
+    if matches!(state, "question" | "idle") && !memo.waiting.is_empty() {
+        snap.pending = ctx
             .store
-            .read(|c| history::for_task(c, &w.task_id, Some(HISTORY_ROWS)))
+            .read(|c| history::human_comments_in(c, &w.task_id, &memo.waiting))
             .map_err(es)?;
     }
     let mut acts = plan_card(&snap, &memo, now);
@@ -201,6 +185,7 @@ fn process_card(
         ctx,
         se,
         w,
+        &memo,
         target.as_deref(),
         target_id.as_deref(),
         question.as_deref(),
@@ -220,7 +205,7 @@ fn mark_gone(ctx: &Ctx, w: &Worker, gone: bool, now: &str) -> Result<(), String>
         .map_err(es)
 }
 
-fn finish_closed(ctx: &Ctx, acts: &Actions, task_id: &str) -> Result<(), String> {
+fn finish_closed(ctx: &Ctx, acts: &Actions, base: &SyncMemo, task_id: &str) -> Result<(), String> {
     if acts.delete {
         ctx.store
             .write(|tx| agent_status::clear(tx, task_id).map(|_| ()))
@@ -228,17 +213,19 @@ fn finish_closed(ctx: &Ctx, acts: &Actions, task_id: &str) -> Result<(), String>
         ctx.publish_agent(task_id);
     }
     ctx.store
-        .write(|tx| worker_sync::put(tx, &acts.memo))
+        .write(|tx| worker_sync::put_merged(tx, base, &acts.memo))
         .map_err(es)
 }
 
 /// Do the plan in order. Irreversible steps checkpoint the memo, so a later failure cannot
-/// repeat them; the final memo is saved only when everything worked.
+/// repeat them; the final memo is saved only when everything worked, merged with the
+/// comments a comment wake or the intake changed since `base` was read (T-612).
 #[allow(clippy::too_many_arguments)]
 fn execute(
     ctx: &Ctx,
-    se: &Se,
+    se: &dyn Launcher,
     w: &Worker,
+    base: &SyncMemo,
     stored_target: Option<&str>,
     target_id: Option<&str>,
     question: Option<&str>,
@@ -261,9 +248,10 @@ fn execute(
         })
         .map_err(es)?;
     }
+    let mut delivered = false;
     if let Some(send) = &acts.send {
         let tid = target_id.ok_or("no agent id to send to")?;
-        let delivered = relay::deliver(
+        delivered = relay::deliver(
             ctx,
             se,
             &Answer {
@@ -277,24 +265,33 @@ fn execute(
                 memo: &acts.memo,
             },
         )?;
+        after_send(ctx, &w.task_id, send, delivered)?;
         if delivered && let Some(put) = &acts.sent {
             put_status(ctx, &w.task_id, put)?;
             record_push(&mut memo, put, now);
             memo.last_state = Some(put.state.clone());
         }
+        if !delivered && send.message {
+            // The worker moved on: the comments wait for its next idle, never dropped.
+            memo.relayed.retain(|id| !send.ids.contains(id));
+            memo.waiting.extend(&send.ids);
+            memo.waiting.sort_unstable();
+            memo.delivered = false;
+        }
     }
+    apply_stop(ctx, &w.task_id, acts, delivered)?;
     if let Some(msg) = &acts.notify {
         notify(ctx, msg);
     }
     ctx.store
-        .write(|tx| worker_sync::put(tx, &memo))
+        .write(|tx| worker_sync::put_merged(tx, base, &memo))
         .map_err(es)
 }
 
 /// Whether `se` and the board answer at all.
 fn preflight(ctx: &Ctx) -> Result<(), String> {
     ctx.store.read(|c| projects::list(c, false)).map_err(es)?;
-    ctx.se().probe(&ctx.cfg.root)
+    ctx.launcher().probe(&ctx.cfg.root)
 }
 
 /// One full sync pass; the message for the status line. Never fails: problems become
@@ -302,6 +299,10 @@ fn preflight(ctx: &Ctx) -> Result<(), String> {
 pub fn run_sync(ctx: &Ctx) -> String {
     if let Err(e) = preflight(ctx) {
         return format!("skip: board or super.engineering not reachable ({e})");
+    }
+    // The comment intake (A.1.3 step 2): this pass already relays the new comments.
+    if let Err(e) = intake::run_intake(ctx, Autopilot::On) {
+        tracing::warn!("sync: comment intake failed: {e}");
     }
     let now = now_iso();
     // Before the cards are read, so this pass already relays to a re-opened worker.
@@ -313,7 +314,7 @@ pub fn run_sync(ctx: &Ctx) -> String {
         Ok(t) => t,
         Err(e) => return format!("error: {e}"),
     };
-    let se = ctx.se();
+    let se = ctx.launcher();
     let gh = ctx.gh();
     let mut synced = 0;
     let mut failed: Vec<(&str, String)> = Vec::new();
@@ -323,7 +324,7 @@ pub fn run_sync(ctx: &Ctx) -> String {
     let mut down: Option<String> = None;
     let mut skipped: Vec<&str> = Vec::new();
     for w in &tracked {
-        match process_card(ctx, &se, &gh, w, &now, down.is_none()) {
+        match process_card(ctx, &*se, &gh, w, &now, down.is_none()) {
             Ok(Outcome::Synced) => synced += 1,
             Ok(Outcome::Untouched) => {}
             Ok(Outcome::Deferred) => skipped.push(&w.task_id),
@@ -405,3 +406,7 @@ mod denied_tests;
 #[cfg(test)]
 #[path = "sync_outage_tests.rs"]
 mod outage_tests;
+
+#[cfg(test)]
+#[path = "sync_stop_tests.rs"]
+mod stop_tests;

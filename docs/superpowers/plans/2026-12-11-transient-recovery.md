@@ -96,7 +96,7 @@ Each PR branches from the latest `origin/main`: `feat/transient-<n>-<slug>`.
    - `bad_request`: a status 400 in the same style, `invalid_request_error|prompt is too long`;
    - `content_filter`: `content filtering policy|violate our usage policy`;
    - `merge_conflict`: `merge conflict|conflict \(content\)|not mergeable`;
-   - `test_failure`: `test result: failed|tests? failed|could not compile|error\[e\d{4}\]|compilation failed`.
+   - `test_failure`: `\btest result: failed|\btests? failed|could not compile|error\[e\d{4}\]|compilation failed`.
 2. **Then the first match, in this order:**
    - `UsageLimit`:
      - kind `rate_limit`: `\b429\b|too many requests|rate[ _]limit(ed)?[ _](error|exceeded)|rate limit exceeded`;
@@ -231,7 +231,7 @@ The comment texts follow Decision 7.
 
 `plan()` changes:
 - When `block_class` is recoverable, `done >= MAX_RETRIES` no longer gives up: it retries.
-- Before a `Retry` of a recoverable episode with `done >= 1`, if no comment starting with `↻ still failing` or `review: retrying` by `agent:review` exists in the last 6 h, and the episode's first block is ≥ 6 h old, the first sweep posts the note (`Plan::Note`), and the same sweep then goes on to the retry.
+- Before a `Retry` of a recoverable episode with `done >= 1`, if no comment starting with `↻ still failing` by `agent:review` exists in the last 6 h (the hourly retry comments must not count, or the note never fires), and the episode's first block is ≥ 6 h old, the first sweep posts the note (`Plan::Note`), and the same sweep then goes on to the retry.
 
 Keep the `transient_block` candidate list as it is. Only the cap depends on the class.
 

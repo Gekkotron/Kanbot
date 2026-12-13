@@ -58,7 +58,9 @@ compatibility surface (commands, constants, JSON shapes, message texts), see
 - **License:** MIT. See `LICENSE`.
 - **External tools** (`se`, `gh`, `git`, `claude`) are called as subprocesses, never linked,
   and always go through one `Cmd` trait so that tests can fake them. Nothing else spawns
-  processes.
+  processes. The autopilot reaches the app that runs its workers only through the
+  `Launcher` trait (`src/ext/launcher.rs`); super.engineering is its one backend so far
+  (Orca is planned: docs/superpowers/specs/2026-12-11-orca-launcher-design.md).
 - No Docker anywhere, and CI runs no emulators.
 
 ## What is not included
@@ -141,6 +143,7 @@ src/
     glob.rs               sensitive-file globs of the auto-merge gate
     policy.rs             guard rails for AI agents, whatever the transport
     question.rs           QUESTION FOR HUMAN and the relayed answer
+    comment_route.rs      where a person's comment goes, and the texts that say so
     stopped.rs            API error stops, transient kinds
     transient.rs          one classifier of failure text: network, API outage, usage limit, permanent
     retry.rs              retry count and delays
@@ -241,6 +244,7 @@ src/
     pr.rs                 the one pr_url resolver
     pr_lookup.rs          the sync's PR + CI lookup, hourly on a repo the account cannot see
                           (the denial record the merged-PR sweep shares)
+    intake.rs             routes each new human comment once: queued, or noted
     relay.rs              answers, comments or a resume to a waiting worker
     release.rs            auto-release of finished workers
     reopen.rs             a released worker back when its card returns to work
@@ -254,6 +258,8 @@ src/
     caps.rs               caps, pick order, hold rule
     refill.rs             auto-refill: agent-ready Backlog cards up to Approved
     forced.rs             forced start requests
+    wake.rs               comment wakes: a released worker back, or a new one, for a comment
+    wake_deliver.rs       the comment to the woken worker (send, or a new session)
     start.rs              claim, brief, create
     launch.rs             the two-step worker start
     model.rs              the worker's model from the card's size
@@ -309,7 +315,9 @@ src/
     cmd.rs                `Cmd` trait + real impl
     no_secrets.rs         a `Cmd` whose children never inherit `GH_TOKEN` or a chat API key
     fake.rs               scripted `Cmd` for tests
+    launcher.rs           `Launcher`: the app that runs the workers, and its types
     se.rs                 `se`: typed calls
+    se_launcher.rs        super.engineering as a `Launcher`
     se_agent.rs           which of a worktree's agents is the worker
     se_workspace.rs       readers of `se workspace list --json`
     gh.rs                 `gh` for the autopilot
@@ -415,8 +423,9 @@ Additive only.
   One row **per start**: a card started again gets a new row, and its current worker is its
   newest row. Stats count every row, so restarted cards are counted correctly.
 - `worker_sync`: `task_id` PK, `pushed`, `pushed_at`, `q_key`, `q_at`, `relayed` (JSON
-  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`. This is the
-  per-card sync memo.
+  array), `delivered`, `last_state`, `pr_url`, `pr_number`, `ci`, `resumed`, `pr_denied`,
+  `waiting` (JSON array: human comments not yet handed to a worker), `waiting_note`. This is
+  the per-card sync memo. The `meta` key `comment_cursor` is where the comment intake stopped.
 - `review_usage` (Kanbot, added to v14 later, `CREATE TABLE IF NOT EXISTS`): one row per
   claude call of the review runner: `id` INTEGER PK, `task_id` FK cascade (indexed), `ts`
   (indexed), `kind` (review|fix|merge), `round`, `model`, `input_tokens`, `output_tokens`,
@@ -485,8 +494,10 @@ one is active, it runs once more after it.
    The usage gate also keeps its readings in memory and forecasts the burn rate
    (`domain/usage_forecast.rs`): the agent cap it derives (workers + reviews that fit in the
    budget left before the reset, one step per read) lowers the total cap of the run, and the
-   review queue waits while it is full. Otherwise skip the rest of that project, or stop at
-   the total cap.
+   review queue waits while it is full. With the optional auto agents (`auto_agents`,
+   `Settings::agent_ceiling` / `agent_start` / `project_default_cap`) the same cap may also
+   rise, up to `auto_agents_max`, and the board's per-project default no longer limits it.
+   Otherwise skip the rest of that project, or stop at the total cap.
    Cards a person forced with `POST /api/tasks/{id}/start` (the **Start now** button) go
    first and skip the caps, the hold rule and the back-off; the requests live in memory in
    `autopilot/forced.rs` (BEHAVIOR.md, A.1.8, forced start).
@@ -552,6 +563,12 @@ one is active, it runs once more after it.
 
 Worker questions go to the card (relay in BEHAVIOR.md, A.1.4). Nothing answers them except
 the person who owns the board.
+
+A person's comment always reaches a worker (BEHAVIOR.md, A.1.4 and A.1.8, comment wakes): the
+sync's intake queues it on the card's memo; the relay hands it to a running worker at its next
+idle; the dispatcher wakes a released worker in its worktree (moving the card back to In
+progress) or starts a new one whose brief holds the comments, within the caps and holds.
+Cards in Backlog, Done, Cancelled, archived or excluded get a note instead.
 
 **Writes and status:**
 - Dispatcher writes use the actor `autopilot`; sync writes use `agent:kanban-sync`.

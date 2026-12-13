@@ -1,6 +1,14 @@
-//! The worker brief: `templates/worker-brief.md` filled from the card, its project and the
-//! repo's target branch (docs/BEHAVIOR.md, A.1.8). The identity parts come from the
-//! environment; without a git name and email the commit-identity line is left out.
+//! The worker brief: `templates/worker-brief.md` filled from the card, its project, its
+//! human comments and the repo's target branch (docs/BEHAVIOR.md, A.1.8). The identity
+//! parts come from the environment; without a git name and email the commit-identity line
+//! is left out.
+
+use std::path::PathBuf;
+
+use super::discover::ProjectInfo;
+use super::{Ctx, es};
+use crate::domain::comment_route::{BRIEF_COMMENTS_CHARS, brief_comments};
+use crate::store::{history, tasks};
 
 const TEMPLATE: &str = include_str!("../../templates/worker-brief.md");
 
@@ -27,10 +35,12 @@ pub struct BriefInput<'a> {
     pub git_email: Option<&'a str>,
     pub coauthor: &'a str,
     pub gh_user: Option<&'a str>,
+    /// The card's human comments, oldest first; the brief carries the newest ones.
+    pub comments: &'a [String],
 }
 
 /// Placeholders whose line is dropped when they render empty.
-const OPTIONAL: [&str; 3] = ["goal_line", "images_line", "identity_line"];
+const OPTIONAL: [&str; 4] = ["goal_line", "images_line", "comments_line", "identity_line"];
 
 fn value(input: &BriefInput, key: &str) -> String {
     match key {
@@ -62,6 +72,7 @@ fn value(input: &BriefInput, key: &str) -> String {
             "Images (open each with your Read tool):\n{}",
             input.images.join("\n")
         ),
+        "comments_line" => comments_block(input),
         "identity_line" => match (input.git_name, input.git_email) {
             (Some(name), Some(email)) => format!(
                 "   Commit as {name} <{email}>: `git -c user.name={name} -c user.email={email} commit`."
@@ -74,6 +85,29 @@ fn value(input: &BriefInput, key: &str) -> String {
             .unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// The human comments of the card: the newest in full while they fit
+/// [`BRIEF_COMMENTS_CHARS`], and where to read the rest. Empty without comments.
+fn comments_block(input: &BriefInput) -> String {
+    if input.comments.is_empty() {
+        return String::new();
+    }
+    let (kept, left_out) = brief_comments(input.comments, BRIEF_COMMENTS_CHARS);
+    let mut out = format!(
+        "Comments from the human on this card, oldest first (read the whole history with the \
+         `kanban_get` MCP tool or GET {}/api/tasks/{}):",
+        input.board_url, input.card_id
+    );
+    if left_out > 0 {
+        out.push_str(&format!("\n({left_out} older comment(s) not shown)"));
+    }
+    for text in kept {
+        out.push_str("\n---\n");
+        out.push_str(text.trim_end());
+    }
+    out.push_str("\n---");
+    out
 }
 
 /// Replace every `{{name}}` of `template` in one pass (values are never scanned again), and
@@ -112,6 +146,43 @@ pub fn render(input: &BriefInput) -> String {
     fill(TEMPLATE, input)
 }
 
+/// Write the brief to `<data dir>/briefs/<card>.md`.
+pub fn write(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<PathBuf, String> {
+    let images: Vec<String> = card.attachments.iter().map(|a| a.path.clone()).collect();
+    let comments: Vec<String> = ctx
+        .store
+        .read(|c| history::human_comments(c, &card.id))
+        .map_err(es)?
+        .into_iter()
+        .filter_map(|r| r.comment)
+        .collect();
+    let cfg = &ctx.cfg;
+    let text = render(&BriefInput {
+        card_id: &card.id,
+        project_name: &project.name,
+        board_url: &cfg.board_url,
+        board_id: &project.id,
+        goal: &project.goal,
+        title: &card.title,
+        priority: &card.priority,
+        size: &card.size,
+        description: &card.description,
+        acceptance: &card.acceptance,
+        images: &images,
+        target: &project.target,
+        git_name: cfg.git_name.as_deref(),
+        git_email: cfg.git_email.as_deref(),
+        coauthor: &cfg.coauthor,
+        gh_user: cfg.gh_user.as_deref(),
+        comments: &comments,
+    });
+    let dir = cfg.data_dir.join("briefs");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot write the brief: {e}"))?;
+    let file = dir.join(format!("{}.md", card.id));
+    std::fs::write(&file, text).map_err(|e| format!("cannot write the brief: {e}"))?;
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +205,7 @@ mod tests {
             git_email: Some("bot@example.test"),
             coauthor: "Claude <noreply@anthropic.com>",
             gh_user: Some("bot"),
+            comments: &[],
         }
     }
 
@@ -207,6 +279,34 @@ mod tests {
         assert!(b.contains("Acceptance:\nnone given: define it in your plan\n"));
         // the dropped optional lines leave no blank line behind
         assert!(b.contains("`demo`).\nWork only in this worktree"), "{b}");
+    }
+
+    #[test]
+    fn the_human_comments_come_after_the_acceptance_with_the_history_pointer() {
+        let comments = vec![
+            "first".to_string(),
+            "new test results: 3 fail\n".to_string(),
+        ];
+        let mut i = input(&[]);
+        i.comments = &comments;
+        let b = render(&i);
+        assert!(b.contains(
+            "Acceptance:\nIt works.\nComments from the human on this card, oldest first (read the \
+             whole history with the `kanban_get` MCP tool or GET http://127.0.0.1:7777/api/tasks/T-012):\n\
+             ---\nfirst\n---\nnew test results: 3 fail\n---\n\n"
+        ), "{b}");
+        let many: Vec<String> = (0..4).map(|n| format!("{n}").repeat(2000)).collect();
+        i.comments = &many;
+        let b = render(&i);
+        assert!(b.contains("(1 older comment(s) not shown)\n---\n111"));
+        assert!(!b.contains(&"0".repeat(2000)));
+    }
+
+    #[test]
+    fn no_comments_leave_no_line() {
+        let b = render(&input(&[]));
+        assert!(!b.contains("Comments from the human"));
+        assert!(b.contains("Acceptance:\nIt works.\n\nBoard API"), "{b}");
     }
 
     #[test]

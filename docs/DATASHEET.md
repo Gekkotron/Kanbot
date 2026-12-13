@@ -93,9 +93,12 @@ repository, so its agents find the board.
 | Follows | The agent's state, its questions (relayed to the card), its PR and the PR's CI |
 | Cleans up | Once the card is done, blocked or cancelled: deletes the worktree when its PR is merged and nothing is left unpushed, closes it otherwise |
 | Controls | On/off switch, pause, **Run now**, **Start now** on a card, a per-project exclude list |
+| Claude usage | Reads the 5-hour and weekly usage with Claude Code's login; new workers and reviews wait at a hold (default 90 % and 98 %); the forecast to the reset caps the running agents, or with **Auto agents** sets their number (up to 8 by default) |
 
 A project that cannot start workers (no repository path, repository unknown to
 super.engineering, no GitHub user set) shows the reason under its name in the sidebar.
+
+![The Agents panel: 5-hour and weekly Claude usage meters, the 5-hour chart against an even pace, the pacing line, workers and a queued review](img/agents-usage.png)
 
 ## Review & merge
 

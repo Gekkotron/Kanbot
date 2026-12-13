@@ -44,6 +44,11 @@ fn every_wording_keeps_its_class() {
             "server",
         ),
         ("HTTP 504: Gateway Timeout", "api_outage", "server"),
+        (
+            "GraphQL: Something went wrong while executing your query on 2026-12-10T17:05:34Z. Please include `ab12` when reporting this issue.",
+            "api_outage",
+            "graphql",
+        ),
         // git's `fatal: unable to access` prefix is not a class: the cause after it decides
         (
             "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com",
@@ -296,6 +301,24 @@ fn every_wording_keeps_its_class() {
             "permanent",
             "test_failure",
         ),
+        ("2 tests failed", "permanent", "test_failure"),
+        ("test failed: store::claims", "permanent", "test_failure"),
+        // "tests? failed" and "test result: failed" only as whole words
+        (
+            "503 Service Unavailable: the latest failed",
+            "api_outage",
+            "server",
+        ),
+        (
+            "connection reset by peer; fastest failed",
+            "network",
+            "connection",
+        ),
+        (
+            "503 Service Unavailable; latest result: failed",
+            "api_outage",
+            "server",
+        ),
         ("the build timeout was raised", "permanent", "unknown"),
         ("API Error: Request timeout", "network", "timeout"),
     ];
@@ -333,39 +356,6 @@ fn a_usage_limit_carries_its_reset_time() {
         Class::UsageLimit {
             resets_at: Some(1765450800)
         }
-    );
-}
-
-#[test]
-fn strict_ignores_prose() {
-    assert_eq!(
-        classify_strict("Blocked: tests failed after a timeout").class,
-        Class::Permanent
-    );
-    assert_eq!(
-        classify_strict("the API was slow, so I stopped").class,
-        Class::Permanent
-    );
-    assert_eq!(
-        classify_strict("fixed line 429 in src/x.rs").class,
-        Class::Permanent
-    );
-    for line in [
-        "HTTP 503",
-        "429 Too Many Requests",
-        "Claude usage limit reached",
-        "error connecting to api.github.com",
-    ] {
-        assert!(classify_strict(line).class.is_recoverable(), "{line}");
-    }
-    // a prose line next to a machine line: only the machine line is classified
-    assert_eq!(
-        classify_strict("tests failed, stopping\nAPI Error: Connection error.").class,
-        Class::Network
-    );
-    assert_eq!(
-        classify_strict("Blocked.\nAPI Error: Connection error.\nWill retry").class,
-        Class::Network
     );
 }
 

@@ -2,7 +2,6 @@ use crate::autopilot::sync::{checkpoint, run_sync};
 use crate::autopilot::sync_fixture::*;
 use crate::ext::cmd::CmdOutput;
 use crate::store::task_ops;
-use crate::store::worker_sync::{self, SyncMemo};
 
 #[test]
 fn a_question_is_relayed_to_the_card_and_the_answer_goes_back_once() {
@@ -67,59 +66,6 @@ fn a_question_is_relayed_to_the_card_and_the_answer_goes_back_once() {
     );
 }
 
-#[test]
-fn an_answer_is_not_delivered_when_the_worker_moved_on() {
-    let s = setup();
-    let wt = &s.wt;
-    // the first reads see the question, the re-check right before sending sees a worker at work
-    s.f.fake.once(
-        &format!("/fake/bin/se agents list --worktree {wt}"),
-        agents("idle", "t:1"),
-    );
-    s.f.fake.once(
-        &format!("/fake/bin/se agent read --worktree {wt}"),
-        read("QUESTION FOR HUMAN: q?"),
-    );
-    s.f.fake.on(
-        &format!("/fake/bin/se agents list --worktree {wt}"),
-        agents("working", "t:1"),
-    );
-    s.f.fake.on(
-        &format!("/fake/bin/se agent read --worktree {wt}"),
-        read("typing"),
-    );
-    s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
-    s.f.fake.missing("gh");
-    let asked = "QUESTION FOR HUMAN: q?";
-    let key = crate::domain::question::sha1_hex(asked);
-    s.f.ctx
-        .store
-        .write(|tx| {
-            worker_sync::put(
-                tx,
-                &SyncMemo {
-                    task_id: s.card.clone(),
-                    q_key: Some(key),
-                    q_at: Some("2026-12-01T00:00:00+00:00".into()),
-                    ..Default::default()
-                },
-            )?;
-            task_ops::comment(tx, &s.card, "go with sqlite", "user")
-        })
-        .unwrap();
-    run_sync(&s.f.ctx);
-    assert!(!s.f.fake.calls().iter().any(|c| c.contains("agent send")));
-    assert_eq!(
-        s.f.comments(&s.card).last().unwrap().1,
-        "not delivered: the worker is no longer waiting"
-    );
-    assert_eq!(
-        status(&s).unwrap().state,
-        "question",
-        "nothing sent: the status read this pass stays until the next one"
-    );
-}
-
 /// A fake `se` whose worker state and last message the test can change between passes.
 fn live_worker(
     s: &Setup,
@@ -153,9 +99,10 @@ fn sends(s: &Setup) -> Vec<String> {
 }
 
 const SLEEP: &str = "API Error: Your computer went to sleep mid-response";
+const FILTERED: &str = "API Error: Output blocked by content filtering policy";
 
 #[test]
-fn a_worker_stopped_by_a_sleep_error_is_resumed_once_without_a_loop() {
+fn a_worker_stopped_by_a_sleep_error_is_resumed_then_backs_off() {
     let s = setup();
     let worker = live_worker(&s, "idle", SLEEP);
     run_sync(&s.f.ctx);
@@ -165,19 +112,23 @@ fn a_worker_stopped_by_a_sleep_error_is_resumed_once_without_a_loop() {
         "--prompt {}",
         crate::domain::stopped::RESUME_PROMPT
     )));
-    assert_eq!(
-        s.f.comments(&s.card).last().unwrap(),
-        &(
-            "agent:kanban-sync".to_string(),
-            format!("↻ resumed after: {SLEEP}")
-        )
+    let comments = s.f.comments(&s.card);
+    assert!(comments.contains(&(
+        "agent:kanban-sync".to_string(),
+        format!("↻ resumed after: {SLEEP}")
+    )));
+    assert!(
+        comments
+            .iter()
+            .any(|(a, t)| a == "autopilot" && t.starts_with("↻ waiting: ")),
+        "the episode is noted by the autopilot"
     );
     assert_eq!(memo(&s).unwrap().resumed.as_deref(), Some("sleep"));
 
     run_sync(&s.f.ctx);
-    assert_eq!(sends(&s).len(), 1, "once per episode");
+    assert_eq!(sends(&s).len(), 1, "one resume per back-off step");
 
-    // it resumed, then hit the same error again: no resend, the card shows it stopped
+    // it resumed, then hit the same error again: it waits the back-off, the card shows it stopped
     *worker.lock().unwrap() = ("working".into(), "on it".into());
     run_sync(&s.f.ctx);
     *worker.lock().unwrap() = ("idle".into(), SLEEP.into());
@@ -256,9 +207,8 @@ fn a_human_comment_reaches_an_idle_or_stopped_worker() {
     run_sync(&s.f.ctx);
     assert_eq!(sends(&s).len(), 1, "sent once");
 
-    // stopped on a sleep it was already resumed after: the next comment still gets through
-    *worker.lock().unwrap() = ("idle".into(), SLEEP.into());
-    checkpoint(&s.f.ctx, &s.card, |m| m.resumed = Some("sleep".into())).unwrap();
+    // stopped on an error that is never resumed: the next comment still gets through
+    *worker.lock().unwrap() = ("idle".into(), FILTERED.into());
     s.f.ctx
         .store
         .write(|tx| {
@@ -270,11 +220,7 @@ fn a_human_comment_reaches_an_idle_or_stopped_worker() {
         })
         .unwrap();
     run_sync(&s.f.ctx);
-    assert_eq!(
-        sends(&s).len(),
-        1,
-        "already resumed after a sleep: no resume"
-    );
+    assert_eq!(sends(&s).len(), 1, "a permanent error: no resume");
     checkpoint(&s.f.ctx, &s.card, |m| {
         m.q_at = Some("2026-12-01T00:00:00+00:00".into())
     })

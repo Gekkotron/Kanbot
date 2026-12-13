@@ -65,7 +65,16 @@ impl<R: Read + Seek> Tail<R> {
         self.pos -= n;
         self.src.seek(SeekFrom::Start(self.pos))?;
         let mut buf = vec![0; n as usize];
-        self.src.read_exact(&mut buf)?;
+        let got = read_full(&mut self.src, &mut buf)?;
+        if got < buf.len() {
+            // The file shrank after it was measured (truncated or rewritten): this chunk is
+            // not all there, so the read ends here with the lines already gathered (T-586).
+            self.read += got as u64;
+            self.pos = 0;
+            self.carry.clear();
+            self.overlong = false;
+            return Ok(());
+        }
         self.read += n;
         let mut pieces = buf.split(|b| *b == b'\n');
         // The bytes before the chunk's first newline continue a line that starts earlier.
@@ -109,6 +118,20 @@ impl<R: Read + Seek> Tail<R> {
         joined.append(&mut self.carry);
         self.carry = joined;
     }
+}
+
+/// Reads into `buf` until it is full or the file ends: the bytes read.
+fn read_full(src: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    while got < buf.len() {
+        match src.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(k) => got += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
 }
 
 #[cfg(test)]

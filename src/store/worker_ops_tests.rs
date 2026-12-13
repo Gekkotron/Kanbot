@@ -202,3 +202,40 @@ fn running_work_counts_running_workers_and_jobs() {
     claim(&s, "T-003", None);
     assert_eq!(s.read(workers::running_work).unwrap(), (1, 1));
 }
+
+#[test]
+fn reawaken_brings_back_the_newest_released_row_and_restore_undoes_it() {
+    let (_d, s) = temp_store();
+    add_task(&s, "T-001");
+    let old = claim(&s, "T-001", Some("/wt/old"));
+    let id = claim(&s, "T-001", Some("/wt/a"));
+    for w in [old, id] {
+        s.write(|tx| {
+            release(
+                tx,
+                w,
+                WorkerState::Blocked,
+                "autopilot",
+                "2026-12-02T00:00:00+00:00",
+            )
+        })
+        .unwrap();
+    }
+    s.write(|tx| record_cleanup(tx, id, "/wt/a", None, "closed", "2026-12-03T00:00:00+00:00"))
+        .unwrap();
+    let before = s.read(|c| get(c, id)).unwrap().unwrap();
+    assert!(
+        !s.write(|tx| reawaken(tx, old)).unwrap(),
+        "not the newest row"
+    );
+    assert!(s.write(|tx| reawaken(tx, id)).unwrap());
+    let w = s.read(|c| get(c, id)).unwrap().unwrap();
+    assert_eq!(w.state, WorkerState::Running);
+    assert_eq!(
+        (w.ended, w.released_by, w.worktree_cleanup),
+        (None, None, None)
+    );
+    assert!(!s.write(|tx| reawaken(tx, id)).unwrap(), "already running");
+    assert!(s.write(|tx| restore_release(tx, &before)).unwrap());
+    assert_eq!(s.read(|c| get(c, id)).unwrap().unwrap(), before);
+}

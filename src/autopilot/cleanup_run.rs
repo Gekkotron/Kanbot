@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use std::path::Path;
 
-use serde_json::Value;
+use crate::ext::launcher::WorktreeItem;
 
 use super::cleanup::{self, FINAL, Outcome};
 use super::cleanup_retry::Verdict;
@@ -14,7 +14,7 @@ use super::sync::post_comment;
 use super::{Ctx, basename, es};
 use crate::ext::gh::Gh;
 use crate::ext::git;
-use crate::ext::se::{WORKTREE_TIMEOUT, is_transient, workspace_items};
+use crate::ext::se::{WORKTREE_TIMEOUT, is_transient};
 use crate::store::tasks::{self, Task};
 use crate::store::workers::Worker;
 use crate::store::{projects, worker_ops};
@@ -83,6 +83,16 @@ fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
     }
 }
 
+/// Whether a blocked card will be tried again, so its worktree must stay.
+fn comes_back(ctx: &Ctx, id: &str) -> bool {
+    super::recover_worker::is_recoverable_block(ctx, id)
+        || matches!(
+            ctx.store
+                .read(|c| super::recover::is_recoverable_start(c, id)),
+            Ok(true)
+        )
+}
+
 /// Clean up every pending released worktree. Returns `(card, worktree name, result)` for
 /// each result that changed. A `closed` or `failed` result is looked at again after an
 /// hour and reported only when it changes. A first attempt that fails on a transient `se`
@@ -98,7 +108,7 @@ pub fn cleanup_released(
         .map_err(es)?;
     let mut done = Vec::new();
     let mut repos: Option<HashMap<String, String>> = None;
-    let mut items: Option<Result<Vec<Value>, String>> = None;
+    let mut items: Option<Result<Vec<WorktreeItem>, String>> = None;
     for w in pending {
         if ctx.cleanup_retry.waiting(w.id, now) {
             continue;
@@ -120,6 +130,11 @@ pub fn cleanup_released(
                 continue;
             }
         };
+        // A card blocked on a transient error keeps its worktree: it comes back to it (a
+        // worker block returns to its worker, a half-started start block to its retry).
+        if card.status == "blocked" && comes_back(ctx, &w.task_id) {
+            continue;
+        }
         let not_final = !FINAL.contains(&card.status.as_str())
             || (seen.as_deref() == Some("closed") && card.status != "done");
         if not_final {
@@ -158,9 +173,9 @@ pub fn cleanup_released(
             .and_then(|r| r.get(&card.project_id))
             .map_or("", String::as_str);
         let items = items.get_or_insert_with(|| {
-            ctx.se()
-                .workspace_list(WORKTREE_TIMEOUT)
-                .map(|data| workspace_items(&data))
+            ctx.launcher()
+                .inventory(WORKTREE_TIMEOUT)
+                .map(|inv| inv.items)
         });
         let outcome = cleanup::evaluate(&wt, repo, items, &card.status, seen.as_deref(), || {
             merged_on_github(gh, &w, &card)
@@ -171,7 +186,7 @@ pub fn cleanup_released(
                 action,
                 item_id,
                 reason,
-            } => cleanup::act(&ctx.se(), action, &item_id, reason, || {
+            } => cleanup::act(&*ctx.launcher(), action, &item_id, reason, || {
                 head_is_pr_head(ctx, gh, &w, &card, &wt)
             }),
         };

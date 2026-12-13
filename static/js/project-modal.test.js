@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   projIdSlug, parseMaxWorkers, parseRefillMin, validateProjForm, createExtraPatch, sourceLabel,
-  localImportText, planNewText,
+  localImportText, planNewText, defaultWorkerCap,
 } from "./project-modal.js";
 
 const form = (over = {}) => ({
@@ -116,4 +116,10 @@ test("the source results read well in the toast", () => {
   assert.equal(planNewText("/srv/kanbot/docs/PLAN.md"), "created PLAN.md");
   assert.equal(localImportText(2, { created: 5, skipped: 1 }), "imported from 2 file(s): 5 created, 1 skipped");
   assert.equal(localImportText(1, undefined), "imported from 1 file(s): 0 created, 0 skipped");
+});
+
+test("the worker-limit default is auto_agents_max while auto agents are on", () => {
+  assert.equal(defaultWorkerCap({ max_workers_per_project: 2, auto_agents: true, auto_agents_max: 8 }), 8);
+  assert.equal(defaultWorkerCap({ max_workers_per_project: 2, auto_agents: false, auto_agents_max: 8 }), 2);
+  assert.equal(defaultWorkerCap({ max_workers_per_project: 3 }), 3);
 });

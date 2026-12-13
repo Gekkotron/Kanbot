@@ -1,25 +1,34 @@
 use super::*;
 use crate::ext::FakeCmd;
 use crate::ext::cmd::CmdOutput;
-use serde_json::json;
+use crate::ext::se::Se;
+use serde_json::{Value, json};
 
-fn items() -> Vec<Value> {
-    vec![
+/// A cleanup item as `se workspace list` gives it.
+fn it(v: &Value) -> WorktreeItem {
+    WorktreeItem::from_se(v)
+}
+
+fn items() -> Vec<WorktreeItem> {
+    [
         json!({"id": "w0", "project_id": "p1", "path": "/nonexistent/repo", "is_primary": true}),
         json!({"id": "w1", "project_id": "p1", "path": "/nonexistent/wt-a", "worktree": "wt-a",
             "pr": {"state": "MERGED"}, "local": {"uncommitted": 0, "unpushed": 0}}),
         json!({"id": "w2", "project_id": "p2", "path": "/nonexistent/other", "worktree": "wt-a"}),
     ]
+    .iter()
+    .map(it)
+    .collect()
 }
 
 #[test]
 fn find_item_stays_inside_the_projects_primary_checkout() {
     let items = items();
     let by_path = find_item(&items, "/nonexistent/repo", "/nonexistent/wt-a").unwrap();
-    assert_eq!(by_path["id"], "w1");
+    assert_eq!(by_path.id, "w1");
     let by_name = find_item(&items, "/nonexistent/repo", "wt-a").unwrap();
     assert_eq!(
-        by_name["id"], "w1",
+        by_name.id, "w1",
         "a bare name matches the item's worktree field"
     );
     assert!(find_item(&items, "/nonexistent/unknown-repo", "wt-a").is_none());
@@ -37,35 +46,35 @@ fn decide_checks_status_then_merge_then_cleanliness() {
         v
     };
     assert_eq!(
-        decide("blocked", &clean, || panic!("gh is not asked")),
+        decide("blocked", &it(&clean), || panic!("gh is not asked")),
         (Action::Close, "card blocked".to_string())
     );
     assert_eq!(
-        decide("done", &clean, || false),
+        decide("done", &it(&clean), || false),
         (Action::Close, "PR not merged".to_string())
     );
     assert_eq!(
-        decide("done", &merged(dirty.clone()), || false),
+        decide("done", &it(&merged(dirty.clone())), || false),
         (Action::Close, "uncommitted or unpushed work".to_string())
     );
     assert_eq!(
-        decide("done", &clean, || true),
+        decide("done", &it(&clean), || true),
         (Action::Delete, String::new())
     );
     assert_eq!(
-        decide("done", &merged(clean.clone()), || panic!(
+        decide("done", &it(&merged(clean.clone())), || panic!(
             "item already says merged"
         )),
         (Action::Delete, String::new())
     );
     // counts that are missing are not zero
     assert_eq!(
-        decide("done", &merged(json!({})), || false).0,
+        decide("done", &it(&merged(json!({}))), || false).0,
         Action::Close
     );
 }
 
-fn ok_items() -> Result<Vec<Value>, String> {
+fn ok_items() -> Result<Vec<WorktreeItem>, String> {
     Ok(items())
 }
 
@@ -83,10 +92,13 @@ fn evaluate_refuses_the_primary_and_unknown_worktrees() {
         ),
         Outcome::Result("failed", "primary worktree, left alone".into())
     );
-    let primary_item = Ok(vec![
+    let primary_item = Ok([
         json!({"id": "w0", "project_id": "p1", "path": "/nonexistent/repo", "is_primary": true}),
         json!({"id": "w9", "project_id": "p1", "path": "/nonexistent/x", "worktree": "x", "is_primary": true}),
-    ]);
+    ]
+    .iter()
+    .map(it)
+    .collect());
     assert_eq!(
         evaluate("x", "/nonexistent/repo", &primary_item, "done", None, none),
         Outcome::Result("failed", "primary worktree, left alone".into())

@@ -3,10 +3,9 @@
 
 use std::path::Path;
 
-use serde_json::Value;
-
 use super::real_path;
-use crate::ext::se::{Se, is_transient};
+use crate::ext::launcher::{Launcher, WorktreeItem};
+use crate::ext::se::is_transient;
 
 /// Cards in these statuses are final: their worktree may be cleaned up.
 pub const FINAL: [&str; 3] = ["done", "blocked", "cancelled"];
@@ -17,48 +16,39 @@ pub enum Action {
     Close,
 }
 
-fn text<'a>(item: &'a Value, key: &str) -> &'a str {
-    item.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-/// `item.is_primary`.
-pub fn is_primary(item: &Value) -> bool {
-    item.get("is_primary")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
-
-/// The se item for `worktree` (a path or a bare name) inside the project whose primary
-/// checkout is `repo`.
-pub fn find_item<'a>(items: &'a [Value], repo: &str, worktree: &str) -> Option<&'a Value> {
+/// The launcher's item for `worktree` (a path or a bare name) inside the project whose
+/// primary checkout is `repo`.
+pub fn find_item<'a>(
+    items: &'a [WorktreeItem],
+    repo: &str,
+    worktree: &str,
+) -> Option<&'a WorktreeItem> {
     if repo.is_empty() {
         return None;
     }
     let repo = real_path(repo);
     let projects: Vec<&str> = items
         .iter()
-        .filter(|i| is_primary(i) && real_path(text(i, "path")) == repo)
-        .map(|i| text(i, "project_id"))
+        .filter(|i| i.is_primary && real_path(&i.path) == repo)
+        .map(|i| i.project_id.as_str())
         .collect();
     let name = super::basename(worktree);
     let real = worktree.contains('/').then(|| real_path(worktree));
     items.iter().find(|i| {
-        projects.contains(&text(i, "project_id"))
-            && (real.as_deref() == Some(real_path(text(i, "path")).as_str())
-                || text(i, "worktree") == name)
+        projects.contains(&i.project_id.as_str())
+            && (real.as_deref() == Some(real_path(&i.path).as_str()) || i.worktree == name)
     })
 }
 
 /// No uncommitted and no unpushed work: both counts must be exactly 0.
-pub fn is_clean(item: &Value) -> bool {
-    let n = |k: &str| item.pointer(&format!("/local/{k}")).and_then(Value::as_i64);
-    n("uncommitted") == Some(0) && n("unpushed") == Some(0)
+pub fn is_clean(item: &WorktreeItem) -> bool {
+    item.uncommitted == Some(0) && item.unpushed == Some(0)
 }
 
-/// `item.pr.state` says merged.
-pub fn item_merged(item: &Value) -> bool {
-    item.pointer("/pr/state")
-        .and_then(Value::as_str)
+/// The item's PR state says merged.
+pub fn item_merged(item: &WorktreeItem) -> bool {
+    item.pr_state
+        .as_deref()
         .is_some_and(|s| s.eq_ignore_ascii_case("merged"))
 }
 
@@ -66,7 +56,7 @@ pub fn item_merged(item: &Value) -> bool {
 /// asked when the item itself does not say the PR is merged.
 pub fn decide(
     card_status: &str,
-    item: &Value,
+    item: &WorktreeItem,
     merged_on_github: impl FnOnce() -> bool,
 ) -> (Action, String) {
     if card_status != "done" {
@@ -98,7 +88,7 @@ pub enum Outcome {
 pub fn evaluate(
     worktree: &str,
     repo: &str,
-    items: &Result<Vec<Value>, String>,
+    items: &Result<Vec<WorktreeItem>, String>,
     card_status: &str,
     seen: Option<&str>,
     merged_on_github: impl FnOnce() -> bool,
@@ -120,7 +110,7 @@ pub fn evaluate(
             )
         };
     };
-    if is_primary(item) {
+    if item.is_primary {
         return Outcome::Result("failed", "primary worktree, left alone".into());
     }
     let (action, reason) = decide(card_status, item, merged_on_github);
@@ -129,17 +119,18 @@ pub fn evaluate(
     }
     Outcome::Act {
         action,
-        item_id: text(item, "id").to_string(),
+        item_id: item.id.clone(),
         reason,
     }
 }
 
 /// Run the `se` action. Never fails: a refused delete falls through to close, a refused
 /// close is `failed`. A delete that failed on a transient `se` error is `failed` without a
-/// close, so the cleanup is tried again (see `cleanup_retry`). A delete refused for a missing upstream is retried with `--force` when
-/// `verify` (HEAD is the PR's head commit) says the work is on GitHub; its `Err` is why not.
+/// close, so the cleanup is tried again (see `cleanup_retry`). A delete refused for a missing
+/// upstream is retried with `--force` when `verify` (HEAD is the PR's head commit) says the
+/// work is on GitHub; its `Err` is why not.
 pub fn act(
-    se: &Se,
+    se: &dyn Launcher,
     action: Action,
     item_id: &str,
     mut reason: String,

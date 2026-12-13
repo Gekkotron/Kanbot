@@ -65,12 +65,18 @@ export async function showCurrentSource(projectId) {
   }
 }
 
+// The cap a project without its own max workers gets, as the server's
+// Settings::project_default_cap: auto_agents_max while auto agents are on.
+export function defaultWorkerCap(s) {
+  return s.auto_agents ? s.auto_agents_max : s.max_workers_per_project;
+}
+
 export function setMaxWorkersField(value) {
   const el = $("#p-max-workers");
   el.value = value == null ? "" : value;
   el.placeholder = "default";
   fetchSettings().then((s) => {
-    el.placeholder = `default (${s.max_workers_per_project})`;
+    el.placeholder = `default (${defaultWorkerCap(s)})`;
   }).catch((e) => toast(`Settings: ${httpErrorMessage(e)}`, "err"));
 }
 

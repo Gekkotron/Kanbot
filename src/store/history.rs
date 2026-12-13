@@ -136,6 +136,37 @@ pub fn since(conn: &Connection, after_id: i64, limit: i64) -> Result<Vec<History
     Ok(rows)
 }
 
+/// The comments of the actor `user` (exactly) with `id > after_id`, oldest first: what a
+/// person said on the board since the comment intake last looked (A.1.4).
+pub fn human_comments_after(conn: &Connection, after_id: i64) -> Result<Vec<HistoryRow>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM task_history WHERE id > ?1 AND action='comment' \
+         AND actor='user' ORDER BY id ASC"
+    ))?;
+    let rows = st
+        .query_map([after_id], from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// A card's comments of the actor `user` among `ids`, oldest first.
+pub fn human_comments_in(conn: &Connection, task_id: &str, ids: &[i64]) -> Result<Vec<HistoryRow>> {
+    let rows = human_comments(conn, task_id)?;
+    Ok(rows.into_iter().filter(|r| ids.contains(&r.id)).collect())
+}
+
+/// All of a card's comments of the actor `user`, oldest first.
+pub fn human_comments(conn: &Connection, task_id: &str) -> Result<Vec<HistoryRow>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM task_history WHERE task_id=?1 AND action='comment' \
+         AND actor='user' ORDER BY id ASC"
+    ))?;
+    let rows = st
+        .query_map([task_id], from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
 /// The newest history id, 0 when there is none.
 pub fn max_id(conn: &Connection) -> Result<i64> {
     Ok(

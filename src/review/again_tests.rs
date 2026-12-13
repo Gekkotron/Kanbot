@@ -64,18 +64,18 @@ fn delays_double_from_ten_minutes() {
 }
 
 #[test]
-fn an_auto_run_that_ends_try_again_later_is_queued_again_after_ten_minutes() {
+fn an_auto_run_that_ends_try_again_later_is_queued_again_after_five_minutes() {
     let fx = Fx::new();
     let (id, _gh) = auto_running(&fx);
     end(&fx, 4000, 75);
     assert!(again(&fx, 0).is_empty());
-    assert!(again(&fx, 9 * 60).is_empty());
+    assert!(again(&fx, 4 * 60).is_empty());
     assert_eq!(autos(&fx, &id), 1);
-    assert_eq!(again(&fx, 10 * 60 + 5), std::slice::from_ref(&id));
+    assert_eq!(again(&fx, 5 * 60 + 5), std::slice::from_ref(&id));
     assert_eq!(autos(&fx, &id), 2);
     assert_eq!(
         review_comments(&fx, &id),
-        [format!("review: trying again (1 of 3) after: {LATER}")]
+        [format!("review: trying again (1) after: {LATER}")]
     );
     // Nothing more while that run goes.
     assert!(again(&fx, 3600).is_empty());
@@ -118,13 +118,16 @@ fn a_crashed_auto_run_is_queued_again_with_its_reviewer() {
 }
 
 #[test]
-fn the_backoff_grows_and_a_spent_budget_asks_for_a_click_once() {
+fn the_backoff_of_exit_75_grows_and_is_never_spent() {
     let fx = Fx::new();
     let (id, _gh) = auto_running(&fx);
-    for k in 1..=AGAIN_MAX {
+    // The shared back-off: 5, 10, 20, 40, then 60 minutes, with no give-up after 3.
+    let mins = [5, 10, 20, 40, 60, 60];
+    for (i, m) in mins.iter().enumerate() {
+        let k = i as u32 + 1;
         end(&fx, 4000 + k - 1, 75);
         again(&fx, 0);
-        let delay = again_delay_secs(k);
+        let delay = m * 60;
         assert!(again(&fx, delay - 60).is_empty(), "retry {k} too early");
         assert_eq!(
             again(&fx, delay + 5),
@@ -132,24 +135,11 @@ fn the_backoff_grows_and_a_spent_budget_asks_for_a_click_once() {
             "retry {k}"
         );
     }
-    assert_eq!(autos(&fx, &id), 1 + AGAIN_MAX as usize);
-    end(&fx, 4000 + AGAIN_MAX, 75);
-    assert!(again(&fx, 0).is_empty());
-    assert!(again(&fx, 6 * 3600).is_empty());
-    assert_eq!(autos(&fx, &id), 1 + AGAIN_MAX as usize);
+    assert_eq!(autos(&fx, &id), 1 + mins.len());
     let said = review_comments(&fx, &id);
-    assert_eq!(said.len(), AGAIN_MAX as usize + 1);
-    assert_eq!(
-        said[2],
-        format!("review: trying again (3 of 3) after: {LATER}")
-    );
-    assert_eq!(
-        said[3],
-        format!(
-            "review: tried again 3 times, still not reviewed (last: {LATER}): click Review & \
-merge to try again"
-        )
-    );
+    assert_eq!(said.len(), mins.len(), "{said:?}");
+    assert_eq!(said[2], format!("review: trying again (3) after: {LATER}"));
+    assert!(!said.iter().any(|s| s.contains("tried again")), "{said:?}");
 }
 
 #[test]
@@ -292,7 +282,7 @@ fn only_a_submitted_retry_is_announced_and_uses_its_slot() {
     ] {
         assert!(
             !fx.svc
-                .announce_retry(&id, &stay, 1, LATER, outcome)
+                .announce_retry(&id, &stay, 1, true, LATER, outcome)
                 .unwrap()
         );
     }
@@ -300,12 +290,12 @@ fn only_a_submitted_retry_is_announced_and_uses_its_slot() {
     assert!(retries_recorded(&fx, &id).is_empty());
     assert!(
         fx.svc
-            .announce_retry(&id, &stay, 1, LATER, Submitted::Queued)
+            .announce_retry(&id, &stay, 1, true, LATER, Submitted::Queued)
             .unwrap()
     );
     assert!(
         fx.svc
-            .announce_retry(&id, &stay, 2, LATER, Submitted::Started)
+            .announce_retry(&id, &stay, 2, true, LATER, Submitted::Started)
             .unwrap()
     );
     assert_eq!(

@@ -4,7 +4,7 @@ import { catchUpBoard } from "./board.js";
 import { $, $$, state, api, toast, refreshErrors, escapeHTML, elapsedLong, AGENT_ICON, CI_ICON, emit, trapFocus, releaseFocus } from "./core.js";
 import { updateRunningBadges } from "./sidebar.js";
 import { holdTitle, holdNotice } from "./hold.js";
-import { usageLine, usageNotice, forecastLine, sparkline } from "./usage.js";
+import { usageLine, usageNotice, usageMeters, pacingLine } from "./usage.js";
 
 // ----------------------------------------------------------- Agents panel
 
@@ -54,10 +54,15 @@ export function renderAgentsPanel(data) {
   }
   const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   const parts = [];
-  const line = usageLine(data.usage);
-  if (line) parts.push(`<div class="agents__usage">${escapeHTML(line)}</div>`);
-  const fline = forecastLine(data.usage);
-  if (fline) parts.push(`<div class="agents__forecast"><div>${escapeHTML(fline)}</div>${sparkline(data.usage)}</div>`);
+  const meters = usageMeters(data.usage);
+  if (meters) {
+    const pace = pacingLine(data.usage);
+    parts.push(`<section class="agents__sec agents__usage"><h3>Claude usage</h3>${meters}` +
+      (pace ? `<div class="usage-pacing">${escapeHTML(pace).replace(/5-hour burn \S+$/, (b) => `<span class="usage-pacing__burn">${b}</span>`)}</div>` : "") + `</section>`);
+  } else {
+    const line = usageLine(data.usage);
+    if (line) parts.push(`<div class="agents__usage">${escapeHTML(line)}</div>`);
+  }
   const notice = holdNotice(data.hold);
   if (notice) parts.push(`<div class="agents__hold" role="status">\u23f8 ${escapeHTML(notice)}</div>`);
   const unotice = usageNotice(data.usage);

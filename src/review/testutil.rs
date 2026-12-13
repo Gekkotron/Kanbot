@@ -87,6 +87,8 @@ pub struct World {
     pub runs_blips: u32,
     /// `gh run rerun` fails this many times first.
     pub rerun_refusals: u32,
+    /// `gh run rerun <run>` fails this many times first for that run (T-613).
+    pub run_refusals: HashMap<i64, u32>,
     /// What `git status --porcelain` prints: a runner-commit fixer's edits.
     pub status: String,
     /// A merge is in progress (`MERGE_HEAD`): a runner-started merge stopped on conflicts.
@@ -124,6 +126,7 @@ impl World {
             jobs: HashMap::new(),
             run_jobs: HashMap::new(),
             rerun_refusals: 0,
+            run_refusals: HashMap::new(),
             runs_blips: 0,
             status: " M a.rs\n".into(),
             merging: false,

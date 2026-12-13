@@ -36,6 +36,7 @@ pub fn file(
     actor: &str,
 ) -> Result<(String, bool)> {
     let number = req.check().map_err(|e| StoreError::Invalid(e.0))?;
+    let req = &req.filed();
     let project: String = conn
         .query_row(
             "SELECT project_id FROM tasks WHERE id = ?1",

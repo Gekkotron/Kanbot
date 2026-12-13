@@ -1,19 +1,20 @@
 use super::*;
 
 /// The 5-hour window opens at T0 and resets 5 h later; the week resets a day later.
-const T0: i64 = 1_800_000_000;
-const MIN: i64 = 60;
-const HOUR: i64 = 3600;
+pub(super) const T0: i64 = 1_800_000_000;
+pub(super) const MIN: i64 = 60;
+pub(super) const HOUR: i64 = 3600;
 
-fn lim(h5: i64, hw: i64) -> Limits {
+pub(super) fn lim(h5: i64, hw: i64) -> Limits {
     Limits {
         hold_5h: h5,
         hold_week: hw,
         pace: true,
+        start: None,
     }
 }
 
-fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
+pub(super) fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
     Sample {
         at,
         reading: Reading {
@@ -32,7 +33,7 @@ fn sample(at: i64, p5: f64, pw: f64, agents: i64) -> Sample {
 
 /// Feed reads every 5 min from `from` to `to` (seconds after T0), `p5(t)` percent, a quiet
 /// week, `agents(t)` running; the cap after each read.
-fn run(
+pub(super) fn run(
     f: &mut Forecaster,
     l: &Limits,
     total: i64,
@@ -51,7 +52,7 @@ fn run(
     caps
 }
 
-fn hours(t: i64) -> f64 {
+pub(super) fn hours(t: i64) -> f64 {
     t as f64 / HOUR as f64
 }
 
@@ -296,4 +297,96 @@ fn idle_reads_keep_the_per_agent_rate() {
     run(&mut f, &l, 4, HOUR + 5 * MIN, 2 * HOUR, |_| 18.0, |_| 0);
     let after = f.per_agent[0].unwrap();
     assert!(after > 0.0 && after <= before, "{before} -> {after}");
+}
+
+#[test]
+fn the_cap_is_an_estimate_only_once_an_agent_ran() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    run(
+        &mut f,
+        &l,
+        4,
+        60 * MIN,
+        90 * MIN,
+        |t| hours(t) * 10.0,
+        |_| 0,
+    );
+    let fc = f.forecast(&l, 4, T0 + 90 * MIN).unwrap();
+    assert!(
+        !fc.estimated,
+        "no agent ran: the cap is the total by default"
+    );
+    assert_eq!(fc.cap, Some(4));
+    run(
+        &mut f,
+        &l,
+        4,
+        95 * MIN,
+        120 * MIN,
+        |t| hours(t) * 10.0,
+        |_| 1,
+    );
+    assert!(f.forecast(&l, 4, T0 + 120 * MIN).unwrap().estimated);
+}
+
+#[test]
+fn the_estimate_survives_a_five_hour_reset() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    run(&mut f, &l, 4, 0, HOUR, |t| 18.0 * hours(t), |_| 4);
+    assert!(f.per_agent[0].is_some());
+    // 30 s into the next 5-hour window, no week window: neither window has an outlook yet.
+    let at = T0 + WINDOW_SECS + 30;
+    let s = Sample {
+        at,
+        reading: Reading {
+            five_hour: Some(Window {
+                pct: 0.0,
+                resets_at: T0 + 2 * WINDOW_SECS,
+            }),
+            week: None,
+        },
+        agents: 4,
+    };
+    f.record(s, &l, 4);
+    let fc = f.forecast(&l, 4, at).unwrap();
+    assert_eq!((fc.five_hour.as_ref(), fc.week.as_ref()), (None, None));
+    assert!(fc.estimated, "a per-agent rate exists: agents have run");
+    assert_eq!(
+        fc.cap,
+        Some(4),
+        "right after a reset, with no estimate from either window, the cap is the `of` default, still estimated"
+    );
+}
+
+#[test]
+fn after_a_five_hour_reset_the_week_estimate_sets_the_cap_at_once() {
+    let l = lim(90, 98);
+    let mut f = Forecaster::default();
+    // Four agents through the whole 5-hour window: the week climbs 2 %/h, 0.5 %/h per agent.
+    let week = |t: i64| 40.0 + 2.0 * hours(t);
+    let mut t = 0;
+    while t < WINDOW_SECS {
+        f.record(sample(T0 + t, 4.0 * hours(t), week(t), 4), &l, 6);
+        t += 5 * MIN;
+    }
+    // 30 s into the next 5-hour window: no 5-hour outlook yet, but the week has one.
+    let t = WINDOW_SECS + 30;
+    let mut s = sample(T0 + t, 0.0, week(t), 4);
+    s.reading.five_hour = Some(Window {
+        pct: 0.0,
+        resets_at: T0 + 2 * WINDOW_SECS,
+    });
+    f.record(s, &l, 6);
+    let fc = f.forecast(&l, 6, T0 + t).unwrap();
+    assert!(fc.five_hour.is_none());
+    let allowed = fc.week.as_ref().and_then(|o| o.allowed).unwrap();
+    assert!(allowed < 6.0, "{allowed}");
+    assert_eq!(fc.bound, Some(Kind::Week));
+    assert_eq!(
+        fc.cap,
+        Some(allowed.floor() as i64),
+        "the week estimate, not the `of` default"
+    );
 }

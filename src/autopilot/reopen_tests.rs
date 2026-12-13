@@ -171,3 +171,31 @@ fn a_cleaned_up_worktree_is_not_reopened() {
     assert!(reopen_returned(&s.f.ctx).unwrap().is_empty());
     assert_eq!(s.f.worker_row(s.worker).state, WorkerState::Done);
 }
+
+#[test]
+fn a_released_worker_whose_card_is_back_is_returning_until_the_sync() {
+    let s = setup();
+    let ids = |s: &Setup| -> Vec<String> {
+        let rows = s.f.ctx.store.read(returning).unwrap();
+        rows.into_iter().map(|w| w.task_id).collect()
+    };
+    assert!(ids(&s).is_empty(), "a running worker is not returning");
+    s.f.ctx
+        .store
+        .write(|tx| {
+            task_ops::move_to(tx, &s.card, "blocked", "claude:T-1", None, None, None)?;
+            worker_ops::release(tx, s.worker, WorkerState::Blocked, SYNC_RELEASER, ENDED)
+        })
+        .unwrap();
+    assert!(ids(&s).is_empty(), "the card is still blocked");
+    s.f.ctx
+        .store
+        .write(|tx| task_ops::move_to(tx, &s.card, "in_progress", "user", None, None, None))
+        .unwrap();
+    assert_eq!(ids(&s), vec![s.card.clone()]);
+    s.f.ctx
+        .store
+        .write(|tx| task_ops::archive(tx, &s.card, true, "user", None))
+        .unwrap();
+    assert!(ids(&s).is_empty(), "an archived card is not returning");
+}

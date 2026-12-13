@@ -15,10 +15,13 @@ export const SETTINGS_FIELDS = {
   max_load: "#s-max-load",
   usage_hold_5h: "#s-usage-hold-5h",
   usage_hold_week: "#s-usage-hold-week",
+  auto_agents_max: "#s-auto-agents-max",
 };
 
 // The range each field accepts (PATCH /api/settings); max_load 0 turns the hold off.
-const FIELD_RANGE = { max_load: [0, 1000], usage_hold_5h: [0, 100], usage_hold_week: [0, 100] };
+const FIELD_RANGE = {
+  max_load: [0, 1000], usage_hold_5h: [0, 100], usage_hold_week: [0, 100], auto_agents_max: [1, 50],
+};
 
 // "" when `v` fits field `k`, else the message to show.
 export function limitError(k, v) {
@@ -26,7 +29,23 @@ export function limitError(k, v) {
   if (Number.isInteger(v) && v >= lo && v <= hi) return "";
   if (k === "max_load") return "The load limit must be a whole number from 0 to 1000";
   if (k.startsWith("usage_hold")) return "The usage limit must be a whole number from 0 to 100";
+  if (k === "auto_agents_max") return "Auto agents: a whole number from 1 to 50";
   return "Limits must be whole numbers from 1 to 20";
+}
+
+// The fields auto agents replace: hidden while it is on, their values kept.
+export function autoAgentsHidden(on) {
+  return on ? ["#s-max-total", "#s-max-per-project", "#s-usage-pace"] : [];
+}
+
+const AUTO_REPLACES = autoAgentsHidden(true);
+
+// Show the auto ceiling or the limits it replaces, from the checkbox.
+function paintAutoAgents() {
+  const on = $("#s-auto-agents").checked;
+  const hidden = autoAgentsHidden(on);
+  for (const sel of AUTO_REPLACES) $(sel).closest(".field").hidden = hidden.includes(sel);
+  $("#s-auto-agents-max").closest(".field").hidden = !on;
 }
 let loadedSettings = null;
 let loadedReview = null;
@@ -114,12 +133,14 @@ export async function openSettings() {
   for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
   $("#s-autopilot-enabled").checked = !!loadedSettings.autopilot_enabled;
   $("#s-usage-pace").checked = !!loadedSettings.usage_pace;
+  $("#s-auto-agents").checked = !!loadedSettings.auto_agents;
+  paintAutoAgents();
   const sel = $("#s-profile");
   sel.innerHTML = PROFILES.map(p => `<option value="${p}">${PROFILE_LABELS[p]}</option>`).join("");
   sel.value = currentProfile();
   $("#settings-modal").hidden = false;
   trapFocus($("#settings-modal"));
-  $("#s-max-total").focus();
+  $(loadedSettings.auto_agents ? "#s-auto-agents-max" : "#s-max-total").focus();
   refreshAutopilot();
   refreshUsageLine();
   refreshUpdate();
@@ -235,8 +256,11 @@ export async function saveSettings() {
     if (err) { toast(err, "err"); return; }
     if (!loadedSettings || v !== loadedSettings[k]) body[k] = v;
   }
-  const pace = $("#s-usage-pace").checked ? 1 : 0;
-  if (!loadedSettings || pace !== (loadedSettings.usage_pace ? 1 : 0)) body.usage_pace = pace;
+  // The API takes strict booleans for its switches.
+  const pace = $("#s-usage-pace").checked;
+  if (!loadedSettings || pace !== !!loadedSettings.usage_pace) body.usage_pace = pace;
+  const auto = $("#s-auto-agents").checked;
+  if (!loadedSettings || auto !== !!loadedSettings.auto_agents) body.auto_agents = auto;
   const review = loadedReview ? reviewPatch(reviewForm(), loadedReview) : {};
   if (Object.keys(body).length === 0 && Object.keys(review).length === 0) { closeSettings(); return; }
   try {
@@ -296,6 +320,7 @@ export function initSettings() {
   $("#btn-groq-clear").addEventListener("click", () => clearKey("groq"));
   $("#btn-nvidia-clear").addEventListener("click", () => clearKey("nvidia"));
   $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
+  $("#s-auto-agents").addEventListener("change", paintAutoAgents);
   $("#btn-autopilot-run").addEventListener("click", runAutopilotNow);
   $("#btn-settings-snapshot").addEventListener("click", snapshot);
   initUpdate();

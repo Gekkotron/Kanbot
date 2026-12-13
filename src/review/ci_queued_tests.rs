@@ -243,3 +243,123 @@ fn a_refused_rerun_of_its_own_cancel_is_retried_without_a_budget_charge() {
     assert_eq!(fix_rounds(&h), 0);
     assert_eq!(h.moves()[0].0, "done");
 }
+
+const LINK2: &str = "https://github.com/bot/r/actions/runs/901/job/701";
+
+/// Two stuck checks: `memory` (run 900) and `memory2` (run 901), both in `bucket`.
+fn two_runs(bucket: &str) -> String {
+    let state = match bucket {
+        "pending" => "QUEUED",
+        "cancel" => "CANCELLED",
+        _ => "FAILURE",
+    };
+    json!([
+        {"name": "rust", "state": "SUCCESS", "bucket": "pass", "link": ""},
+        {"name": "memory", "state": state, "bucket": bucket, "link": LINK},
+        {"name": "memory2", "state": state, "bucket": bucket, "link": LINK2},
+    ])
+    .to_string()
+}
+
+#[test]
+fn a_failed_read_of_the_running_jobs_keeps_the_queued_since() {
+    // T-566 edge: one failed `in_progress` read is retried at the next poll, not 600 s later.
+    let h = Harness::new();
+    let mut checks = vec![memory("pending"); polls_to_threshold()];
+    checks.extend([memory("pending"), memory("cancel"), PASS.to_string()]);
+    h.world().checks = checks.into();
+    h.world().jobs.insert(501, queued());
+    h.world().runs_blips = 1;
+    assert_eq!(h.run(Mode::Button), 0);
+    assert_eq!(
+        h.called(CANCEL),
+        1,
+        "cancelled at the next poll, not 10 min later"
+    );
+    assert_eq!(h.called(RERUN), 1);
+    assert!(
+        h.comments().contains(&cancel_comment(1)),
+        "{:?}",
+        h.comments()
+    );
+    assert!(!h.comments().iter().any(|c| c.contains("no steps ran")));
+    assert_eq!(h.moves()[0].0, "done");
+}
+
+#[test]
+fn a_partly_refused_rerun_gives_the_accepted_run_the_grace_and_no_second_charge() {
+    // T-566 edge: run 900's re-run is refused, run 901's accepted. Its checks still show
+    // the cancel for two polls (grace), then CI leaves failure: the refused run is no longer
+    // its own cancel, so a later failure of it is a fresh runner outage.
+    let h = Harness::new();
+    let mut queued_two = queued();
+    queued_two["id"] = json!(701);
+    queued_two["run_id"] = json!(901);
+    let mut checks = vec![two_runs("pending"); polls_to_threshold()];
+    checks.extend([two_runs("cancel"), two_runs("cancel")]);
+    checks.extend(vec![two_runs("pending"); 6]);
+    checks.extend([two_runs("cancel"), PASS.to_string()]);
+    h.world().checks = checks.into();
+    h.world().jobs.insert(501, queued());
+    h.world().jobs.insert(701, queued_two);
+    h.world().rerun_refusals = 1;
+    assert_eq!(h.run(Mode::Button), 0);
+    assert_eq!(h.called("gh run cancel"), 2);
+    let outage: Vec<String> = h
+        .comments()
+        .into_iter()
+        .filter(|c| c.contains("GitHub runner"))
+        .collect();
+    assert_eq!(
+        outage,
+        [
+            "review: memory, memory2 waited over 10 min in the queue with no GitHub runner, \
+cancelling and re-running them (1 of 2)",
+            "review: memory, memory2 never got a GitHub runner (no steps ran), re-running them \
+(2 of 2)",
+        ]
+    );
+    assert_eq!(h.moves()[0].0, "done");
+}
+
+#[test]
+fn a_run_still_refused_30_min_after_the_cancel_stops_though_another_was_accepted() {
+    // T-613: both re-runs refused for 25 min, then run 901's is accepted. Run 900 may stay
+    // refused 30 min after the cancel, not 30 min after 901's re-run.
+    let h = Harness::new();
+    let mut queued_two = queued();
+    queued_two["id"] = json!(701);
+    queued_two["run_id"] = json!(901);
+    let refused = (25.0 * 60.0 / POLL_SEC) as usize;
+    let mut checks = vec![two_runs("pending"); polls_to_threshold()];
+    checks.extend(vec![two_runs("cancel"); refused + 1]);
+    let one_left = json!([
+        {"name": "memory", "state": "CANCELLED", "bucket": "cancel", "link": LINK},
+        {"name": "memory2", "state": "QUEUED", "bucket": "pending", "link": LINK2},
+    ]);
+    checks.push(one_left.to_string());
+    h.world().checks = checks.into();
+    h.world().jobs.insert(501, queued());
+    h.world().jobs.insert(701, queued_two);
+    h.world().run_refusals = [(900, u32::MAX), (901, refused as u32)].into();
+    assert_eq!(h.run(Mode::Button), 75);
+    assert_eq!(h.called("gh run rerun 901"), refused + 1);
+    let tries = h.called(RERUN);
+    assert!((56..=60).contains(&tries), "about 30 min of polls: {tries}");
+    assert!(h.comments().iter().any(|c| c.contains("refused to re-run")));
+}
+
+#[test]
+fn a_list_of_running_jobs_that_keeps_failing_is_read_less_and_less_often() {
+    // T-613: a token without actions:read fails every read; back off from 30 s to 600 s.
+    let h = Harness::new();
+    h.world().checks = [memory("pending")].into();
+    h.world().jobs.insert(501, queued());
+    h.world().runs_blips = u32::MAX;
+    assert_eq!(h.run(Mode::Button), 75, "the 30-min wait still applies");
+    assert_eq!(h.called(CANCEL), 0);
+    let reads = h.called("gh api repos/bot/r/actions/jobs/501");
+    assert_eq!(reads, 6, "after 600 s: +30, +60, +120, +240, +480 s");
+    let list = h.called("gh api repos/bot/r/actions/runs?status=in_progress");
+    assert_eq!(list, 3 * reads, "gh tries a 502 three times per read");
+}

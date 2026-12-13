@@ -151,8 +151,11 @@ impl ReviewService {
     ) -> Result<(&'static str, String)> {
         if transient_block(rows).is_some() {
             let Plan::Retry {
-                reason, attempt, ..
-            } = plan(rows)
+                reason,
+                attempt,
+                capped,
+                ..
+            } = plan(rows, chrono::Utc::now())
             else {
                 return Ok((
                     "left",
@@ -168,10 +171,14 @@ Review & merge to try again"
                     "automation is paused: the review retry waits until it resumes".into(),
                 ));
             }
-            if self.retry_review(id, &retry_comment(&reason, attempt))? {
+            if self.retry_review(id, &retry_comment(&reason, attempt, capped))? {
                 return Ok((
                     "retried",
-                    format!("review restarted (attempt {attempt} of {MAX_RETRIES})"),
+                    if capped {
+                        format!("review restarted (attempt {attempt} of {MAX_RETRIES})")
+                    } else {
+                        format!("review restarted (attempt {attempt})")
+                    },
                 ));
             }
             let why = if self.cfg.gh_user.is_none() {

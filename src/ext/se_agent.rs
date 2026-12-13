@@ -2,18 +2,10 @@
 
 use serde_json::Value;
 
-/// One agent of `se agents list`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SeAgent {
-    pub state: String,
-    pub stable_target_id: Option<String>,
-    pub provider_key: Option<String>,
-    /// The tab label, e.g. `T-12 Add the thing`.
-    pub label: Option<String>,
-}
+use super::launcher::Agent;
 
 /// The agents of a `se agents list --output json` answer.
-pub fn parse_agents(data: &Value) -> Vec<SeAgent> {
+pub fn parse_agents(data: &Value) -> Vec<Agent> {
     data.pointer("/response/agents")
         .and_then(Value::as_array)
         .map(|list| {
@@ -25,7 +17,7 @@ pub fn parse_agents(data: &Value) -> Vec<SeAgent> {
                             .filter(|s| !s.is_empty())
                             .map(String::from)
                     };
-                    SeAgent {
+                    Agent {
                         state: text("state").unwrap_or_default(),
                         stable_target_id: text("stable_target_id"),
                         provider_key: text("provider_key"),
@@ -49,12 +41,8 @@ fn card_word(label: &str) -> Option<&str> {
 /// 3. else, with no target, the first `claude` agent; with a target that matches nothing
 ///    (super.engineering ids expire when the app restarts) the sole `claude` agent, never a
 ///    guess among several.
-pub fn pick_agent(
-    agents: &[SeAgent],
-    target: Option<&str>,
-    label: Option<&str>,
-) -> Option<SeAgent> {
-    let claude: Vec<&SeAgent> = agents
+pub fn pick_agent(agents: &[Agent], target: Option<&str>, label: Option<&str>) -> Option<Agent> {
+    let claude: Vec<&Agent> = agents
         .iter()
         .filter(|a| a.provider_key.as_deref() == Some("claude"))
         .collect();
@@ -67,7 +55,7 @@ pub fn pick_agent(
         return Some(a.clone());
     }
     if let Some(word) = label.and_then(card_word) {
-        let named: Vec<&&SeAgent> = claude
+        let named: Vec<&&Agent> = claude
             .iter()
             .filter(|a| a.label.as_deref().and_then(card_word) == Some(word))
             .collect();
@@ -84,7 +72,7 @@ pub fn pick_agent(
 /// Whether an agent's `state` says it still runs: `working`, `idle`, `review`, or waiting
 /// for an approval or a permission (the states [`pick_agent`]'s callers map, A.2). An
 /// exited, stopped or unknown agent does not.
-fn is_live(agent: &SeAgent) -> bool {
+fn is_live(agent: &Agent) -> bool {
     let low = agent.state.to_lowercase();
     matches!(low.as_str(), "working" | "idle" | "review")
         || low.contains("approv")
@@ -94,7 +82,7 @@ fn is_live(agent: &SeAgent) -> bool {
 /// The worker a launch that timed out may have started: the one live `claude` agent whose
 /// label starts with the same card id as `label`. Never an exited agent of an earlier
 /// attempt, a tab without that label, or a guess among several.
-pub fn pick_launched(agents: &[SeAgent], label: &str) -> Option<SeAgent> {
+pub fn pick_launched(agents: &[Agent], label: &str) -> Option<Agent> {
     let word = card_word(label)?;
     let mut found = agents.iter().filter(|a| {
         a.provider_key.as_deref() == Some("claude")

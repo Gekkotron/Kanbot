@@ -106,6 +106,31 @@ fn a_later_sent_comment_locks_it_even_after_the_memo_was_reset() {
 }
 
 #[test]
+fn a_comment_wake_or_a_start_for_it_locks_it() {
+    use crate::domain::comment_route::{STARTED, woken_busy, woken_launched, woken_sent};
+    let wakes = [
+        ("comment", woken_sent("kb-t-1")),
+        ("move", woken_launched("kb-t-1")),
+        ("comment", STARTED.to_string()),
+    ];
+    for (action, text) in wakes {
+        let (_d, store, id) = setup();
+        row(&store, "T-001", "autopilot", action, &text);
+        let err = edit(&store, id, "x", "user", at(1)).unwrap_err();
+        assert!(
+            matches!(err, StoreError::Conflict(ref m) if m == ALREADY_SENT),
+            "{text}: {err}"
+        );
+    }
+    let (_d, store, id) = setup();
+    row(&store, "T-001", "autopilot", "move", &woken_busy("kb-t-1"));
+    assert!(
+        edit(&store, id, "x", "user", at(1)).is_ok(),
+        "a busy worker gets it later"
+    );
+}
+
+#[test]
 fn a_person_quoting_the_sent_text_does_not_lock_it() {
     let (_d, store, id) = setup();
     row(&store, "T-001", "bob", "comment", SENT);

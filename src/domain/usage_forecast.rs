@@ -102,10 +102,16 @@ pub struct Forecast {
     pub week: Option<Outlook>,
     /// Agents allowed (workers and reviews), 1..=`of`; `None` while the pace rule is off.
     pub cap: Option<i64>,
-    /// `max_workers_total`.
+    /// The agent ceiling: `max_workers_total`, or `auto_agents_max` with auto agents.
     pub of: i64,
     /// The window whose budget sets the cap, when one does.
     pub bound: Option<Kind>,
+    /// A per-agent rate is known: a board agent has run. `cap` is then usually the estimate,
+    /// but right after a 5-hour reset it may be the default (`of`, or the auto start value)
+    /// when neither window has an estimate yet; the week window usually has one.
+    pub estimated: bool,
+    /// Auto agents are on: the cap may sit at the ceiling and still counts.
+    pub auto: bool,
     /// The readings of the current 5-hour window: (unix seconds, percent).
     pub readings: Vec<(i64, f64)>,
 }
@@ -264,7 +270,13 @@ impl Forecaster {
             return;
         }
         if let Some((a, _)) = self.allowed(l, at) {
-            self.cap = Some(step(self.cap, a, total));
+            let next = match (self.cap, l.start) {
+                // Auto agents: the first estimate may lower the start at once, but raises it
+                // one step per read like any other cap.
+                (None, Some(start)) => step(None, a, total).min(start.clamp(1, total.max(1))),
+                (prev, _) => step(prev, a, total),
+            };
+            self.cap = Some(next);
         }
     }
 
@@ -274,11 +286,12 @@ impl Forecaster {
         let five_hour = self.outlook(Kind::FiveHour, l, now);
         let week = self.outlook(Kind::Week, l, now);
         let of = total.max(1);
-        let cap = l.pace.then(|| self.cap.unwrap_or(of).clamp(1, of));
-        let bound = self
-            .allowed(l, now)
-            .filter(|(a, _)| *a < of as f64)
-            .map(|(_, k)| k);
+        let cap = l
+            .pace
+            .then(|| self.cap.unwrap_or(l.start.unwrap_or(of)).clamp(1, of));
+        let allowed = self.allowed(l, now);
+        let estimated = self.per_agent.iter().any(Option::is_some);
+        let bound = allowed.filter(|(a, _)| *a < of as f64).map(|(_, k)| k);
         let readings = match last.reading.five_hour.as_ref() {
             Some(w) => self
                 .samples
@@ -296,6 +309,8 @@ impl Forecaster {
             cap,
             of,
             bound,
+            estimated,
+            auto: l.start.is_some(),
             readings,
         })
     }
@@ -304,3 +319,7 @@ impl Forecaster {
 #[cfg(test)]
 #[path = "usage_forecast_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "usage_forecast_auto_tests.rs"]
+mod auto_tests;

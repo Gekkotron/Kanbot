@@ -27,11 +27,24 @@ pub(super) fn runs(w: &mut World, spec: &CmdSpec) -> CmdOutput {
     }
 }
 
-/// `gh run rerun`: refused `rerun_refusals` times first.
-pub(super) fn rerun(w: &mut World, _: &CmdSpec) -> CmdOutput {
-    if w.rerun_refusals == 0 {
+/// `gh run rerun <run>`: refused `run_refusals[run]` times first for that run, else
+/// `rerun_refusals` times first for any run.
+pub(super) fn rerun(w: &mut World, spec: &CmdSpec) -> CmdOutput {
+    let run = spec
+        .line()
+        .split_whitespace()
+        .find_map(|a| a.parse::<i64>().ok());
+    let left = match run.and_then(|r| w.run_refusals.get_mut(&r)) {
+        Some(left) => left,
+        None => &mut w.rerun_refusals,
+    };
+    if *left == 0 {
         return CmdOutput::ok("");
     }
-    w.rerun_refusals -= 1;
-    CmdOutput::fail(1, "run 900 cannot be rerun; it is still in progress")
+    *left -= 1;
+    let run = run.unwrap_or(0);
+    CmdOutput::fail(
+        1,
+        format!("run {run} cannot be rerun; it is still in progress"),
+    )
 }

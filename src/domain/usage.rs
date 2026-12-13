@@ -40,6 +40,9 @@ pub struct Limits {
     pub hold_week: i64,
     /// The forecast controller: cap the agents so the usage lands on the hold at the reset.
     pub pace: bool,
+    /// Auto agents: the cap before the first estimate, and the cap may rise to the ceiling.
+    /// `None` while auto agents are off.
+    pub start: Option<i64>,
 }
 
 impl Limits {
@@ -101,13 +104,13 @@ pub fn hold(r: &Reading, l: &Limits, now: i64) -> Option<String> {
     over(&r.five_hour, l.hold_5h, "5-hour").or_else(|| over(&r.week, l.hold_week, "weekly"))
 }
 
-/// A worker total lowered by the forecast: fewer agents than `max_workers_total` fit in the
-/// budget left before the reset.
+/// The agent cap of the forecast: fewer agents than the ceiling fit in the budget left before
+/// the reset, or (auto agents) the number the forecast sets, up to the ceiling.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaceCap {
     /// Agents allowed (workers and reviews), at least 1.
     pub cap: i64,
-    /// `max_workers_total`.
+    /// The agent ceiling (`max_workers_total`, or `auto_agents_max` with auto agents).
     pub of: i64,
     /// The forecast percent at the reset of the window that sets the cap.
     pub projected: f64,
@@ -115,9 +118,10 @@ pub struct PaceCap {
     pub text: String,
 }
 
-/// The cap of the forecast, when the pace rule is on and it is below the total.
+/// The cap of the forecast, when the pace rule is on and it is below the ceiling, or at any
+/// value while auto agents are on.
 pub fn pace_cap(f: &Forecast) -> Option<PaceCap> {
-    let cap = f.cap.filter(|c| *c < f.of)?;
+    let cap = f.cap.filter(|c| *c < f.of || f.auto)?;
     let (name, o) = match (f.bound, &f.five_hour, &f.week) {
         (Some(Kind::Week), _, Some(w)) => ("weekly", w),
         (_, Some(o), _) => ("5-hour", o),

@@ -5,26 +5,26 @@ use crate::domain::time::parse_iso;
 use crate::review::AUTO_KEY;
 use crate::review::fixture::Fx;
 
-const TIMEOUT: &str = "review: claude timed out";
+pub(super) const TIMEOUT: &str = "review: claude timed out";
 
-fn block(fx: &Fx, id: &str, actor: &str, comment: &str) {
+pub(super) fn block(fx: &Fx, id: &str, actor: &str, comment: &str) {
     fx.store
         .write(|tx| task_ops::move_to(tx, id, "blocked", actor, Some(comment), None, None))
         .unwrap();
 }
 
-fn rows(fx: &Fx, id: &str) -> Vec<HistoryRow> {
+pub(super) fn rows(fx: &Fx, id: &str) -> Vec<HistoryRow> {
     fx.store.read(|c| history::for_task(c, id, None)).unwrap()
 }
 
 /// `mins` minutes after the card's latest block.
-fn after_block(fx: &Fx, id: &str, mins: i64) -> DateTime<Utc> {
+pub(super) fn after_block(fx: &Fx, id: &str, mins: i64) -> DateTime<Utc> {
     let r = rows(fx, id);
     let b = r.iter().rev().find(|r| is_move(r, "blocked")).unwrap();
     parse_iso(&b.ts).unwrap() + Duration::minutes(mins)
 }
 
-fn status(fx: &Fx, id: &str) -> String {
+pub(super) fn status(fx: &Fx, id: &str) -> String {
     fx.store
         .read(|c| tasks::get_required(c, &fx.svc.att_dir, id, Some(0)))
         .unwrap()
@@ -88,7 +88,7 @@ fn the_checkout_failure_reason_keeps_its_detail() {
     assert_eq!(
         retry_comments(&fx, &id),
         [
-            "review: retrying after a transient failure (could not check out the PR branch: git fetch failed), attempt 1 of 5"
+            "review: retrying after a transient failure (could not check out the PR branch: git fetch failed), attempt 1"
         ]
     );
 }
@@ -175,7 +175,7 @@ fn a_runner_outage_block_is_retried_too() {
     assert_eq!(
         retry_comments(&fx, &id),
         [
-            "review: retrying after a transient failure (CI never got a GitHub runner (runner outage) after 2 re-runs: memory), attempt 1 of 5"
+            "review: retrying after a transient failure (CI never got a GitHub runner (runner outage) after 2 re-runs: memory), attempt 1"
         ]
     );
     assert_eq!(status(&fx, &id), "testing");
@@ -200,7 +200,7 @@ fn a_github_network_error_block_is_retried_too() {
     assert_eq!(
         retry_comments(&fx, &id),
         [
-            "review: retrying after a transient failure (network error: gh pr view failed: net/http: TLS handshake timeout), attempt 1 of 5"
+            "review: retrying after a transient failure (network error: gh pr view failed: net/http: TLS handshake timeout), attempt 1"
         ]
     );
     assert_eq!(status(&fx, &id), "testing");
@@ -352,63 +352,4 @@ fn a_card_without_a_pr_is_left_alone() {
     );
     assert_eq!(status(&fx, id), "blocked");
     assert!(retry_comments(&fx, id).is_empty());
-}
-
-/// `KANBAN_REVIEWER` of the `n`th spawned `kanbot review`.
-fn reviewer_env(fx: &Fx, n: usize) -> String {
-    let spec = fx
-        .fake
-        .specs()
-        .into_iter()
-        .filter(|s| s.program == "/opt/kanbot")
-        .nth(n)
-        .expect("a spawned review");
-    spec.env
-        .iter()
-        .find(|(k, _)| k == "KANBAN_REVIEWER")
-        .map(|(_, v)| v.to_string_lossy().into_owned())
-        .expect("KANBAN_REVIEWER")
-}
-
-/// A review of `id` with `reviewer` (or the settings') that ends, then the timeout block.
-fn timed_out_run(fx: &Fx, id: &str, reviewer: Option<Provider>) {
-    fx.svc
-        .submit_with_reviewer(id, "default", "a card", Mode::Button, false, reviewer)
-        .unwrap();
-    fx.svc.finish(id, Some(1), false);
-    block(fx, id, REVIEW_ACTOR, TIMEOUT);
-}
-
-fn groq_settings(fx: &Fx) {
-    fx.store
-        .write(|tx| settings::set_text_settings(tx, &[("review_provider", Some("groq"))]))
-        .unwrap();
-}
-
-#[test]
-fn the_retry_keeps_the_reviewer_a_person_chose() {
-    let fx = Fx::new();
-    groq_settings(&fx);
-    let id = fx.pr_card("testing");
-    timed_out_run(&fx, &id, Some(Provider::Claude));
-    assert_eq!(reviewer_env(&fx, 0), "claude");
-    fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
-    assert_eq!(status(&fx, &id), "testing");
-    assert_eq!(reviewer_env(&fx, 1), "claude", "not the settings' groq");
-}
-
-#[test]
-fn the_retry_of_a_run_that_followed_the_settings_follows_them_again() {
-    let fx = Fx::new();
-    groq_settings(&fx);
-    let id = fx.pr_card("testing");
-    // An earlier run with a chosen reviewer must not leak into a later one.
-    timed_out_run(&fx, &id, Some(Provider::Claude));
-    fx.store
-        .write(|tx| task_ops::move_to(tx, &id, "testing", REVIEW_ACTOR, None, None, None))
-        .unwrap();
-    timed_out_run(&fx, &id, None);
-    fx.svc.retry_transient_blocks_at(after_block(&fx, &id, 5));
-    assert_eq!(status(&fx, &id), "testing");
-    assert_eq!(reviewer_env(&fx, 2), "groq");
 }
