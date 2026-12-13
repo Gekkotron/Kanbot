@@ -33,7 +33,10 @@ pub(crate) fn setup() -> Setup {
     let f = Fixture::new();
     f.project("demo", "normal");
     let card = f.card_in("demo", "a card", "in_progress", "normal");
-    let wt = "/work/wt-1".to_string();
+    // a real folder: the sync skips the branch PR lookup for a worktree gone from disk
+    let wt_dir = f.dir.path().join("wt-1");
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    let wt = wt_dir.to_string_lossy().into_owned();
     let worker = f.worker(&card, "demo", WorkerState::Running, Some(&wt));
     f.ctx
         .store

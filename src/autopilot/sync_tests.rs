@@ -68,7 +68,7 @@ fn a_working_card_gets_its_status_pr_and_ci() {
             .into_iter()
             .find(|c| c.line().starts_with("gh pr list"))
             .unwrap();
-    assert_eq!(list.cwd.as_deref(), Some(Path::new("/work/wt-1")));
+    assert_eq!(list.cwd.as_deref(), Some(Path::new(&s.wt)));
     assert!(list.env.iter().any(|(k, v)| k == "GH_TOKEN" && v == "tok"));
 }
 
@@ -362,4 +362,43 @@ fn a_detached_head_falls_back_to_the_recorded_branch() {
     pr_on_branch(&s, "HEAD", "feat/x");
     run_sync(&s.f.ctx);
     assert_eq!(status(&s).unwrap().pr_url.as_deref(), Some(PR));
+}
+
+#[test]
+fn a_worktree_gone_from_disk_gets_no_branch_lookup() {
+    let s = setup();
+    agent_rules(&s, "idle", "done");
+    pr_on_branch(&s, "fix/renamed", "fix/renamed");
+    std::fs::remove_dir(&s.wt).unwrap();
+    let msg = run_sync(&s.f.ctx);
+    assert_eq!(msg, "synced 1 card(s)");
+    let calls = s.f.fake.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("gh pr list") || c.starts_with("git ")),
+        "{calls:?}"
+    );
+    assert_eq!(status(&s).unwrap().pr_url, None);
+}
+
+#[test]
+fn a_worktree_gone_from_disk_still_follows_a_known_pr() {
+    let s = setup();
+    agent_rules(&s, "idle", "done");
+    pr_on_branch(&s, "fix/renamed", "fix/renamed");
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE workers SET pr=?1 WHERE id=?2",
+                rusqlite::params![PR, s.worker],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    std::fs::remove_dir(&s.wt).unwrap();
+    run_sync(&s.f.ctx);
+    let st = status(&s).unwrap();
+    assert_eq!((st.pr_url.as_deref(), st.pr_number), (Some(PR), Some(7)));
 }
