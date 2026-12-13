@@ -1,0 +1,5 @@
+{ "id": "rpc-10", "ok": true, "result": { "orcaSessionId": "chat-0001", "kind": "chat",
+  "agent": "claude", "source": "chat", "limited": true, "state": "working",
+  "entries": [ { "kind": "message", "role": "assistant", "text": "Old question?" },
+               { "kind": "message", "role": "user", "text": "The answer." } ] },
+  "_meta": { "runtimeId": "rt-1" } }

@@ -1,0 +1,32 @@
+{
+  "id": "rpc-2",
+  "ok": true,
+  "result": {
+    "worktrees": [
+      { "id": "repo-1::/srv/repo", "repoId": "repo-1", "path": "/srv/repo", "head": "abc123",
+        "branch": "refs/heads/main", "isBare": false, "isMainWorktree": true, "displayName": "repo",
+        "comment": "", "linkedIssue": null, "linkedPR": null, "isArchived": false,
+        "isUnread": false, "isPinned": false, "sortOrder": 0, "lastActivityAt": 0,
+        "workspaceStatus": "in-progress", "parentWorktreeId": null, "childWorktreeIds": [],
+        "lineage": null, "hostId": "local",
+        "git": { "path": "/srv/repo", "head": "abc123", "branch": "refs/heads/main",
+                 "isBare": false, "isMainWorktree": true } },
+      { "id": "repo-1::/srv/wt/kb-t-1-x", "repoId": "repo-1", "path": "/srv/wt/kb-t-1-x",
+        "head": "def456", "branch": "refs/heads/kb-t-1-x", "isBare": false,
+        "isMainWorktree": false, "displayName": "kb-t-1-x", "comment": "T-1 x",
+        "linkedIssue": null, "linkedPR": null, "isArchived": false, "isUnread": false,
+        "isPinned": false, "sortOrder": 1, "lastActivityAt": 1760000000000,
+        "workspaceStatus": "in-progress", "parentWorktreeId": null, "childWorktreeIds": [],
+        "lineage": null, "hostId": "local",
+        "git": { "path": "/srv/wt/kb-t-1-x", "head": "def456", "branch": "refs/heads/kb-t-1-x",
+                 "isBare": false, "isMainWorktree": false } },
+      { "id": "repo-1::/srv/wt/detached", "repoId": "repo-1", "path": "/srv/wt/detached",
+        "head": "0f0f0f", "branch": "", "isBare": false, "isMainWorktree": false,
+        "displayName": "", "comment": "", "isArchived": false, "hostId": "local" }
+    ],
+    "totalCount": 3,
+    "truncated": false,
+    "hostScope": { "hostIds": ["local"], "omittedHostIds": [] }
+  },
+  "_meta": { "runtimeId": "rt-1" }
+}

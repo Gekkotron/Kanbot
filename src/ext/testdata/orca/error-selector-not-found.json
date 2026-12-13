@@ -1,0 +1,4 @@
+{ "id": "local", "ok": false, "error": { "code": "selector_not_found",
+  "message": "No worktree matches path:/srv/wt/gone.",
+  "data": { "validSelectorForms": ["id:<repo-id>::<path>", "path:<path>"] } },
+  "_meta": { "runtimeId": "rt-1" } }

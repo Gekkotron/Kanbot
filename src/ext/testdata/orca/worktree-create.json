@@ -1,0 +1,16 @@
+{
+  "id": "rpc-3",
+  "ok": true,
+  "result": {
+    "worktree": {
+      "id": "repo-1::/srv/wt/kb-t-2-y", "repoId": "repo-1", "path": "/srv/wt/kb-t-2-y",
+      "head": "abc123", "branch": "refs/heads/kb-t-2-y", "isBare": false,
+      "isMainWorktree": false, "displayName": "kb-t-2-y", "comment": "T-2 y",
+      "git": { "path": "/srv/wt/kb-t-2-y", "head": "abc123", "branch": "refs/heads/kb-t-2-y",
+               "isBare": false, "isMainWorktree": false }
+    },
+    "setup": { "policy": "skip" },
+    "startupTerminal": { "spawned": true, "handle": "term_s1", "surface": "terminal" }
+  },
+  "_meta": { "runtimeId": "rt-1" }
+}

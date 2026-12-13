@@ -1,0 +1,3 @@
+{ "id": "local", "ok": false, "error": { "code": "agent_terminal_unsupported",
+  "message": "Agent 3540ecf3-47c3-4876-b825-81bf5d6b3595 is a terminal agent. This Orca host can't send to terminal agents by ID yet; message it with `orca orchestration send` to its terminal handle. Nothing was sent." },
+  "_meta": { "runtimeId": "rt-1" } }
