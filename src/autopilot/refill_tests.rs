@@ -48,6 +48,7 @@ fn info(id: &str, approved: usize, auto_refill: bool, refill_min: i64) -> Projec
         path: None,
         priority: "normal".into(),
         max_workers: None,
+        launcher: crate::domain::launcher::SE,
         description: String::new(),
         goal: String::new(),
         se_project: None,

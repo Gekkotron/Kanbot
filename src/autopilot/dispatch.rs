@@ -13,7 +13,8 @@ use super::discover::{ProjectInfo, blocked_blank, discover, high_candidates};
 use super::dispatch_pace::hold_and_pace;
 use super::dispatch_skip::{passed_over, start_waits};
 use super::start::{Start, start_card_at, start_forced_at};
-use super::{Ctx, PassResult, reconcile, recover, recover_worker, refill, resume, wake};
+use super::{Ctx, PassResult, launchers, reconcile, recover, recover_worker, refill, resume, wake};
+use crate::domain::launcher::display;
 use crate::domain::settings::Settings;
 use crate::ext::se::AGENT_TIMEOUT;
 use crate::store::settings as store_settings;
@@ -161,15 +162,22 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     if settings.automation_paused {
         return PassResult::ok("skip: automation is paused");
     }
-    let (se_map, meta) = match ctx.launcher().inventory(AGENT_TIMEOUT) {
-        Ok(inv) => (inv.primary_projects(super::real_path), inv.meta),
-        Err(e) => {
-            return PassResult::classify(format!("skip: super.engineering not reachable ({e})"));
-        }
+    let kinds = match launchers::in_use(ctx) {
+        Ok(k) => k,
+        Err(e) => return PassResult::classify(format!("error: {e}")),
     };
-    ctx.se_cache.set(se_map.clone());
-    ctx.se_cache.set_blocked(blocked_blank(&meta));
-    let projects = match discover(ctx, &se_map, &meta) {
+    // One inventory per launcher in use. Only when none answers does the run stop; the
+    // projects of one that does not answer wait (`<Name> not reachable`).
+    let views = launchers::read_views(ctx, &kinds, AGENT_TIMEOUT);
+    let down = views.down();
+    if views.all_down() {
+        return PassResult::classify(format!("skip: {}", down.join("; ")));
+    }
+    for (kind, view) in views.read() {
+        ctx.se_cache.set(kind, view.primaries.clone());
+        ctx.se_cache.set_blocked(kind, blocked_blank(&view.meta));
+    }
+    let projects = match discover(ctx, &views) {
         Ok(p) => p,
         Err(e) => return PassResult::classify(format!("error: {e}")),
     };
@@ -203,7 +211,7 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
     let projects = if refilled.is_empty() && recovered.is_empty() {
         projects
     } else {
-        match discover(ctx, &se_map, &meta) {
+        match discover(ctx, &views) {
             Ok(p) => p,
             Err(e) => return PassResult::classify(format!("error: {e}")),
         }
@@ -281,16 +289,12 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
                 skipped += 1;
             }
             Start::SeRefused(why) => {
-                tracing::warn!(
-                    "dispatch: {}: super.engineering refused: {why}",
-                    cand.card_id
-                );
+                let name = display(project.launcher);
+                tracing::warn!("dispatch: {}: {name} refused: {why}", cand.card_id);
                 if forced {
                     ctx.forced.add(&cand.card_id);
                 }
-                error = Some(format!(
-                    "super.engineering refused to create a worktree: {why}"
-                ));
+                error = Some(format!("{name} refused to create a worktree: {why}"));
                 break;
             }
             Start::HalfStarted(why) => {
@@ -318,6 +322,14 @@ pub fn run_dispatch_at(ctx: &Ctx, now: DateTime<Utc>) -> PassResult {
         Some(w) if rest == "nothing to start" => w,
         Some(w) => format!("{w}; {rest}"),
         None => rest,
+    };
+    // A launcher that did not answer while another did: its projects waited (the run is an
+    // error, unless a start failed first).
+    let rest = if down.is_empty() {
+        rest
+    } else {
+        error.get_or_insert(format!("skip: {}", down.join("; ")));
+        format!("{rest}; {}", down.join("; "))
     };
     PassResult {
         result: with_refills(

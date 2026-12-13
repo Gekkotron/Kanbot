@@ -19,6 +19,7 @@ pub(super) fn case(title: &str) -> Case {
         path: Some(repo),
         priority: "normal".into(),
         max_workers: None,
+        launcher: crate::domain::launcher::SE,
         description: String::new(),
         goal: "ship it".into(),
         se_project: Some("se-1".into()),

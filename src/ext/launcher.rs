@@ -1,7 +1,7 @@
 //! The app that runs the workers' worktrees and agents (docs/superpowers/specs/
 //! 2026-12-11-orca-launcher-design.md). The autopilot asks a [`Launcher`] and reads only the
 //! types here; each backend turns its own answers into them: super.engineering
-//! (`super::se::Se`, in use) and Orca (`super::orca::Orca`, not routed to yet).
+//! (`super::se::Se`, the default) and Orca (`super::orca::Orca`), picked per project.
 
 use std::collections::HashMap;
 use std::path::Path;

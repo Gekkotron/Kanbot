@@ -87,7 +87,7 @@ fn a_transient_workspace_list_failure_is_retried_then_deletes_without_a_by_hand_
 }
 
 fn cleanup_released_at(f: &Fixture, now: &str) -> Vec<(String, String, String)> {
-    super::cleanup_released(&f.ctx, &f.ctx.gh(), now).unwrap()
+    super::cleanup_released(&f.ctx, &f.ctx.gh(), now, &[]).unwrap()
 }
 
 #[test]

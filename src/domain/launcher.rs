@@ -1,5 +1,5 @@
 //! A project's worker launcher: which program starts and watches its workers
-//! (docs/BEHAVIOR.md, B.1.9). Only the setting exists so far; nothing routes on it yet.
+//! (docs/BEHAVIOR.md, B.1.9; the autopilot routes on it, A.1.6).
 
 use super::Invalid;
 use super::pyrepr::{repr_list, repr_str};
@@ -10,6 +10,21 @@ pub const SE: &str = "se";
 pub const ORCA: &str = "orca";
 /// Every launcher a project can name.
 pub const LAUNCHERS: [&str; 2] = [SE, ORCA];
+
+/// The launcher's name in messages: `super.engineering` or `Orca`. Anything but `orca`
+/// is super.engineering, the default.
+pub fn display(launcher: &str) -> &'static str {
+    if launcher == ORCA {
+        "Orca"
+    } else {
+        "super.engineering"
+    }
+}
+
+/// `launcher` as one of [`LAUNCHERS`]: an unknown value is [`SE`], the default.
+pub fn known(launcher: &str) -> &'static str {
+    parse_launcher(launcher).unwrap_or(SE)
+}
 
 /// A launcher name, exact match, no normalization.
 pub fn parse_launcher(value: &str) -> Result<&'static str, Invalid> {
@@ -29,6 +44,16 @@ pub fn parse_launcher(value: &str) -> Result<&'static str, Invalid> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_in_messages_and_unknown_values_are_se() {
+        assert_eq!(display(SE), "super.engineering");
+        assert_eq!(display(ORCA), "Orca");
+        assert_eq!(display("other"), "super.engineering");
+        assert_eq!(known("orca"), ORCA);
+        assert_eq!(known(""), SE);
+        assert_eq!(known("Orca"), SE);
+    }
 
     #[test]
     fn only_se_and_orca_are_launchers() {

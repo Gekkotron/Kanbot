@@ -84,8 +84,10 @@ pub enum Outcome {
     },
 }
 
-/// Evaluate a final card's worktree. `items` is the workspace list or the error reading it.
+/// Evaluate a final card's worktree. `items` is the launcher's list (`app` names it in the
+/// reason) or the error reading it.
 pub fn evaluate(
+    app: &str,
     worktree: &str,
     repo: &str,
     items: &Result<Vec<WorktreeItem>, String>,
@@ -106,7 +108,7 @@ pub fn evaluate(
         } else {
             Outcome::Result(
                 "failed",
-                "worktree not found in super.engineering for this project".into(),
+                format!("worktree not found in {app} for this project"),
             )
         };
     };

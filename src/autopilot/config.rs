@@ -37,7 +37,7 @@ pub struct AutopilotConfig {
     /// `KANBAN_SE_BIN`, default `~/.super.engineering/bin/se`.
     pub se_bin: PathBuf,
     /// `KANBAN_ORCA_BIN`, default `orca` (`orca-ide` on Linux), found on the tool `PATH`.
-    /// Read only so far: no launcher runs it yet.
+    /// Runs the workers of the projects set to Orca.
     pub orca_bin: PathBuf,
     pub gh_user: Option<String>,
     pub git_name: Option<String>,
