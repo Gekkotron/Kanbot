@@ -215,7 +215,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    worktree (`git -C <worktree> rev-parse --abbrev-ref HEAD`, run only when no URL is known:
    a worker may switch to a branch of its own; skipped when git fails or `HEAD` is detached),
    then, if that found no PR and it differs, for the row's `branch` (the PR may have been
-   opened there before the switch); no branch at all, no lookup. If url: `gh pr
+   opened there before the switch); no branch at all, no lookup. A worktree that is not a
+   directory on disk (deleted while its card is still tracked) gets no git call and no
+   branch lookup: no PR unless a known source has one, and no warning. If url: `gh pr
    view <url> --json number,state,statusCheckRollup` -> number, CI state. gh env: `GH_TOKEN`
    from `gh auth token --user <gh_user>` (cached per pass). On any gh error keep the last memo
    values for pr_url/pr_number/ci.

@@ -16,7 +16,10 @@ fn worktree_lists(s: &Setup) -> usize {
     s.f.fake
         .calls()
         .iter()
-        .filter(|c| c.contains("se agents list --worktree /work/"))
+        .filter(|c| {
+            c.contains("se agents list --worktree /work/")
+                || c.contains(&format!("se agents list --worktree {}", s.wt))
+        })
         .count()
 }
 
