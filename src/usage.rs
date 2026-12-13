@@ -145,10 +145,21 @@ fn forecast_json(f: &Forecast) -> Value {
             Kind::FiveHour => "5-hour",
             Kind::Week => "weekly",
         }),
+        "target": f.target,
         "estimated": f.estimated,
         "auto": f.auto,
         "readings": f.readings.iter().map(|(at, pct)| json!({"at": iso(*at), "pct": round(*pct, 1)})).collect::<Vec<_>>(),
     })
+}
+
+/// The kanbot.log line for a change of the read error: a new or different failure, or a
+/// good read after one. The same failure again says nothing, so a long outage is one line.
+fn read_error_change(before: Option<&str>, after: Option<&str>) -> Option<String> {
+    match (before, after) {
+        (b, Some(e)) if b != Some(e) => Some(format!("usage: read failed: {e}")),
+        (Some(_), None) => Some("usage: read again after a failure".into()),
+        _ => None,
+    }
 }
 
 impl UsageGate {
@@ -214,6 +225,7 @@ impl UsageGate {
         let _busy = Busy(&self.busy);
         let answer = self.source.fetch().and_then(|body| usage::parse(&body));
         let mut st = self.lock();
+        let error_before = st.error.clone();
         match answer {
             Ok(reading) => {
                 let sample = Sample {
@@ -229,7 +241,14 @@ impl UsageGate {
             Err(e) => st.error = Some(e),
         }
         let after = Self::sig(&st, s, now, unix);
+        let error_note = read_error_change(error_before.as_deref(), st.error.as_deref());
+        let failed = st.error.is_some();
         drop(st);
+        match error_note {
+            Some(n) if failed => tracing::warn!("{n}"),
+            Some(n) => tracing::info!("{n}"),
+            None => {}
+        }
         if before.0 != after.0 {
             match &after.0 {
                 Some(h) => tracing::info!("usage: new workers and reviews wait ({h})"),
