@@ -21,9 +21,13 @@ const UNREACHABLE: &[&str] = &[
     "invalid_runtime_response",
 ];
 
+/// Kanbot's own code, not Orca's: a call made before `agent launch` (the worktree's agent
+/// list, the closing of its terminals) timed out, so no agent was launched ([`not_launched`]).
+const NOT_LAUNCHED: &str = "launch_not_started";
+
 /// Codes worth trying again later that do not mean Orca is down: a removal still running
-/// on the host after the CLI stopped waiting.
-const PASSING: &[&str] = &["worktree_removal_in_progress"];
+/// on the host after the CLI stopped waiting, a launch whose preparation timed out.
+const PASSING: &[&str] = &["worktree_removal_in_progress", NOT_LAUNCHED];
 
 /// Codes that say Orca refuses the work for every card, until a person fixes it: no access
 /// to its socket, a runtime too old for the call, a sign-in or confirmation it wants.
@@ -98,16 +102,41 @@ pub fn is_unreachable(error: &str) -> bool {
         return true;
     }
     match parse(error) {
+        Some(OrcaError {
+            code: Some(NOT_LAUNCHED),
+            detail,
+        }) => is_unreachable(inner(detail)),
         Some(OrcaError { code: Some(c), .. }) => UNREACHABLE.contains(&c),
         Some(e) => network(e.detail),
         None => false,
     }
 }
 
+/// The failure of a call made before `agent launch`. A timeout of it is no lost launch,
+/// since no launch was attempted: it becomes a [`NOT_LAUNCHED`] failure, which is transient
+/// (tried again) and never [`is_timeout`], and which keeps whether Orca is unreachable.
+/// Any other failure is returned unchanged.
+pub fn not_launched(error: String) -> String {
+    if !is_timeout(&error) {
+        return error;
+    }
+    format!("orca launch failed (not launched): [{NOT_LAUNCHED}] {error}")
+}
+
+/// The wrapped failure in a [`NOT_LAUNCHED`] failure's detail.
+fn inner(detail: &str) -> &str {
+    detail
+        .strip_prefix(&format!("[{NOT_LAUNCHED}] "))
+        .unwrap_or(detail)
+}
+
 /// Whether an `orca` call may have done its work without saying so: Kanbot killed it at its
 /// timeout, or its reply was lost after the request left (a [`LOST`] code not marked `(not
 /// sent)`, or `runtime_unavailable` marked `(sent)`).
 pub fn is_timeout(error: &str) -> bool {
+    if code(error) == Some(NOT_LAUNCHED) {
+        return false;
+    }
     if is_orca(error) && error.ends_with(KILLED) {
         return true;
     }

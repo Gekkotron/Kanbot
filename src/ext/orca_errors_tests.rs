@@ -90,3 +90,24 @@ fn se_texts_keep_their_meaning() {
     assert!(se::is_unreachable("se not runnable (x)"));
     assert!(se::is_timeout("se layout run failed (signal): timed out"));
 }
+
+#[test]
+fn a_timeout_before_the_launch_is_tried_again_and_never_a_lost_launch() {
+    let killed = not_launched("orca agent list failed (signal): timed out".into());
+    assert_eq!(
+        killed,
+        "orca launch failed (not launched): [launch_not_started] orca agent list failed \
+         (signal): timed out"
+    );
+    assert!(!se::is_timeout(&killed));
+    assert!(se::is_transient(&killed));
+    // A killed call may mean Orca stopped answering: that stays visible.
+    assert!(se::is_unreachable(&killed));
+    assert!(!se::is_refusal(&killed));
+    let lost =
+        not_launched("orca terminal close failed (1): [operation_unknown] outcome unknown".into());
+    assert!(!se::is_timeout(&lost) && se::is_transient(&lost), "{lost}");
+    assert!(!se::is_unreachable(&lost));
+    // Anything else is left as it was.
+    assert_eq!(not_launched(DOWN.into()), DOWN);
+}

@@ -120,7 +120,10 @@ those field names until live captures replace them.
   `invalid_runtime_response` are unreachable (and transient); `runtime_access_denied`,
   `incompatible_runtime`, `authentication_required` and the like are refusals; a lost reply
   (`runtime_timeout`, `operation_unknown` unless not sent) is a timeout, so a launch is never
-  simply run again.
+  simply run again. Only `orca agent launch` can lose a launch: a timeout of the `agent list`
+  or `terminal close` that `launch` runs first becomes `orca launch failed (not launched):
+  [launch_not_started] <the failure>`, Kanbot's own code, which is transient and never a
+  timeout (and unreachable when the wrapped failure is).
 - **Gaps left:** `orca worktree list` has no uncommitted or unpushed counts and no PR state,
   so the cleanup closes an Orca worktree but never deletes it. Orca has no tab label, so
   after a launch whose reply was lost the dispatcher cannot adopt the agent by label and the

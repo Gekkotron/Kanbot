@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::launcher::{Agent, Created, Inventory, Launcher};
 use super::orca::Orca;
-use super::orca_errors::is_unreachable;
+use super::orca_errors::{is_unreachable, not_launched};
 use super::orca_parse::inventory;
 
 impl Launcher for Orca<'_> {
@@ -70,12 +70,17 @@ impl Launcher for Orca<'_> {
         label: &str,
         prompt: &str,
     ) -> Result<Created, String> {
-        let listed = self.agent_list(worktree)?.unwrap_or_default();
+        // Only a timeout of `agent launch` itself may have launched an agent.
+        let listed = self
+            .agent_list(worktree)
+            .map_err(not_launched)?
+            .unwrap_or_default();
         let old = listed
             .iter()
             .any(|a| a.terminal && a.agent.provider_key.as_deref() == Some("claude"));
         if old {
-            self.terminals_close(&format!("path:{worktree}"))?;
+            self.terminals_close(&format!("path:{worktree}"))
+                .map_err(not_launched)?;
         }
         self.agent_launch(worktree, model, label, prompt)
     }
@@ -97,3 +102,7 @@ impl Launcher for Orca<'_> {
         self.worktree_rm(id, true)
     }
 }
+
+#[cfg(test)]
+#[path = "orca_launcher_tests.rs"]
+mod tests;
