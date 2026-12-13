@@ -480,8 +480,8 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     rate exists, and after a read error or a stale reading the dispatcher's total), the first
     estimate may lower that start at once but raises it one step per read, and the cap applies
     even at the ceiling (`at most 8 of 8 agents`). (T-647) A reset frees budget, so it never lowers
-    the auto cap: through a new 5-hour window the cap is kept (raised to the start value if below
-    it), and the first estimate of that window may lower it at once, then it rises one step per
+    the auto cap: through a new 5-hour or weekly window the cap is kept (raised to the start value
+    if below it), and the first estimate after that reset may lower it at once, then it rises one step per
     read again. While no window has an outlook (right after a reset, before the new window has a
     burn) and a per-agent rate is known, the cap still applies, with the text `usage reset, no burn
     yet: at most 8 of 8 agents`, so the dispatcher does not fall back to the start value. Turned off, a cap above `max_workers_total`
@@ -1844,7 +1844,7 @@ Read-only, no subprocess. Reads the `workers` table, the store and the job queue
   value with auto agents; `cap` may also fall back to that default right after a 5-hour reset,
   with `estimated` still true, when neither window has an estimate yet: the week window usually
   has one, and then sets the cap on that same read, T-622; with auto agents it keeps the cap from
-  before the reset instead, at least the start value, T-647),
+  before the reset instead, at least the start value, also after a weekly reset, T-647),
   `auto` (T-623) true while auto agents are on, `readings` the kept readings of the current
   5-hour window. A reading older than 30 min shows `five_hour`, `week`, `hold`, `cap` and
   `forecast` as null; `error` (the last failed read, cleared by a good one) and `checked_at` (the last

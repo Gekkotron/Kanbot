@@ -182,6 +182,31 @@ fn auto_cap_still_applies_once_the_last_reading_is_past_its_resets() {
 }
 
 #[test]
+fn auto_weekly_reset_after_a_tight_cap_starts_from_the_start_value() {
+    // The week nears its hold (two agents burn 6 %/h, an hour before the reset): the cap steps
+    // down to one, bound by the week. The 5-hour window is idle (none in the answer).
+    let l = auto(4);
+    let mut f = Forecaster::default();
+    let rw = T0 + 2 * HOUR;
+    let mut t = T0;
+    while t <= T0 + HOUR {
+        f.record(read(t, None, Some((90.0 + 6.0 * hours(t), rw)), 2), &l, 8);
+        t += 5 * MIN;
+    }
+    let fc = f.forecast(&l, 8, T0 + HOUR).unwrap();
+    assert_eq!((fc.cap, fc.bound), (Some(1), Some(Kind::Week)));
+    // The week resets: its budget is whole again, so the cap is raised to the start value,
+    // not kept at the tight one until the new week has a burn.
+    let t = rw + 5 * MIN;
+    f.record(read(t, None, Some((0.0, rw + WEEK_SECS)), 1), &l, 8);
+    let fc = f.forecast(&l, 8, t).unwrap();
+    assert_eq!((fc.five_hour.is_none(), fc.week.is_none()), (true, true));
+    let c = pace_cap(&fc).expect("the cap still applies");
+    assert_eq!((c.cap, c.of), (4, 8));
+    assert_eq!(c.text, "usage reset, no burn yet: at most 4 of 8 agents");
+}
+
+#[test]
 fn target_is_the_agents_the_estimate_allows() {
     let l = auto(4);
     let mut f = Forecaster::default();
