@@ -2801,7 +2801,8 @@ user accounts, one shared token. Off by default.
   the token; a connection the listener had already accepted is refused from then on, since no
   token is valid. Disconnect phones ends the LAN WebSocket clients too. (Kanbot, T-585) The
   gate takes the revoke signal before it checks the token, so a revoke that lands between the
-  gate and the socket's handler still ends that socket at once.
+  gate and the socket's handler still ends that socket at once. A LAN socket the gate did not
+  hand that signal to still ends on the next revoke.
 - **Start.** When `kanbot serve` starts with phone access on, the LAN listener starts with the
   stored token (a new one if none is stored). A failure (no address, bind error, non-loopback
   host) is logged and shown in Settings, never retried; the loopback board starts anyway.

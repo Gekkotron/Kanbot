@@ -4,10 +4,23 @@
 use axum::extract::{Extension, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, header};
 use axum::response::Response;
+use tokio::sync::watch;
 
 use super::AppState;
 use super::lan::Revocation;
 use crate::live::ws::{self, origin_allowed};
+
+/// What ends a client when its token stops being valid (phone access turned off, or
+/// Disconnect phones): on the LAN listener the receiver the gate took before it checked the
+/// token, else a fresh one, so a socket the gate did not mark still ends on the next
+/// revoke. `None` on loopback.
+pub(super) fn revocation_of(
+    state: &AppState,
+    gate: Option<Revocation>,
+) -> Option<watch::Receiver<u64>> {
+    gate.map(|Revocation(closed)| closed)
+        .or_else(|| state.lan.then(|| state.phone.closed()))
+}
 
 pub async fn ws_route(
     State(state): State<AppState>,
@@ -21,9 +34,7 @@ pub async fn ws_route(
         text(header::HOST),
         &state.cfg.cors_origins,
     );
-    // On the LAN listener the gate passed the token and took the epoch receiver: a client
-    // ends when its token stops being valid (phone access turned off, or Disconnect phones).
-    let closed = revocation.map(|Extension(Revocation(closed))| closed);
+    let closed = revocation_of(&state, revocation.map(|Extension(r)| r));
     upgrade.on_upgrade(move |socket| async move {
         match (allowed, closed) {
             (false, _) => ws::refuse(socket).await,

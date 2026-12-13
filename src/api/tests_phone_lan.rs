@@ -303,3 +303,41 @@ async fn ws_needs_the_cookie_and_ends_when_phones_are_disconnected() {
     assert!(connect(Some(format!("kb_phone={token}"))).await.is_err());
     off(&h).await;
 }
+
+/// Whether `closed` fires within `ms`.
+async fn fires(closed: &mut tokio::sync::watch::Receiver<u64>, ms: u64) -> bool {
+    let wait = std::time::Duration::from_millis(ms);
+    matches!(
+        tokio::time::timeout(wait, closed.changed()).await,
+        Ok(Ok(()))
+    )
+}
+
+#[tokio::test]
+async fn ws_ends_on_a_revoke_by_the_gate_receiver_else_a_fresh_one_on_the_lan() {
+    use super::lan::Revocation;
+    use super::ws_route::revocation_of;
+
+    let (h, _) = board_on("127.0.0.1");
+    turn_on(&h).await;
+    let mut lan = h.state.clone();
+    lan.lan = true;
+
+    // Loopback: no gate, nothing ends the socket.
+    assert!(revocation_of(&h.state, None).is_none());
+
+    // The gate's receiver is the one used: a rotate between the gate and the handler is
+    // seen, which a receiver taken in the handler would mark as seen already.
+    let gate = Revocation(h.state.phone.closed());
+    h.state.phone.rotate(&h.state).unwrap();
+    let mut closed = revocation_of(&lan, Some(gate)).expect("the gate's receiver");
+    assert!(fires(&mut closed, 1000).await, "the rotate after the gate");
+
+    // On the LAN without the gate's receiver (a path the gate did not take for `/ws`), a
+    // fresh one still ends the socket on the next revoke.
+    let mut closed = revocation_of(&lan, None).expect("the LAN falls back");
+    assert!(!fires(&mut closed, 50).await, "nothing changed yet");
+    h.state.phone.rotate(&h.state).unwrap();
+    assert!(fires(&mut closed, 1000).await, "the next rotate");
+    off(&h).await;
+}
