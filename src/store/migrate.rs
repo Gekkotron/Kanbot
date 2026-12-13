@@ -167,6 +167,8 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     // Kanbot's auto-refill (A.1.8): additive, off by default, so an older server still runs.
     add_column(&tx, "projects", "auto_refill", "INTEGER NOT NULL DEFAULT 0")?;
     add_column(&tx, "projects", "refill_min", "INTEGER NOT NULL DEFAULT 5")?;
+    // Kanbot: which launcher starts the project's workers (`se` or `orca`); older rows are `se`.
+    add_column(&tx, "projects", "launcher", "TEXT NOT NULL DEFAULT 'se'")?;
     // Kanbot: indexes for the statistics page, so it reads only the rows it counts.
     tx.execute_batch(STATS_INDEXES)?;
     bump(&tx, 14)?;
