@@ -388,3 +388,6 @@ fn doctor_lists_them_and_writes_nothing() {
     // only ps was run, nothing that changes state
     assert!(fake.calls().iter().all(|c| c.starts_with("ps -o lstart=")));
 }
+
+#[path = "maintenance_stale_slot_tests.rs"]
+mod slot;
