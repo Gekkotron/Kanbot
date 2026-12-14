@@ -22,7 +22,7 @@ const UNREACHABLE: &[&str] = &[
 ];
 
 /// Kanbot's own code, not Orca's: a call made before `agent launch` (the worktree's agent
-/// list, the closing of its terminals) timed out, so no agent was launched ([`not_launched`]).
+/// list, the listing and closing of the old agent's terminal) timed out, so no agent was launched ([`not_launched`]).
 const NOT_LAUNCHED: &str = "launch_not_started";
 
 /// Codes worth trying again later that do not mean Orca is down: a removal still running
@@ -30,7 +30,11 @@ const NOT_LAUNCHED: &str = "launch_not_started";
 const PASSING: &[&str] = &["worktree_removal_in_progress", NOT_LAUNCHED];
 
 /// Codes that say Orca refuses the work for every card, until a person fixes it: no access
-/// to its socket, a runtime too old for the call, a sign-in or confirmation it wants.
+/// to its socket, a runtime too old for the call, a sign-in or confirmation it wants. Some
+/// come from the CLI process rather than the runtime (Orca 1.4.305, under
+/// `app.asar.unpacked/out/cli`): `runtime_access_denied` on `EPERM`/`EACCES` reaching the
+/// socket (`runtime/connection/runtime-access-denied.js`), `authentication_required` and
+/// `confirmation_required` from commands that want a sign-in or `--yes`.
 const REFUSAL: &[&str] = &[
     "runtime_access_denied",
     "incompatible_runtime",

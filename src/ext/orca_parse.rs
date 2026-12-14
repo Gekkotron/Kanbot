@@ -85,6 +85,19 @@ fn item(row: &Value) -> Option<WorktreeItem> {
     })
 }
 
+/// `Err` (`[list_truncated] …`) when a list answer says Orca held rows back: on a partial
+/// `orca worktree list` a worker's worktree goes unseen, and a start creates a second one.
+pub fn whole(result: &Value, key: &str) -> Result<(), String> {
+    if !flag(result, "truncated") {
+        return Ok(());
+    }
+    let shown = list(result, key).len();
+    Err(match result.get("totalCount").and_then(Value::as_u64) {
+        Some(total) => format!("[list_truncated] Orca listed {shown} of {total} {key}"),
+        None => format!("[list_truncated] Orca listed only the first {shown} {key}"),
+    })
+}
+
 /// The inventory in the results of `orca repo list` and `orca worktree list`. A repo is a
 /// project: its id stands for both the project and its workspace, and a blank worktree can
 /// always be created in it.
@@ -133,12 +146,31 @@ pub fn state(orca: &str) -> String {
     }
 }
 
-/// An agent of `orca agent list`, and whether it runs in a terminal (Orca cannot send it a
-/// message) rather than as a chat.
+/// An agent of `orca agent list`, whether it runs in a terminal (Orca cannot send it a
+/// message) rather than as a chat, and the leaf id of its pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrcaAgent {
     pub agent: Agent,
     pub terminal: bool,
+    /// The leaf of its `paneKey` (`<tabId>:<leafId>`), a UUID that also names its terminal
+    /// in `orca terminal list` ([`terminals_at`]).
+    pub leaf: Option<String>,
+}
+
+/// The leaf id of a `paneKey` `<tabId>:<leafId>`.
+fn leaf(pane_key: &str) -> Option<String> {
+    let (tab, leaf) = pane_key.split_once(':')?;
+    (!tab.is_empty() && !leaf.is_empty() && !leaf.contains(':')).then(|| leaf.to_string())
+}
+
+/// The handles of the terminals of an `orca terminal list` result whose pane leaf is one of
+/// `leaves`.
+pub fn terminals_at(result: &Value, leaves: &[&str]) -> Vec<String> {
+    list(result, "terminals")
+        .iter()
+        .filter(|t| text(t, "leafId").is_some_and(|l| leaves.contains(&l)))
+        .filter_map(|t| text(t, "handle").map(String::from))
+        .collect()
 }
 
 /// The agents of an `orca agent list` result. The id is the raw `orcaSessionId`, missing
@@ -154,6 +186,7 @@ pub fn agents(result: &Value) -> Vec<OrcaAgent> {
                 label: text(a, "title").map(String::from),
             },
             terminal: text(a, "kind") == Some("terminal"),
+            leaf: text(a, "paneKey").and_then(leaf),
         })
         .collect()
 }

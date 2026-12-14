@@ -654,8 +654,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    cannot create worktrees for this project (<value>)`).
    **Kanbot (T-642):** the run reads one inventory per launcher used by those projects
    (super.engineering alone when there are none): `se workspace list`, or `orca repo list
-   --json` then `orca worktree list --json` (an Orca repo is a project, its id also the
-   workspace). Each project is looked up in its own launcher's, and the texts name it: `repo
+   --json` then `orca worktree list --limit 100000 --json` (an Orca repo is a project, its id
+   also the workspace; a list Orca marks `truncated` fails the read with `[list_truncated]`). Each project is looked up in its own launcher's, and the texts name it: `repo
    not registered in Orca`, `Orca cannot create worktrees for this project (<value>)`. When no
    launcher answers, the run returns `"skip: <Name> not reachable (<error>)"` (joined with `;
    ` when several fail; `skip: super.engineering not reachable (...)` on a board on it alone,
@@ -950,7 +950,9 @@ id order. Writes use the actor `autopilot`.
   new worker instead (below). Kanbot (T-642): on Orca, a wake sends to a chat agent with
   `orca agent send --id <id> --text <text> --json`; Orca cannot send to a terminal agent, so
   the comment then goes to a new session in the same worktree (the Orca backend first closes
-  the worktree's terminals when a terminal Claude agent is listed there).
+  the terminal of each terminal Claude agent listed there, found by its pane in `orca terminal
+  list --worktree path:<p> --limit 1000 --json` and closed with `orca terminal close --terminal
+  <handle> --json`; the worktree's other terminals, a person's shells included, keep running).
 - **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
   within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a

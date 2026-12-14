@@ -5,16 +5,16 @@
     "agents": [
       { "orcaSessionId": "3540ecf3-47c3-4876-b825-81bf5d6b3595", "kind": "terminal",
         "agent": "claude", "state": "done", "worktreeId": "repo-1::/srv/wt/kb-t-1-x",
-        "workspace": "kb-t-1-x", "repo": "repo", "hostId": "local", "paneKey": "tab-1:leaf-1",
+        "workspace": "kb-t-1-x", "repo": "repo", "hostId": "local", "paneKey": "tab-1:11111111-1111-4111-8111-111111111111",
         "title": "T-1 x", "lastAssistantMessage": "Done.", "updatedAt": 1760000000000 },
       { "orcaSessionId": null, "kind": "terminal", "agent": "codex", "state": "working",
-        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-2:leaf-1",
+        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-2:22222222-2222-4222-8222-222222222222",
         "title": null, "lastAssistantMessage": null, "updatedAt": 1760000000001 },
       { "orcaSessionId": "chat-0001", "kind": "chat", "agent": "claude", "state": "blocked",
-        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-3:leaf-1",
+        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-3:33333333-3333-4333-8333-333333333333",
         "title": "Review", "lastAssistantMessage": "May I run it?", "updatedAt": 1760000000002 },
       { "orcaSessionId": "chat-0002", "kind": "chat", "agent": "claude", "state": "waiting",
-        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-4:leaf-1",
+        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-4:44444444-4444-4444-8444-444444444444",
         "title": "", "lastAssistantMessage": null, "updatedAt": 1760000000003 }
     ],
     "truncated": false

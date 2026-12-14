@@ -6,8 +6,9 @@
 //!   worktree id (`id:<repo-id>::<path>`).
 //! - Orca sends messages only to chat agents. A terminal agent answers `false` to
 //!   [`Launcher::send`], so a comment wake launches a new session in the same worktree;
-//!   [`Launcher::launch`] first closes the worktree's terminals when a terminal Claude agent
-//!   is listed there, so two workers never share it. The relay, which also gets `false`, kills
+//!   [`Launcher::launch`] first closes the terminal of each terminal Claude agent listed
+//!   there, so two workers never share it. Only those panes: a person's shells, dev servers
+//!   and other agents in the worktree keep running. The relay, which also gets `false`, kills
 //!   nothing and tries again on a later pass.
 
 use std::path::Path;
@@ -75,12 +76,17 @@ impl Launcher for Orca<'_> {
             .agent_list(worktree)
             .map_err(not_launched)?
             .unwrap_or_default();
-        let old = listed
+        // The panes of the old terminal Claude agents, matched to their terminals by leaf.
+        let leaves: Vec<&str> = listed
             .iter()
-            .any(|a| a.terminal && a.agent.provider_key.as_deref() == Some("claude"));
-        if old {
-            self.terminals_close(&format!("path:{worktree}"))
-                .map_err(not_launched)?;
+            .filter(|a| a.terminal && a.agent.provider_key.as_deref() == Some("claude"))
+            .filter_map(|a| a.leaf.as_deref())
+            .collect();
+        if !leaves.is_empty() {
+            let handles = self.terminals_at(worktree, &leaves).map_err(not_launched)?;
+            for handle in handles {
+                self.terminal_close(&handle).map_err(not_launched)?;
+            }
         }
         self.agent_launch(worktree, model, label, prompt)
     }

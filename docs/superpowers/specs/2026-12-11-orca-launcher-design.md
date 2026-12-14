@@ -108,9 +108,12 @@ those field names until live captures replace them.
   `--worktree id:<repo-id>::<path>` (`orca worktree list` row `id`).
 - **Terminal agents:** `orca agent send` answers `agent_terminal_unsupported` for them, so
   `send` returns `false` (and kills nothing: the relay also gets `false` and tries later). A
-  comment wake then launches in the same worktree, and `launch` first runs `orca terminal close
-  --worktree path:<p> --all` when `orca agent list` shows a terminal Claude agent there, so two
-  workers never share it. A chat launch gives its session id (`outcome.sessionId`); a terminal
+  comment wake then launches in the same worktree, and `launch` first closes the terminal of
+  each terminal Claude agent `orca agent list` shows there, so two workers never share it: the
+  leaf of its `paneKey` (`<tabId>:<leafId>`) names its row in `orca terminal list --worktree
+  path:<p> --limit 1000`, closed with `orca terminal close --terminal <handle>`
+  (`terminal_not_found`, `terminal_handle_stale` and `terminal_gone` count as closed). Never
+  `--all` there: it would also stop a person's shells and other agents in the worktree (T-659). A chat launch gives its session id (`outcome.sessionId`); a terminal
   agent has none until it reports, and the sync finds it by provider.
 - **States:** `done` reads as `idle`, `blocked` and `waiting` as an approval wait.
 - **Errors:** every failure is `orca <a> <b> failed (<exit>): [<code>] <message>`, plus
@@ -118,10 +121,11 @@ those field names until live captures replace them.
   starting with `orca ` to `src/ext/orca_errors.rs`, which decides on the code:
   `runtime_unavailable`, `runtime_timeout`, `remote_runtime_unavailable` and
   `invalid_runtime_response` are unreachable (and transient); `runtime_access_denied`,
-  `incompatible_runtime`, `authentication_required` and the like are refusals; a lost reply
+  `incompatible_runtime`, `authentication_required` and the like are refusals (some of these
+  codes are raised by the CLI process, `app.asar.unpacked/out/cli`, not by the runtime); a lost reply
   (`runtime_timeout`, `operation_unknown` unless not sent) is a timeout, so a launch is never
   simply run again. Only `orca agent launch` can lose a launch: a timeout of the `agent list`
-  or `terminal close` that `launch` runs first becomes `orca launch failed (not launched):
+  or the `terminal list` and `terminal close` that `launch` runs first becomes `orca launch failed (not launched):
   [launch_not_started] <the failure>`, Kanbot's own code, which is transient and never a
   timeout (and unreachable when the wrapped failure is).
 - **Gaps left:** `orca worktree list` has no uncommitted or unpushed counts and no PR state,
