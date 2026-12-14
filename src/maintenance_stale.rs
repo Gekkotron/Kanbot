@@ -10,6 +10,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 
 use super::Problem;
+use crate::autopilot::release::{IDLE_TESTING_GRACE_SECS, agent_is_waiting};
 use crate::domain::time::parse_iso;
 use crate::ext::cmd::{Cmd, CmdSpec};
 use crate::review::flow::RUN_DEADLINE_SEC;
@@ -29,7 +30,7 @@ pub fn problems(
     now: DateTime<Utc>,
 ) -> crate::store::Result<Vec<Problem>> {
     let mut out = Vec::new();
-    out.extend(store.read(slot_held)?);
+    out.extend(store.read(|c| slot_held(c, now))?);
     let jobs = store.read(running_jobs)?;
     out.extend(review_jobs(&jobs, cmd, now));
     out.extend(store.read(stale_worktrees)?);
@@ -37,15 +38,44 @@ pub fn problems(
     Ok(out)
 }
 
-/// Running workers whose card is finished: they still count in the caps.
-fn slot_held(c: &Connection) -> crate::store::Result<Option<Problem>> {
-    let items = strings(
+/// A card in `testing` without a PR is left to the sync this long after the grace period.
+const TESTING_MARGIN_SECS: i64 = 120;
+
+/// Running workers whose card is finished: they still count in the caps. A card in
+/// `testing` without a PR link counts once its agent is idle or gone (no status row) and
+/// the card moved there more than the release grace (plus a margin) ago.
+fn slot_held(c: &Connection, now: DateTime<Utc>) -> crate::store::Result<Option<Problem>> {
+    let mut items = strings(
         c,
         "SELECT w.task_id || ' (' || t.status || ')' FROM workers w \
          JOIN tasks t ON t.id = w.task_id \
          WHERE w.state = 'running' AND t.status IN ('done', 'uat', 'cancelled') \
          ORDER BY w.task_id, w.id",
     )?;
+    let mut st = c.prepare(
+        "SELECT w.task_id, t.moved_at, s.state FROM workers w \
+         JOIN tasks t ON t.id = w.task_id \
+         LEFT JOIN task_agent_status s ON s.task_id = w.task_id \
+         WHERE w.state = 'running' AND t.status = 'testing' \
+         AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.task_id = t.id \
+                         AND l.type = 'pr' AND l.value != '') \
+         ORDER BY w.task_id, w.id",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let limit = IDLE_TESTING_GRACE_SECS + TESTING_MARGIN_SECS;
+    for row in rows {
+        let (id, moved_at, agent) = row?;
+        let waited = parse_iso(&moved_at).is_some_and(|t| (now - t).num_seconds() >= limit);
+        if waited && agent_is_waiting(agent.as_deref()) {
+            items.push(format!("{id} (testing, no PR)"));
+        }
+    }
     Ok(problem(
         "worker-slot-held",
         &items,

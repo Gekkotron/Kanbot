@@ -547,8 +547,15 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   `GET /api/usage` and `GET /api/agents` (`usage`) show it (A.3.1).
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
-  `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a
-  value, else stays running; `blocked`->`blocked`; `uat`/`done`/`cancelled`->`done`. Cards back
+  `finished_state`: status `testing` -> `done` if the card has a link `type=="pr"` with a
+  value; (Kanbot, T-670) without a PR it is also `done` once the worker no longer works: its
+  agent status is `idle` or `gone` (no status row counts as `gone`) and the card moved to
+  `testing` 10 min (`IDLE_TESTING_GRACE_SECS`, 600 s) ago or more. The card stays in Testing,
+  waiting for the person; only the slot is freed (`released_by` `kanban-sync`). A worker whose
+  agent is `working`, `question`, `approval` or `unknown`, or inside the grace period, keeps
+  its slot. Moving the card back to `analyst`/`in_progress` re-opens the row (below), and the
+  worktree is untouched meanwhile: cleanup (A.1.7) waits on a card that is not final.
+  Otherwise `testing` stays running; `blocked`->`blocked`; `uat`/`done`/`cancelled`->`done`. Cards back
   in approved/backlog are released as `cancelled` by the dispatcher (A.1.8). Card fetch failure
   keeps the row. The update sets `state, released_by:"kanban-sync", ended:now` after re-reading
   inside the transaction.
@@ -2379,7 +2386,9 @@ kept as is) and returns the path.
   in this order. Each `fix` starts with the built-in mechanism that should have cleared it
   (`should have been ...`), so the bug is easy to file. Each `what` names at most 10 cards,
   then `and N more`.
-  - `worker-slot-held`: `workers` rows in `running` whose card is done, uat or cancelled; they
+  - `worker-slot-held`: `workers` rows in `running` whose card is done, uat or cancelled, or
+    (T-670) is in testing without a `pr` link while its agent is idle or gone (no status row)
+    and the card moved there more than 12 min ago (the 10 min grace of A.1.6 plus 2 min); they
     count in the caps (A.1.6). Mechanism: the sync's auto-release (`release_finished`).
   - `review-job-gone`: `command_jobs` rows in `running` with no pid, or whose
     `ps -o lstart= -p <pid>` no longer equals `proc_start`. Mechanism: the review queue's
