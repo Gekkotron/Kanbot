@@ -306,3 +306,61 @@ fn an_unreadable_reply_is_an_error_value_and_fix_is_refused() {
     assert!(a.wants_diff() && !a.runner_commits());
     assert_eq!(a.provider(), Provider::Groq);
 }
+
+/// Groq's answer when the model wrote no valid JSON in `json_object` mode (T-674).
+const JSON_FAILED: &str = r#"{"error":{"message":"Failed to validate JSON. Please adjust your prompt. See 'failed_generation' for more details.","type":"invalid_request_error","code":"json_validate_failed","failed_generation":""}}"#;
+
+#[test]
+fn a_json_validate_failure_is_retried_at_once() {
+    let (r, sleeps, calls, _d) = run(
+        vec![
+            (400, "HTTP/2 400\r\n\r\n", JSON_FAILED),
+            (200, "HTTP/2 200\r\n\r\n", VERDICT),
+        ],
+        Some("k"),
+    );
+    assert_eq!(
+        core::parse_verdict(&r.unwrap().value),
+        core::Verdict::Findings(vec![])
+    );
+    assert!(sleeps.is_empty());
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn a_failed_generation_holding_json_is_the_verdict() {
+    let body = r#"{"error":{"message":"Failed to validate JSON.","code":"json_validate_failed","failed_generation":"Sure: {\"findings\":[]}"}}"#;
+    let (r, _, calls, _d) = run(vec![(400, "", body)], Some("k"));
+    assert_eq!(
+        core::parse_verdict(&r.unwrap().value),
+        core::Verdict::Findings(vec![])
+    );
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn repeated_json_validate_failures_are_a_transient_error() {
+    let (r, sleeps, calls, _d) = run(vec![(400, "", JSON_FAILED); 3], Some("k"));
+    let Err(AgentError::Network(t)) = r else {
+        panic!("{r:?}");
+    };
+    assert!(t.contains("json_validate_failed"), "{t}");
+    // The review's transient-block retry (A.2.8) must not read it as a permanent failure.
+    assert_eq!(
+        crate::domain::transient::classify(&t).class,
+        crate::domain::transient::Class::Permanent
+    );
+    assert_eq!(crate::domain::transient::classify(&t).kind, "unknown");
+    assert!(sleeps.is_empty());
+    assert_eq!(calls, 3);
+}
+
+#[test]
+fn another_400_is_still_an_error_value() {
+    let body = r#"{"error":{"message":"bad model","code":"model_not_found"}}"#;
+    let (r, _, calls, _d) = run(vec![(400, "", body)], Some("k"));
+    let out = r.unwrap();
+    assert!(out.is_error());
+    assert_eq!(out.result(), "HTTP 400: bad model");
+    assert_eq!(calls, 1);
+}

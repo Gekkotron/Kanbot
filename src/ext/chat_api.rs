@@ -199,6 +199,20 @@ impl Agent for ChatApi<'_> {
             if http::too_large(code, &body) {
                 return Err(AgentError::TooLarge(http::message(&body)));
             }
+            if let Some(generated) = http::json_validate_failed(code, &body) {
+                // A verdict with a slip around it is still a verdict.
+                if json_in(&generated).is_some() {
+                    let reply = json!({"choices": [{"message": {"content": generated}}]});
+                    return Ok(self.answer(&reply.to_string(), tail(&out.stderr, 2000)));
+                }
+                if calls < MAX_CALLS {
+                    continue;
+                }
+                // Transient (A.2.8): the review is retried later rather than left blocked.
+                return Err(AgentError::Network(format!(
+                    "{name}: no valid JSON from the model after {calls} tries (json_validate_failed)"
+                )));
+            }
             match code {
                 200 => return Ok(self.answer(&body, tail(&out.stderr, 2000))),
                 401 | 403 => return Err(AgentError::Rejected(format!("HTTP {code}"))),
