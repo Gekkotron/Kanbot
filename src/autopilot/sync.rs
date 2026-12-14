@@ -397,3 +397,7 @@ mod outage_tests;
 #[cfg(test)]
 #[path = "sync_stop_tests.rs"]
 mod stop_tests;
+
+#[cfg(test)]
+#[path = "sync_branch_tests.rs"]
+mod branch_tests;
