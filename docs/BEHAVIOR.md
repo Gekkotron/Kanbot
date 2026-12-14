@@ -1318,7 +1318,8 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
 5. Review: `reviewed = HEAD sha`; `reviews += 1`; run claude (A.2.4) with the full review
    prompt, or (Kanbot, T-529) the re-review prompt when the review before asked for a fix
    round (step 6) and no merge round came since; usage-limit detect;
-   `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`.
+   `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`
+   (Kanbot, T-675: a reply that is not a failed run is asked for once more first).
    Comment `findings_comment(n, findings)`: `🔍 review round N: clean` or `🔍 review round N:` +
    lines `[important|nit] file[:line] — summary`.
 6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
@@ -1482,7 +1483,9 @@ again within a minute).
 - VERDICT_SCHEMA: `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}`.
   `parse_verdict`: `is_error` -> fail with `result[:300]` (or "no structured_output");
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails
-  the whole verdict); bool is not a line number.
+  the whole verdict); bool is not a line number. Kanbot (T-675): `structured_output` an object
+  with no `findings` key -> `the reviewer answered with a JSON object without a \`findings\`
+  list (keys: <sorted, up to 5>), not a verdict` (never the raw values).
 - Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
   already installed when it has a lockfile, so install nothing else. Run checks in the foreground
   and wait for them to finish: no background tasks or monitors, and do not end your turn while

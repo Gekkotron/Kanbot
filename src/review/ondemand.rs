@@ -4,7 +4,7 @@
 //! card: a reason that would block a Review & merge run is only commented.
 
 use super::Mode;
-use super::core::{self, Verdict};
+use super::core;
 use super::fix::Round;
 use super::flow::{Flow, Run, Stop};
 
@@ -41,16 +41,9 @@ impl Run<'_> {
         let pr = self.fresh_pr()?;
         self.reviews += 1;
         let prompt = self.review_prompt(pr.number, None, "");
-        let out = self.review_step(pr.number, &pr.base_ref_name, &prompt, None)?;
-        match core::parse_verdict(&out.value) {
-            Verdict::Findings(f) => {
-                self.say(&core::findings_comment(self.reviews, &f));
-                Ok(())
-            }
-            Verdict::Unreadable(why) => Err(Stop::Block(format!(
-                "review: could not read the review verdict: {why}"
-            ))),
-        }
+        let f = self.review_findings(pr.number, &pr.base_ref_name, &prompt, None)?;
+        self.say(&core::findings_comment(self.reviews, &f));
+        Ok(())
     }
 }
 
