@@ -2771,7 +2771,8 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    `dictation.js`: pure dictation helpers (support check, title split, insert at the caret,
    transcript, language, messages); `mic.js`: the mic buttons and Settings › Dictation.
 10. `project-modal.js`: project create/edit, source wizard (plan candidates, tabs), connect, folder
-    picker.
+    picker; `project-form.js`: its pure helpers (form checks, the create-time settings patch, the
+    id slug, source and import texts).
 11. `settings.js`: settings modal, agent limits, autopilot status and Run now, snapshot, profile,
     theme toggle. `update.js`: Settings › Update (arm, start, watch) and its pure helpers.
     `phone.js`: Settings › Phone access (switch, QR code, Disconnect phones) and its pure helpers.
