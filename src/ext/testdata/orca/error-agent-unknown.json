@@ -1,3 +1,14 @@
-{ "id": "rpc-12", "ok": false, "error": { "code": "agent_unknown",
-  "message": "No agent chat-9 on this Orca. If it runs on another host, pass --environment." },
-  "_meta": { "runtimeId": "rt-1" } }
+{
+  "id": "e450ddba-6675-4f09-9b03-d1f4899e3b36",
+  "ok": false,
+  "error": {
+    "code": "agent_unknown",
+    "message": "No agent 11111111-2222-4333-8444-555555555555 on this Orca. If it runs on another host, run this there or add `--environment <host>`.",
+    "data": {
+      "effectsApplied": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "ee26c13d-1a17-44a9-bac3-c766ffbbf50a"
+  }
+}
