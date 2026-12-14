@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::Cmd;
 use super::cmd::CmdSpec;
+use super::error_text::error_detail;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -19,7 +20,7 @@ fn git(cmd: &dyn Cmd, path: &str, dir: &Path, args: &[&str]) -> Result<String, S
         .run(&spec)
         .map_err(|e| format!("git not runnable ({e})"))?;
     if !out.success() {
-        let err: String = out.stderr.trim().chars().take(200).collect();
+        let err = error_detail(&out.stderr);
         return Err(format!("git {} failed: {err}", args.first().unwrap_or(&"")));
     }
     Ok(out.stdout.trim().to_string())
@@ -156,6 +157,24 @@ mod tests {
         let err = fetch(&fake, "/bin", Path::new("/r"), "origin", "main").unwrap_err();
         assert_eq!(err, "git fetch failed: could not resolve host");
         assert_eq!(fake.calls()[0], "git -C /r fetch --quiet origin main");
+    }
+
+    #[test]
+    fn a_failed_git_call_reports_the_fatal_line_not_the_progress() {
+        use crate::ext::error_text::T672_STDERR;
+        let fake = FakeCmd::new();
+        fake.once("git -C /r fetch", CmdOutput::fail(128, T672_STDERR));
+        let err = fetch(&fake, "/bin", Path::new("/r"), "origin", "main").unwrap_err();
+        assert!(err.starts_with("git fetch failed: "), "{err}");
+        assert!(
+            err.contains("git-lfs filter-process: git-lfs: command not found"),
+            "{err}"
+        );
+        assert!(err.contains("fatal: could not smudge"), "{err}");
+        assert!(
+            !err.contains('\r') && !err.contains("Updating files"),
+            "{err}"
+        );
     }
 
     #[test]

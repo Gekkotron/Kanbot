@@ -14,6 +14,7 @@ pub mod claude_auth;
 pub mod claude_usage;
 pub mod cmd;
 pub mod codex;
+pub mod error_text;
 pub mod fake;
 pub mod gemini;
 pub mod gh;

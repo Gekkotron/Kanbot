@@ -16,6 +16,26 @@ fn workspace_walk_finds_items_and_primary_projects() {
 }
 
 #[test]
+fn a_failed_se_call_reports_the_fatal_line_not_the_git_progress() {
+    use crate::ext::error_text::T672_STDERR;
+    let fake = FakeCmd::new();
+    fake.once("/bin/se worktree create", CmdOutput::fail(1, T672_STDERR));
+    let se = Se::new(&fake, std::path::Path::new("/bin/se"));
+    let err = se.worktree_create("ws", "p", "l", "n").unwrap_err();
+    assert!(err.starts_with("se worktree create failed (1): "), "{err}");
+    assert!(
+        err.contains("git-lfs filter-process: git-lfs: command not found"),
+        "{err}"
+    );
+    assert!(err.contains("fatal: could not smudge"), "{err}");
+    assert!(
+        !err.contains('\r') && !err.contains("Updating files"),
+        "{err}"
+    );
+    assert!(err.chars().count() <= "se worktree create failed (1): ".len() + 200);
+}
+
+#[test]
 fn created_answer_is_searched_for_path_and_target() {
     let data = json!({"response": {"worktree": {"path": "/wt/abc"},
         "agent": {"stable_target_id": "terminal:1"}}});
