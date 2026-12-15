@@ -54,6 +54,7 @@ fn info(id: &str, approved: usize, auto_refill: bool, refill_min: i64) -> Projec
         se_project: None,
         se_workspace: None,
         target: "main".into(),
+        gh_user: Some("bot".into()),
         problem: None,
         approved: vec![cand; approved],
         auto_refill,

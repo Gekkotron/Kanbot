@@ -17,6 +17,7 @@ use super::{AutopilotConfig, Ctx, PassResult, SeCache, dispatch, intake, real_pa
 use crate::domain::settings::Settings;
 use crate::live::ws::Hub;
 use crate::store::Store;
+use crate::store::projects::Project;
 use crate::store::settings as store_settings;
 
 /// How often the loop looks at the settings and the clock.
@@ -225,19 +226,16 @@ impl Runner {
 
     /// The autopilot problem of a project, for `GET /api/projects`: no repo path, repo not
     /// in its launcher (`se`, `orca`; as of the last dispatcher run that read it), or no
-    /// GitHub user. Excluded projects have none.
-    pub fn problem_for(
-        &self,
-        project_id: &str,
-        path: Option<&str>,
-        launcher: &str,
-    ) -> Option<String> {
-        if self.cfg.excluded(project_id) {
+    /// GitHub user (neither its own nor `KANBAN_GH_USER`). Excluded projects have none.
+    pub fn problem_for(&self, project: &Project) -> Option<String> {
+        if self.cfg.excluded(&project.id) {
             return None;
         }
-        let kind = crate::domain::launcher::known(launcher);
+        let path = project.path.as_deref();
+        let kind = crate::domain::launcher::known(&project.launcher);
         let known = self.se_cache.get(kind);
-        project_problem(path, known.as_ref(), self.cfg.gh_user.as_deref(), kind).or_else(|| {
+        let user = self.cfg.gh_user_for(project.gh_user.as_deref());
+        project_problem(path, known.as_ref(), user.as_deref(), kind).or_else(|| {
             let project = known?.get(&real_path(path?))?.clone();
             self.se_cache
                 .blocked(kind, &project)

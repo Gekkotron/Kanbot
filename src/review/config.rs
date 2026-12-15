@@ -120,6 +120,12 @@ impl ReviewConfig {
         }
     }
 
+    /// The GitHub account of a project whose own is `project` (docs/BEHAVIOR.md, B.1.9):
+    /// that one, else `KANBAN_GH_USER`.
+    pub fn gh_user_for(&self, project: Option<&str>) -> Option<String> {
+        crate::domain::gh_account::effective(project, self.gh_user.as_deref())
+    }
+
     /// Settings for tests: a fixed identity, everything under `dir`.
     pub fn for_tests(dir: &Path) -> Self {
         let mut c = Self::from_lookup(dir, |_| None, Some(&dir.join("home")), "kanbot".into());

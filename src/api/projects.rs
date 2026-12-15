@@ -14,6 +14,7 @@ use super::errors::{
     ApiError, ApiJson, ApiQuery, ApiResult, check_range, double_option, lenient_bool,
 };
 use crate::config::expand_home;
+use crate::domain::gh_account::parse_gh_user;
 use crate::domain::launcher::LAUNCHERS;
 use crate::domain::priority::PROJECT_PRIORITIES;
 use crate::store::projects::{self, NewProject, ProjectPatch};
@@ -45,7 +46,7 @@ pub async fn list_projects(
             let mut list = st.store.read(|c| projects::list(c, q.include_archived))?;
             if let Some(runner) = &st.autopilot {
                 for p in list.iter_mut().filter(|p| !p.archived) {
-                    p.problem = runner.problem_for(&p.id, p.path.as_deref(), &p.launcher);
+                    p.problem = runner.problem_for(p);
                 }
             }
             Ok(Json(json!({"projects": list})))
@@ -155,6 +156,8 @@ struct ProjectUpdate {
     refill_min: Option<i64>,
     #[serde(default, deserialize_with = "double_option")]
     launcher: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    gh_user: Option<Option<String>>,
 }
 
 /// The range of `refill_min`; a value outside is clamped, not refused.
@@ -186,6 +189,15 @@ fn patch_from(req: ProjectUpdate) -> ApiResult<ProjectPatch> {
             ));
         }
     };
+    // null or "" clears it; the store keeps a login, trimmed.
+    let gh_user = match req.gh_user {
+        None => None,
+        Some(u) => {
+            let u = u.unwrap_or_default();
+            parse_gh_user(&u).map_err(|e| ApiError::invalid_field("body", "gh_user", &e.0))?;
+            Some(u)
+        }
+    };
     if let Some(d) = &req.description {
         check_len("description", d, DESCRIPTION_MAX)?;
     }
@@ -212,6 +224,7 @@ fn patch_from(req: ProjectUpdate) -> ApiResult<ProjectPatch> {
         auto_refill: req.auto_refill,
         refill_min: req.refill_min.map(|n| n.clamp(REFILL_MIN.0, REFILL_MIN.1)),
         launcher,
+        gh_user,
     })
 }
 
@@ -233,6 +246,7 @@ pub async fn update_project(
                         || b.priority != after.priority
                         || b.auto_refill != after.auto_refill
                         || b.refill_min != after.refill_min
+                        || b.gh_user != after.gh_user
                 });
                 Ok((after, turned_on, caps_changed))
             })?;

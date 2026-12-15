@@ -8,6 +8,7 @@ use serde::Serialize;
 
 use super::{Result, StoreError};
 use crate::domain::agent::NEEDS_ME_STALE_SECONDS;
+use crate::domain::gh_account::parse_gh_user;
 use crate::domain::launcher::parse_launcher;
 use crate::domain::priority::parse_project_priority;
 use crate::domain::time::{format_iso, now_iso};
@@ -39,6 +40,9 @@ pub struct Project {
     /// Kanbot: which program launches the project's workers, `se` or `orca` (docs/BEHAVIOR.md,
     /// B.1.9). `se` by default; the autopilot routes on it (A.1.6).
     pub launcher: String,
+    /// Kanbot: the GitHub account the project's workers push as and the board reads and
+    /// reviews its PRs as (docs/BEHAVIOR.md, B.1.9); `None` uses `KANBAN_GH_USER`.
+    pub gh_user: Option<String>,
     /// Why the autopilot cannot start workers here; set by `GET /api/projects` when the
     /// autopilot runs, absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,7 +50,7 @@ pub struct Project {
 }
 
 const COLUMNS: &str = "id, name, color, icon, sort_order, archived, created_at, path, \
-     auto_merge, max_workers, priority, description, goal, auto_refill, refill_min, launcher";
+     auto_merge, max_workers, priority, description, goal, auto_refill, refill_min, launcher, gh_user";
 
 fn from_row(r: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -69,6 +73,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Project> {
         auto_refill: r.get::<_, i64>(13)? != 0,
         refill_min: r.get(14)?,
         launcher: r.get(15)?,
+        gh_user: r.get(16)?,
         problem: None,
     })
 }
@@ -136,6 +141,30 @@ pub fn get(conn: &Connection, id: &str) -> Result<Option<Project>> {
             from_row,
         )
         .optional()?)
+}
+
+/// The GitHub account project `id` set for itself; `None` when it set none or is gone.
+pub fn gh_user_of(conn: &Connection, id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row("SELECT gh_user FROM projects WHERE id=?1", [id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten()
+        .filter(|u| !u.trim().is_empty()))
+}
+
+/// The GitHub account card `task_id`'s project set for itself (see [`gh_user_of`]).
+pub fn gh_user_of_task(conn: &Connection, task_id: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT p.gh_user FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id=?1",
+            [task_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .filter(|u| !u.trim().is_empty()))
 }
 
 fn not_found(id: &str) -> StoreError {
@@ -252,6 +281,8 @@ pub struct ProjectPatch {
     pub refill_min: Option<i64>,
     /// `se` or `orca`.
     pub launcher: Option<String>,
+    /// A GitHub login; `""` clears it (back to `KANBAN_GH_USER`).
+    pub gh_user: Option<String>,
 }
 
 /// Update a project; no fields returns it as it is.
@@ -262,6 +293,10 @@ pub fn update(conn: &Connection, id: &str, patch: &ProjectPatch) -> Result<Proje
     if let Some(l) = &patch.launcher {
         parse_launcher(l)?;
     }
+    let gh_user = match &patch.gh_user {
+        Some(u) => Some(parse_gh_user(u)?.map_or(Value::Null, Value::Text)),
+        None => None,
+    };
     let mut sets: Vec<(&str, Value)> = Vec::new();
     let text = |v: &Option<String>| v.clone().map(Value::Text);
     for (col, val) in [
@@ -298,6 +333,7 @@ pub fn update(conn: &Connection, id: &str, patch: &ProjectPatch) -> Result<Proje
         ),
         ("refill_min", patch.refill_min.map(Value::Integer)),
         ("launcher", text(&patch.launcher)),
+        ("gh_user", gh_user),
     ] {
         if let Some(v) = val {
             sets.push((col, v));

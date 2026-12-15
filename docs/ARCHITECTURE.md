@@ -159,6 +159,7 @@ src/
     usage.rs              usage gate rules: hold, the agent cap's text, the usage answer parsed
     review_usage.rs       the tokens of one review-runner claude call: checks, log line
     followup.rs           the follow-up card of findings open at merge: request, title, text
+    gh_account.rs         a project's GitHub account: login check, project-or-board account
     usage_forecast.rs     usage forecast: burn rate, forecast at the reset, the agent cap controller
     pyrepr.rs             Python `repr()` of strings and JSON values
   store/                  rusqlite, one file shared by the board and every `kanbot mcp`
@@ -278,6 +279,7 @@ src/
     serve.rs              queue loop, merged-PR and CI sweeps
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
+    account.rs            the GitHub account of a card's project, for the review's sweeps
     waiting.rs            a Testing card whose PR is not green: conflict or no CI is reviewed,
                           long pending says so
     red_ci.rs             a Testing card whose PR CI stays red says so, once per head; a
@@ -412,6 +414,12 @@ Main dependencies (versions and minor choices are up to the implementation):
   - The autopilot reports "set KANBAN_GH_USER ..." as a project problem.
   - Review & merge refuses with that reason.
   - The worker brief omits the commit-identity line.
+
+  A project may name its own GitHub account (`projects.gh_user`, T-699): it replaces
+  `KANBAN_GH_USER` for that project's cards everywhere the board talks to GitHub
+  (`domain::gh_account::effective`). A pass keeps one `Gh` and switches account per card with
+  `Gh::as_user`, which shares the token cache, so each account's token is read once. The
+  review runner gets the account as `KANBAN_GH_USER` in its environment (`queue_spawn`).
 
   The `Co-Authored-By` line in the brief and the fix prompt comes from `KANBAN_COAUTHOR`
   (default `Claude <noreply@anthropic.com>`).

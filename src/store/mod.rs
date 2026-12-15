@@ -307,6 +307,8 @@ mod claim_tests;
 #[cfg(test)]
 mod misc_tests;
 #[cfg(test)]
+mod projects_gh_tests;
+#[cfg(test)]
 mod task_ops_tests;
 #[cfg(test)]
 mod task_size_tests;

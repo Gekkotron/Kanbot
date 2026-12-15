@@ -281,7 +281,10 @@ Testing and click Review & merge to try again"
         else {
             return Ok(false);
         };
-        if task.archived_at.is_some() || pr_url_for(&task).is_none() || self.cfg.gh_user.is_none() {
+        if task.archived_at.is_some()
+            || pr_url_for(&task).is_none()
+            || self.account(&task.project_id).is_none()
+        {
             return Ok(false);
         }
         let moved = self.store.write(|tx| {

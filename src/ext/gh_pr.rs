@@ -98,17 +98,13 @@ impl Gh<'_> {
                 first_chars(&out.stderr, 200)
             ));
         }
-        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
+        self.cache_token(&token);
         Ok(token)
     }
 
     /// The token env of every review call: read by [`Gh::review_token`] already.
     pub fn token_env(&self) -> Option<String> {
-        self.token
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .filter(|t| !t.is_empty())
+        self.cached_token().filter(|t| !t.is_empty())
     }
 
     /// One review call; a failure that says the network or GitHub failed for a moment is

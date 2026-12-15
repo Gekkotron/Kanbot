@@ -1,7 +1,8 @@
 //! `gh`, the GitHub command line, as the autopilot uses it (docs/BEHAVIOR.md, A.4).
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -28,13 +29,18 @@ pub struct PrHead {
     pub base: String,
 }
 
+/// Each account's token, by login (`""` for no account), shared by a [`Gh`] and its
+/// [`Gh::as_user`] copies.
+type Tokens = Arc<Mutex<HashMap<String, String>>>;
+
 /// `gh` run through a [`Cmd`]. The token of `gh auth token --user <user>` is read on the
-/// first call and kept for the life of this value (one sync pass).
+/// first call and kept for the life of this value (one sync pass), per account: the copies
+/// [`Gh::as_user`] makes share it, so a pass reads each project's account once.
 pub struct Gh<'a> {
     pub(super) cmd: &'a dyn Cmd,
     pub(super) path: String,
     pub(super) user: Option<String>,
-    pub(super) token: Mutex<Option<String>>,
+    pub(super) tokens: Tokens,
     /// The pauses before each retry of a review call that failed with a network error;
     /// none by default (the board's sweeps run again in a minute anyway).
     pub(super) net_pauses: Vec<Duration>,
@@ -47,9 +53,41 @@ impl<'a> Gh<'a> {
             cmd,
             path,
             user,
-            token: Mutex::new(None),
+            tokens: Tokens::default(),
             net_pauses: Vec::new(),
         }
+    }
+
+    /// This `gh` acting as `user` (a project's account, docs/BEHAVIOR.md B.1.9), sharing
+    /// the token cache: `None` keeps the current account.
+    pub fn as_user(&self, user: Option<&str>) -> Gh<'a> {
+        Gh {
+            cmd: self.cmd,
+            path: self.path.clone(),
+            user: user.map(String::from).or_else(|| self.user.clone()),
+            tokens: Arc::clone(&self.tokens),
+            net_pauses: self.net_pauses.clone(),
+        }
+    }
+
+    /// The account this `gh` acts as.
+    pub fn user(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
+
+    fn key(&self) -> String {
+        self.user.clone().unwrap_or_default()
+    }
+
+    /// The token cached for this account, if one was read (maybe empty: a refusal).
+    pub(super) fn cached_token(&self) -> Option<String> {
+        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        tokens.get(&self.key()).cloned()
+    }
+
+    pub(super) fn cache_token(&self, token: &str) {
+        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        tokens.insert(self.key(), token.to_string());
     }
 
     /// Try a review call that failed with a network error again after each of these pauses
@@ -67,9 +105,8 @@ impl<'a> Gh<'a> {
 
     /// The token for `GH_TOKEN`: empty when there is no user or `gh` refuses.
     fn token(&self) -> String {
-        let mut cached = self.token.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(t) = cached.as_ref() {
-            return t.clone();
+        if let Some(t) = self.cached_token() {
+            return t;
         }
         let token = match &self.user {
             None => String::new(),
@@ -81,7 +118,7 @@ impl<'a> Gh<'a> {
                 }
             }
         };
-        *cached = Some(token.clone());
+        self.cache_token(&token);
         token
     }
 
@@ -202,6 +239,10 @@ impl<'a> Gh<'a> {
             .map(String::from))
     }
 }
+
+#[cfg(test)]
+#[path = "gh_tokens_tests.rs"]
+mod tokens_tests;
 
 #[cfg(test)]
 mod tests {

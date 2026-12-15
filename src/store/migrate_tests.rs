@@ -154,12 +154,14 @@ fn v13_database_migrates_to_v14_and_keeps_every_row() {
                 assert!(b.iter().all(|row| a.contains(row)), "settings row lost");
                 assert_eq!(a.len(), b.len() + 1);
             }
-            // Kanbot's project columns come last, at their defaults: auto-refill off, min 5, launcher se.
+            // Kanbot's project columns come last, at their defaults: auto-refill off, min 5,
+            // launcher se, no GitHub account of its own.
             "projects" => {
                 let tail = [
                     Value::Integer(0),
                     Value::Integer(5),
                     Value::Text("se".into()),
+                    Value::Null,
                 ];
                 assert_eq!(a.len(), b.len());
                 for (ra, rb) in a.iter().zip(b) {

@@ -79,6 +79,8 @@ pub struct ProjectInfo {
     /// The launcher's workspace that holds the project (super.engineering's `--workspace`).
     pub se_workspace: Option<String>,
     pub target: String,
+    /// The GitHub account its workers push as: the project's own, else `KANBAN_GH_USER`.
+    pub gh_user: Option<String>,
     pub problem: Option<String>,
     pub approved: Vec<Candidate>,
     /// Auto-refill (A.1.8 step 3): top Approved up to `refill_min` from the Backlog.
@@ -102,12 +104,8 @@ pub fn discover(ctx: &Ctx, views: &Views) -> Result<Vec<ProjectInfo>, String> {
             Some(Err(_)) => (&none, &no_meta, true),
             None => (&none, &no_meta, false),
         };
-        let mut problem = project_problem(
-            p.path.as_deref(),
-            Some(se),
-            ctx.cfg.gh_user.as_deref(),
-            kind,
-        );
+        let gh_user = ctx.cfg.gh_user_for(p.gh_user.as_deref());
+        let mut problem = project_problem(p.path.as_deref(), Some(se), gh_user.as_deref(), kind);
         if down && problem.as_deref() == Some(not_registered(kind).as_str()) {
             problem = Some(format!("{} not reachable", display(kind)));
         }
@@ -159,6 +157,7 @@ pub fn discover(ctx: &Ctx, views: &Views) -> Result<Vec<ProjectInfo>, String> {
             se_project,
             se_workspace: project_meta.and_then(|m| m.workspace_id.clone()),
             target,
+            gh_user,
             problem,
             approved,
             auto_refill: p.auto_refill,

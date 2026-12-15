@@ -25,6 +25,7 @@ pub(super) fn case(title: &str) -> Case {
         se_project: Some("se-1".into()),
         se_workspace: Some("ws-1".into()),
         target: "develop".into(),
+        gh_user: Some("bot".into()),
         problem: None,
         approved: Vec::new(),
         auto_refill: false,

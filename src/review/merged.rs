@@ -52,7 +52,8 @@ fn card_prs(task: &Task) -> Vec<String> {
 
 impl ReviewService {
     /// Move every watched card whose project PR is merged on GitHub to Done; the ids moved.
-    /// Skipped while automation is paused or without a GitHub user. Never fails. Blocking:
+    /// Skipped while automation is paused; a card without a GitHub account (its project's
+    /// or the board's) is skipped. Never fails. Blocking:
     /// runs `gh` (and `git remote get-url` once per project).
     pub fn sweep_merged_prs(&self) -> Vec<String> {
         self.sweep_merged_prs_at(&now_iso())
@@ -113,18 +114,20 @@ impl ReviewService {
     }
 
     fn try_sweep_merged(&self, now: &str) -> Result<Vec<String>> {
-        if self.cfg.gh_user.is_none() {
-            return Ok(Vec::new());
-        }
         let cards = self.merged_candidates()?;
         if cards.is_empty() {
             return Ok(Vec::new());
         }
-        let gh = self.gh();
+        let base = self.gh();
         let git = ReviewGit::new(&*self.cmd, Path::new("."), Vec::new());
         let mut repos: HashMap<String, Option<String>> = HashMap::new();
         let mut moved = Vec::new();
         for Candidate { task, path, denied } in cards {
+            // Read as the card's project account; none at all (B.1.9): not read.
+            let gh = self.gh_for_card(&base, &task.id);
+            if gh.user().is_none() {
+                continue;
+            }
             let repo = match path {
                 Some(p) => repos
                     .entry(p)
@@ -159,7 +162,7 @@ impl ReviewService {
                          repository; next try in 1 h: {e}",
                         task.id
                     );
-                    let user = self.cfg.gh_user.as_deref();
+                    let user = gh.user();
                     self.store
                         .write(|tx| record_denial(tx, &task.id, now, user, &e, REVIEW_ACTOR))?;
                     continue;

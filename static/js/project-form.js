@@ -42,6 +42,16 @@ export function parseRefillMin(raw) {
   return { value };
 }
 
+// The project's GitHub account: a GitHub login (letters, digits, single inner dashes, at
+// most 39), or empty for the board's default (KANBAN_GH_USER), as the server checks it.
+export function parseGhUser(raw) {
+  const value = String(raw ?? "").trim();
+  if (value === "" || (value.length <= 39 && /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/.test(value))) {
+    return { value };
+  }
+  return { error: "GitHub account: a GitHub login (letters, digits and single dashes), or empty" };
+}
+
 // Check the dialog before any request, in this order. Returns { maxWorkers, refillMin }
 // when the form can be saved, else { error, focus } (focus: a selector or null).
 export function validateProjForm({ name, id, path, maxWorkersRaw, refillMinRaw, tab, selectedCount, editing }) {
@@ -66,10 +76,12 @@ export function validateProjForm({ name, id, path, maxWorkersRaw, refillMinRaw, 
 
 // Settings a new project gets in a second request, or null when they are the defaults.
 // `refill`: { on, min } from the auto-refill fields (default off, 5).
-// `launcher`: "se" (the default) or "orca".
-export function createExtraPatch(maxWorkers, priority, refill = { on: false, min: 5 }, launcher = "se") {
+// `launcher`: "se" (the default) or "orca". `ghUser`: a login, or "" for the board's.
+export function createExtraPatch(maxWorkers, priority, refill = { on: false, min: 5 }, launcher = "se", ghUser = "") {
   const refillDefault = !refill.on && refill.min === 5;
-  if (maxWorkers === null && priority === "normal" && refillDefault && launcher === "se") return null;
+  if (maxWorkers === null && priority === "normal" && refillDefault && launcher === "se" && !ghUser) {
+    return null;
+  }
   const extra = { priority };
   if (maxWorkers !== null) extra.max_workers = maxWorkers;
   if (!refillDefault) {
@@ -77,6 +89,7 @@ export function createExtraPatch(maxWorkers, priority, refill = { on: false, min
     extra.refill_min = refill.min;
   }
   if (launcher !== "se") extra.launcher = launcher;
+  if (ghUser) extra.gh_user = ghUser;
   return extra;
 }
 

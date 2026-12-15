@@ -7,6 +7,7 @@
 //! re-attaches to them after a restart. Everything outside the process goes through
 //! [`crate::ext::Cmd`], so tests use a fake.
 
+mod account;
 pub mod again;
 pub mod auto;
 pub mod board;

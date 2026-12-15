@@ -99,7 +99,7 @@ impl ReviewService {
         let Some(url) = pr_url_for(&task) else {
             return Ok(Step::Drop("the card has no PR"));
         };
-        if self.cfg.gh_user.is_none() {
+        if self.account_of(c, &task.project_id).is_none() {
             return Ok(Step::Drop("no GitHub user"));
         }
         if command_ops::get_job(c, REVIEW_KEY, id)?.is_some() {

@@ -173,7 +173,7 @@ pub fn write(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<Pat
         git_name: cfg.git_name.as_deref(),
         git_email: cfg.git_email.as_deref(),
         coauthor: &cfg.coauthor,
-        gh_user: cfg.gh_user.as_deref(),
+        gh_user: project.gh_user.as_deref(),
         comments: &comments,
     });
     let dir = cfg.data_dir.join("briefs");

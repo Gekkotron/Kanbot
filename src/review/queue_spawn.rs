@@ -8,7 +8,7 @@ use crate::domain::provider::Provider;
 use crate::ext::cmd::CmdSpec;
 use crate::review::job_env::{provider_env, stored_settings};
 use crate::review::{Mode, REVIEW_KEY};
-use crate::store::command_ops;
+use crate::store::{command_ops, projects};
 
 impl ReviewService {
     /// Start `kanbot review <card> <mode>` in its own session and record its process. A
@@ -18,6 +18,13 @@ impl ReviewService {
         let mut spec = CmdSpec::new(&self.cfg.exe)
             .args(["review", task_id, mode.as_str()])
             .env("KANBAN_URL", &self.cfg.board_url);
+        // The card's project may push and review as its own GitHub account (B.1.9): the run
+        // reads `KANBAN_GH_USER`, so it gets that one instead of the board's.
+        match self.store.read(|c| projects::gh_user_of_task(c, task_id)) {
+            Ok(Some(user)) => spec = spec.env("KANBAN_GH_USER", user),
+            Ok(None) => {}
+            Err(e) => tracing::warn!("review: GitHub account of {task_id} unreadable: {e}"),
+        }
         spec = provider_env(spec, stored_settings(&self.store), reviewer);
         if self.cfg.lang_fallback {
             spec = spec.env("LANG", "en_US.UTF-8");

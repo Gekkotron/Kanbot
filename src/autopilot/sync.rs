@@ -325,7 +325,8 @@ pub fn run_sync(ctx: &Ctx) -> String {
         let kind = routes.kind(&w.project_id);
         let up = !routes.is_down(kind);
         let app = routes.app(kind);
-        match process_card(ctx, app, &gh, w, &now, up) {
+        let card_gh = ctx.gh_for(&gh, &w.project_id);
+        match process_card(ctx, app, &card_gh, w, &now, up) {
             Ok(Outcome::Synced) => synced += 1,
             Ok(Outcome::Untouched) => {}
             Ok(Outcome::Deferred) => routes.skip(kind, &w.task_id),

@@ -6,6 +6,7 @@ pub mod agent;
 pub mod ci;
 pub mod comment_route;
 pub mod followup;
+pub mod gh_account;
 pub mod glob;
 pub mod ids;
 pub mod launcher;
