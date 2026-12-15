@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   projIdSlug, parseMaxWorkers, parseRefillMin, validateProjForm, createExtraPatch, sourceLabel,
   localImportText, planNewText, defaultWorkerCap,
-} from "./project-modal.js";
+} from "./project-form.js";
 
 const form = (over = {}) => ({
   name: "Kanbot", id: "kanbot", path: "/srv/kanbot", maxWorkersRaw: "", refillMinRaw: "5",
