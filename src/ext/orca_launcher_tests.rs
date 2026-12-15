@@ -39,7 +39,7 @@ fn a_killed_terminal_close_is_tried_again_not_adopted() {
     let fake = FakeCmd::new();
     fake.on(
         &format!("{BIN} agent list"),
-        CmdOutput::ok(sample("agent-list.json")),
+        CmdOutput::ok(sample("agent-list-mixed.json")),
     );
     fake.on(
         &format!("{BIN} terminal list"),
@@ -85,7 +85,7 @@ fn relaunch_fake(terminals: CmdOutput) -> FakeCmd {
     let fake = FakeCmd::new();
     fake.on(
         &format!("{BIN} agent list"),
-        CmdOutput::ok(sample("agent-list.json")),
+        CmdOutput::ok(sample("agent-list-mixed.json")),
     );
     fake.on(&format!("{BIN} terminal list"), terminals);
     fake.on(

@@ -1,5 +1,21 @@
-{ "id": "rpc-10", "ok": true, "result": { "orcaSessionId": "chat-0001", "kind": "chat",
-  "agent": "claude", "source": "chat", "limited": true, "state": "working",
-  "entries": [ { "kind": "message", "role": "assistant", "text": "Old question?" },
-               { "kind": "message", "role": "user", "text": "The answer." } ] },
-  "_meta": { "runtimeId": "rt-1" } }
+{
+  "id": "97ef3089-0061-4c10-b2a2-be854532a712",
+  "ok": true,
+  "result": {
+    "orcaSessionId": "b553df12-fbc4-47c6-ae07-cbf5256d8577",
+    "kind": "chat",
+    "agent": "claude",
+    "source": "chat",
+    "entries": [
+      {
+        "kind": "message",
+        "role": "user",
+        "text": "Count slowly from 1 to 30, one number per line, using a shell sleep 1 between lines."
+      }
+    ],
+    "limited": false
+  },
+  "_meta": {
+    "runtimeId": "ee26c13d-1a17-44a9-bac3-c766ffbbf50a"
+  }
+}

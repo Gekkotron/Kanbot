@@ -1,8 +1,28 @@
-{ "id": "rpc-14", "ok": true, "result": {
-  "outcome": { "kind": "structured", "sessionId": "chat-0003", "handle": "structworker_9",
-               "tabId": "tab-6" },
-  "worktreeId": "repo-1::/srv/wt/kb-t-1-x",
-  "receipt": { "mode": "structured", "preferred": "structured", "reason": "user_default",
-               "detail": "Started a chat." },
-  "prompt": { "outcome": "journaled" }, "operationId": "op-2" },
-  "_meta": { "runtimeId": "rt-1" } }
+{
+  "id": "20d06dc8-fb1c-4f61-846b-ab157f7e63e4",
+  "ok": true,
+  "result": {
+    "outcome": {
+      "kind": "structured",
+      "sessionId": "4cffa211-b410-4c90-ab8e-e61f3f96a453",
+      "handle": "structured-agent-session-4cffa211-b410-4c90-ab8e-e61f3f96a453",
+      "tabId": "structured-agent-session-4cffa211-b410-4c90-ab8e-e61f3f96a453"
+    },
+    "worktreeId": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e::/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+    "receipt": {
+      "mode": "structured",
+      "preferred": "structured",
+      "reason": "user_default",
+      "detail": "Started a structured chat session, the default for new agent tabs in your settings."
+    },
+    "prompt": {
+      "delivery": "submit",
+      "outcome": "journaled",
+      "messageId": "1797278744163-82146338de5e48f5afb601f8064b3a31"
+    },
+    "operationId": "1797278744150-e957e1fbb83f4c8688a001256e6dfe5c"
+  },
+  "_meta": {
+    "runtimeId": "86cfdc2e-51b4-40b7-bd22-5e6aac24cf25"
+  }
+}

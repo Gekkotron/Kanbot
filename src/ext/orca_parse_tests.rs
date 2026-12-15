@@ -26,25 +26,44 @@ fn readiness_needs_a_reachable_ready_runtime() {
 
 #[test]
 fn only_git_repos_are_projects() {
+    // The capture holds a folder workspace and a git repo: only the repo is a project.
     let repos = repos(&result("repo-list.json"));
-    assert_eq!(repos, vec![("/srv/repo".to_string(), "repo-1".to_string())]);
+    assert_eq!(
+        repos,
+        vec![(
+            "/srv/scratch-repo".to_string(),
+            "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e".to_string()
+        )]
+    );
 }
 
 #[test]
 fn the_repo_and_worktree_lists_give_the_inventory() {
     let inv = inventory(&result("repo-list.json"), &result("worktree-list.json"));
-    assert_eq!(inv.primaries, vec![("/srv/repo".into(), "repo-1".into())]);
-    let meta = &inv.meta["repo-1"];
-    assert_eq!(meta.workspace_id.as_deref(), Some("repo-1"));
+    assert_eq!(
+        inv.primaries,
+        vec![(
+            "/srv/scratch-repo".into(),
+            "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e".into()
+        )]
+    );
+    let meta = &inv.meta["940f4c17-4a1e-415c-b3f8-cdc2dcfe250e"];
+    assert_eq!(
+        meta.workspace_id.as_deref(),
+        Some("940f4c17-4a1e-415c-b3f8-cdc2dcfe250e")
+    );
     assert_eq!(meta.blank_worktree_creation.as_deref(), Some("available"));
+    // The folder workspace, the repo's own checkout and the created worktree.
     assert_eq!(inv.items.len(), 3);
     assert_eq!(
-        inv.items[1],
+        inv.items[2],
         WorktreeItem {
-            id: "repo-1::/srv/wt/kb-t-1-x".into(),
-            project_id: "repo-1".into(),
-            path: "/srv/wt/kb-t-1-x".into(),
-            worktree: "kb-t-1-x".into(),
+            id:
+                "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e::/srv/orca/workspaces/scratch-repo/kb-t-1-cap"
+                    .into(),
+            project_id: "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e".into(),
+            path: "/srv/orca/workspaces/scratch-repo/kb-t-1-cap".into(),
+            worktree: "kb-t-1-cap".into(),
             is_primary: false,
             // `orca worktree list` has no counts and no PR state: the cleanup closes, never
             // deletes, a worktree it cannot prove clean.
@@ -53,15 +72,30 @@ fn the_repo_and_worktree_lists_give_the_inventory() {
             pr_state: None,
         }
     );
-    assert!(inv.items[0].is_primary);
-    assert_eq!(inv.items[0].worktree, "");
-    let found = inv.find_worktree("repo-1", "kb-t-1-x").unwrap();
-    assert_eq!(found.path, "/srv/wt/kb-t-1-x");
-    assert_eq!(found.branch.as_deref(), Some("kb-t-1-x"));
-    // No display name: the folder's name; no branch (detached): none.
-    let detached = inv.find_worktree("repo-1", "detached").unwrap();
-    assert_eq!(detached.branch, None);
-    assert_eq!(inv.find_worktree("repo-1", "repo"), None);
+    assert!(inv.items[1].is_primary);
+    assert_eq!(inv.items[1].worktree, "");
+    let found = inv
+        .find_worktree("940f4c17-4a1e-415c-b3f8-cdc2dcfe250e", "kb-t-1-cap")
+        .unwrap();
+    assert_eq!(found.path, "/srv/orca/workspaces/scratch-repo/kb-t-1-cap");
+    assert_eq!(found.branch.as_deref(), Some("kb-t-1-cap"));
+    assert_eq!(
+        inv.find_worktree("940f4c17-4a1e-415c-b3f8-cdc2dcfe250e", "scratch-repo"),
+        None
+    );
+}
+
+#[test]
+fn a_detached_worktree_has_no_branch_and_a_nameless_one_its_folder() {
+    // Shapes no live capture shows: built from Orca's worktree rows.
+    let wts = json!({"worktrees": [
+        {"id": "r::/w/detached", "repoId": "r", "path": "/w/detached", "displayName": "detached",
+          "branch": ""},
+        {"id": "r::/w/folder-name", "repoId": "r", "path": "/w/folder-name"}
+    ]});
+    let inv = inventory(&json!({}), &wts);
+    assert_eq!(inv.find_worktree("r", "detached").unwrap().branch, None);
+    assert!(inv.find_worktree("r", "folder-name").is_some());
 }
 
 #[test]
@@ -92,24 +126,37 @@ fn branches_lose_their_ref_prefix() {
 #[test]
 fn agents_carry_the_session_id_provider_title_and_surface() {
     let all = agents(&result("agent-list.json"));
-    assert_eq!(all.len(), 4);
+    assert_eq!(all.len(), 2);
     assert_eq!(
         all[0].agent,
         Agent {
             state: "idle".into(),
-            stable_target_id: Some("3540ecf3-47c3-4876-b825-81bf5d6b3595".into()),
+            stable_target_id: Some("4cffa211-b410-4c90-ab8e-e61f3f96a453".into()),
             provider_key: Some("claude".into()),
-            label: Some("T-1 x".into()),
+            label: Some("Reply with the single word pong, nothing else.".into()),
         }
     );
-    assert!(all[0].terminal);
-    // A terminal agent has no id until it reports to Orca.
-    assert_eq!(all[1].agent.stable_target_id, None);
-    assert_eq!(all[1].agent.state, "working");
-    assert!(!all[2].terminal);
-    assert_eq!(all[2].agent.state, "waiting for approval");
-    assert_eq!(all[3].agent.state, "waiting for approval");
-    assert_eq!(all[3].agent.label, None);
+    assert!(!all[0].terminal);
+    assert_eq!(
+        all[1].agent.stable_target_id.as_deref(),
+        Some("b47f6063-a8f9-4db3-95de-68ea651b67c6")
+    );
+    assert!(all[1].terminal);
+    assert_eq!(all[1].agent.label.as_deref(), Some("Pong reply"));
+}
+
+#[test]
+fn an_agent_without_id_or_title_keeps_its_state() {
+    // A terminal agent has no id until it reports to Orca (from Orca's code, not a capture).
+    let list = json!({"agents": [
+        {"kind": "terminal", "agent": "claude", "state": "working"},
+        {"kind": "chat", "agent": "claude", "state": "blocked"}
+    ]});
+    let all = agents(&list);
+    assert_eq!(all[0].agent.stable_target_id, None);
+    assert_eq!(all[0].agent.state, "working");
+    assert_eq!(all[1].agent.state, "waiting for approval");
+    assert_eq!(all[1].agent.label, None);
 }
 
 #[test]
@@ -125,7 +172,7 @@ fn orca_states_read_as_the_board_reads_se_states() {
 fn the_last_text_is_the_newest_message_when_the_agent_wrote_it() {
     assert_eq!(
         last_text(&result("agent-read.json")).as_deref(),
-        Some("QUESTION FOR HUMAN: A or B?")
+        Some("pong")
     );
     // The newest message is the person's: the agent has not answered yet.
     assert_eq!(last_text(&result("agent-read-user-last.json")), None);
@@ -135,7 +182,10 @@ fn the_last_text_is_the_newest_message_when_the_agent_wrote_it() {
 #[test]
 fn a_created_worktree_gives_its_path() {
     let made = created_worktree(&result("worktree-create.json"));
-    assert_eq!(made.path.as_deref(), Some("/srv/wt/kb-t-2-y"));
+    assert_eq!(
+        made.path.as_deref(),
+        Some("/srv/orca/workspaces/scratch-repo/kb-t-1-cap")
+    );
     assert_eq!(made.target, None);
     assert_eq!(created_worktree(&json!({})).path, None);
 }
@@ -143,29 +193,43 @@ fn a_created_worktree_gives_its_path() {
 #[test]
 fn a_chat_launch_gives_its_session_a_terminal_launch_none() {
     let chat = launched(&result("agent-launch-chat.json"));
-    assert_eq!(chat.target.as_deref(), Some("chat-0003"));
-    assert_eq!(chat.path.as_deref(), Some("/srv/wt/kb-t-1-x"));
+    assert_eq!(
+        chat.target.as_deref(),
+        Some("4cffa211-b410-4c90-ab8e-e61f3f96a453")
+    );
+    assert_eq!(
+        chat.path.as_deref(),
+        Some("/srv/orca/workspaces/scratch-repo/kb-t-1-cap")
+    );
     let term = launched(&result("agent-launch-terminal.json"));
     assert_eq!(term.target, None);
-    assert_eq!(term.path.as_deref(), Some("/srv/wt/kb-t-1-x"));
+    assert_eq!(
+        term.path.as_deref(),
+        Some("/srv/orca/workspaces/scratch-repo/kb-t-1-cap")
+    );
 }
 
 #[test]
 fn the_model_catalog_lists_ids() {
     let ids = models(&result("agent-models.json"));
-    assert_eq!(ids.len(), 4);
-    assert_eq!(ids[1], "claude-opus-5-5");
+    assert_eq!(ids.len(), 17);
+    assert_eq!(ids[0], "claude-opus-5-5");
+    // Aliases are listed beside the full ids.
+    assert!(ids.contains(&"opus".to_string()));
 }
 
 #[test]
 fn a_removal_must_say_removed() {
     assert_eq!(removed(&result("worktree-rm.json")), Ok(()));
-    let running = removed(&result("worktree-rm-removing.json")).unwrap_err();
+    // The two refusals below are built from Orca's runtime code: a live run only ever
+    // answered `removed: true`.
+    let running = removed(&json!({"removed": false, "removing": true})).unwrap_err();
     assert!(
         running.starts_with("[worktree_removal_in_progress]"),
         "{running}"
     );
-    let kept = removed(&result("worktree-rm-kept.json")).unwrap_err();
+    let kept = removed(&json!({"removed": false, "warning": "A checkout is still at the path."}))
+        .unwrap_err();
     assert_eq!(
         kept,
         "[worktree_not_removed] A checkout is still at the path."
@@ -192,8 +256,8 @@ fn a_truncated_list_is_refused() {
 fn an_agent_keeps_the_leaf_of_its_pane() {
     let all = agents(&result("agent-list.json"));
     assert_eq!(
-        all[0].leaf.as_deref(),
-        Some("11111111-1111-4111-8111-111111111111")
+        all[1].leaf.as_deref(),
+        Some("cff81553-d8ae-41e9-b275-a1bbe6607b60")
     );
     let bare = json!({"agents": [{"kind": "terminal"}, {"kind": "terminal", "paneKey": "x"}]});
     assert!(agents(&bare).iter().all(|a| a.leaf.is_none()));

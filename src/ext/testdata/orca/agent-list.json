@@ -1,23 +1,46 @@
 {
-  "id": "rpc-8",
+  "id": "2deb5015-c1b2-439b-bf1b-7be58bc8f6b4",
   "ok": true,
   "result": {
     "agents": [
-      { "orcaSessionId": "3540ecf3-47c3-4876-b825-81bf5d6b3595", "kind": "terminal",
-        "agent": "claude", "state": "done", "worktreeId": "repo-1::/srv/wt/kb-t-1-x",
-        "workspace": "kb-t-1-x", "repo": "repo", "hostId": "local", "paneKey": "tab-1:11111111-1111-4111-8111-111111111111",
-        "title": "T-1 x", "lastAssistantMessage": "Done.", "updatedAt": 1760000000000 },
-      { "orcaSessionId": null, "kind": "terminal", "agent": "codex", "state": "working",
-        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-2:22222222-2222-4222-8222-222222222222",
-        "title": null, "lastAssistantMessage": null, "updatedAt": 1760000000001 },
-      { "orcaSessionId": "chat-0001", "kind": "chat", "agent": "claude", "state": "blocked",
-        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-3:33333333-3333-4333-8333-333333333333",
-        "title": "Review", "lastAssistantMessage": "May I run it?", "updatedAt": 1760000000002 },
-      { "orcaSessionId": "chat-0002", "kind": "chat", "agent": "claude", "state": "waiting",
-        "worktreeId": "repo-1::/srv/wt/kb-t-1-x", "workspace": "kb-t-1-x", "paneKey": "tab-4:44444444-4444-4444-8444-444444444444",
-        "title": "", "lastAssistantMessage": null, "updatedAt": 1760000000003 }
+      {
+        "orcaSessionId": "4cffa211-b410-4c90-ab8e-e61f3f96a453",
+        "kind": "chat",
+        "agent": "claude",
+        "state": "done",
+        "worktreeId": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e::/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+        "workspace": "kb-t-1-cap",
+        "repo": "scratch-repo",
+        "hostId": "local",
+        "paneKey": "structured-agent-session-4cffa211-b410-4c90-ab8e-e61f3f96a453:c345b12a-8119-4dc4-acbe-0b1f11325ca1",
+        "title": "Reply with the single word pong, nothing else.",
+        "lastAssistantMessage": "ping",
+        "updatedAt": 1797278789588
+      },
+      {
+        "orcaSessionId": "b47f6063-a8f9-4db3-95de-68ea651b67c6",
+        "kind": "terminal",
+        "agent": "claude",
+        "state": "done",
+        "worktreeId": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e::/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+        "workspace": "kb-t-1-cap",
+        "repo": "scratch-repo",
+        "hostId": "local",
+        "paneKey": "85dc13eb-197e-4cd9-bb49-8fbe4077af57:cff81553-d8ae-41e9-b275-a1bbe6607b60",
+        "title": "Pong reply",
+        "lastAssistantMessage": "pong",
+        "updatedAt": 1797278801883
+      }
     ],
-    "truncated": false
+    "truncated": false,
+    "hostScope": {
+      "hostIds": [
+        "local"
+      ],
+      "omittedHostIds": []
+    }
   },
-  "_meta": { "runtimeId": "rt-1" }
+  "_meta": {
+    "runtimeId": "ee26c13d-1a17-44a9-bac3-c766ffbbf50a"
+  }
 }

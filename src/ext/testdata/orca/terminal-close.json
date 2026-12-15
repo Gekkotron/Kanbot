@@ -1,2 +1,12 @@
-{ "id": "rpc-7", "ok": true, "result": { "closed": 1, "stopped": 1, "retiredSurfaces": true },
-  "_meta": { "runtimeId": "rt-1" } }
+{
+  "id": "2fd30880-81e3-48d5-8927-9d60c01416da",
+  "ok": true,
+  "result": {
+    "closed": 2,
+    "stopped": 2,
+    "retiredSurfaces": true
+  },
+  "_meta": {
+    "runtimeId": "ee26c13d-1a17-44a9-bac3-c766ffbbf50a"
+  }
+}

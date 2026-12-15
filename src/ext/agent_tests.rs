@@ -53,6 +53,14 @@ fn a_re_review_prompt_lists_the_findings_and_reads_only_the_fix() {
 }
 
 #[test]
+fn the_chat_prompts_say_there_are_no_tools() {
+    for sys in [chat_system_prompt(false), chat_system_prompt(true)] {
+        assert!(sys.contains("no tools"), "{sys}");
+        assert!(sys.contains("never answer with a tool call"), "{sys}");
+    }
+}
+
+#[test]
 fn chat_prompts_switch_to_the_re_review_of_the_fix() {
     assert!(chat_system_prompt(false).starts_with("You review a pull request diff"));
     let sys = chat_system_prompt(true);

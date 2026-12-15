@@ -1,7 +1,29 @@
-{ "id": "rpc-13", "ok": true, "result": {
-  "outcome": { "kind": "terminal", "handle": "term_ab12", "paneKey": "tab-5:leaf-1" },
-  "worktreeId": "repo-1::/srv/wt/kb-t-1-x",
-  "receipt": { "mode": "terminal", "preferred": "terminal", "reason": "user_default",
-               "detail": "Started a terminal, as your setting says." },
-  "prompt": { "outcome": "handed-to-terminal" }, "operationId": "op-1" },
-  "_meta": { "runtimeId": "rt-1" } }
+{
+  "id": "8208c2e6-b02c-4650-8b16-fb25937f369e",
+  "ok": true,
+  "result": {
+    "outcome": {
+      "kind": "terminal",
+      "handle": "term_896d1f47-b0d7-40cb-9290-080d02805fe8",
+      "paneKey": "85dc13eb-197e-4cd9-bb49-8fbe4077af57:cff81553-d8ae-41e9-b275-a1bbe6607b60"
+    },
+    "worktreeId": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e::/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+    "receipt": {
+      "mode": "terminal",
+      "preferred": "terminal",
+      "reason": "requested",
+      "detail": "Started a terminal agent, as requested."
+    },
+    "prompt": {
+      "delivery": "submit",
+      "outcome": "handed-to-terminal"
+    },
+    "placement": {
+      "groupId": "8d524da5-af40-4e69-b287-cf97f2a7a827"
+    },
+    "operationId": "1797278797091-5a2a172395b740818fa6eeb9ca727e33"
+  },
+  "_meta": {
+    "runtimeId": "ee26c13d-1a17-44a9-bac3-c766ffbbf50a"
+  }
+}

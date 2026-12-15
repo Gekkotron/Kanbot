@@ -13,7 +13,7 @@ use super::Mode;
 use super::board::Board;
 pub use super::clock::{Clock, RealClock};
 use super::config::ReviewConfig;
-use super::core::{self, Verdict};
+use super::core;
 use super::deps::Installer;
 use super::fix::Round;
 use super::rereview::Rereview;
@@ -310,15 +310,7 @@ impl<'a> Run<'a> {
                 new: &reviewed,
                 findings: &r.findings,
             });
-            let out = self.review_step(pr.number, &pr.base_ref_name, &prompt, scope)?;
-            let findings = match core::parse_verdict(&out.value) {
-                Verdict::Findings(f) => f,
-                Verdict::Unreadable(why) => {
-                    return Err(Stop::Block(format!(
-                        "review: could not read the review verdict: {why}"
-                    )));
-                }
-            };
+            let findings = self.review_findings(pr.number, &pr.base_ref_name, &prompt, scope)?;
             self.say(&core::findings_comment(self.reviews, &findings));
             self.keep_open_findings(rereview.is_none(), &findings);
             let must_fix = core::blocking(&findings);
@@ -386,3 +378,6 @@ mod network_tests;
 #[cfg(test)]
 #[path = "flow_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "unreadable_tests.rs"]
+mod unreadable_tests;

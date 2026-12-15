@@ -1,14 +1,52 @@
 {
-  "id": "rpc-1",
+  "id": "c06182c4-19c6-4c19-9453-19e4f764d8de",
   "ok": true,
   "result": {
     "repos": [
-      { "id": "repo-1", "path": "/srv/repo", "displayName": "repo", "badgeColor": "#64748b",
-        "addedAt": 1760000000000, "kind": "git", "externalWorktreeVisibilityLegacy": false },
-      { "id": "folder-1", "path": "/srv/notes", "displayName": "notes", "badgeColor": "#64748b",
-        "addedAt": 1760000000001, "kind": "folder", "externalWorktreeVisibilityLegacy": false }
+      {
+        "id": "a832684e-fcbd-42dc-91e9-146829b7acd1",
+        "path": "/srv/home",
+        "displayName": "~",
+        "badgeColor": "#737373",
+        "addedAt": 1797278714535,
+        "kind": "folder",
+        "gitUsername": "",
+        "hookSettings": {
+          "mode": "auto",
+          "setupRunPolicy": "run-by-default",
+          "setupAgentStartupPolicy": "start-immediately",
+          "scripts": {
+            "setup": "",
+            "archive": ""
+          }
+        }
+      },
+      {
+        "id": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e",
+        "path": "/srv/scratch-repo",
+        "displayName": "scratch-repo",
+        "badgeColor": "#737373",
+        "addedAt": 1797278729963,
+        "kind": "git",
+        "externalWorktreeVisibilityLegacy": false,
+        "upstream": null,
+        "gitRemoteIdentity": null,
+        "gitUsername": "",
+        "hookSettings": {
+          "mode": "auto",
+          "setupRunPolicy": "run-by-default",
+          "setupAgentStartupPolicy": "start-immediately",
+          "scripts": {
+            "setup": "",
+            "archive": ""
+          }
+        },
+        "externalWorktreeVisibility": "hide"
+      }
     ],
     "repoIconIds": {}
   },
-  "_meta": { "runtimeId": "rt-1" }
+  "_meta": {
+    "runtimeId": "86cfdc2e-51b4-40b7-bd22-5e6aac24cf25"
+  }
 }
