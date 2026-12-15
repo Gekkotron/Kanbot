@@ -393,7 +393,9 @@ Main dependencies (versions and minor choices are up to the implementation):
     fewer of them. Of the three settings measured (`3`, `"s"`, `"z"`), `"s"` uses the
     least resident memory, for the board as well.
   - `kanbot mcp` on Linux gives its executable file mappings back (`madvise(MADV_DONTNEED)`,
-    `src/mcp/trim.rs`) once the server has been quiet for 250 ms. The kernel maps code in
+    `src/mcp/trim.rs`) once the server has been quiet for 250 ms: once after start-up,
+    then once after each burst of requests. Between bursts the task waits for the next
+    request without a timer, and it is not started on other systems. The kernel maps code in
     64 KB windows around every fault, so start-up leaves about 4 MB of never-run-again code
     counted as resident; the pages stay in the page cache and fault back in when needed.
     Measured on ubuntu CI: 7.9 MB before, 3.4 MB after.

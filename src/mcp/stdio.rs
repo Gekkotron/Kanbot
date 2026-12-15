@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rmcp::ServiceExt;
 
 use super::handler::KanbanServer;
-use super::trim::{self, Activity};
+use super::trim::Activity;
 use super::{Core, Settings, kick};
 use crate::config::Config;
 
@@ -27,8 +27,10 @@ pub async fn run() -> Result<(), String> {
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| format!("cannot start the MCP server: {e}"))?;
-    // Start-up code stays mapped otherwise: give it back once the server is idle.
-    tokio::spawn(trim::idle_trim(activity));
+    // Start-up code stays mapped otherwise: give it back once the server is idle. Only
+    // Linux has pages to give back; elsewhere the task would only wake up for nothing.
+    #[cfg(target_os = "linux")]
+    tokio::spawn(super::trim::idle_trim(activity));
     service.waiting().await.map_err(|e| e.to_string())?;
     Ok(())
 }
