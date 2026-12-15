@@ -12,11 +12,15 @@ use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use super::launcher::Created;
 use super::orca_parse::{
-    OrcaAgent, agents, created_worktree, last_text, launched, models, not_ready, removed,
+    OrcaAgent, TerminalRow, agents, created_worktree, last_text, launched, models, not_ready,
+    removed, terminals, whole,
 };
 use super::se::{AGENT_TIMEOUT, CREATE_TIMEOUT, WORKTREE_TIMEOUT, tool_path};
 use super::se_errors::KILLED;
 use crate::domain::model_id;
+
+/// The `--limit` of `orca worktree list`: every worktree, not Orca's first 200.
+const LIST_LIMIT: &str = "100000";
 
 /// What `orca` answered.
 pub(super) struct Reply {
@@ -140,10 +144,16 @@ impl<'a> Orca<'a> {
         }
     }
 
-    /// `orca repo list --json` and `orca worktree list --json`.
+    /// `orca repo list --json` and `orca worktree list --limit <LIST_LIMIT> --json` (Orca
+    /// lists 200 worktrees by default). A list Orca says it cut short is an error: a pass
+    /// never decides on a partial inventory.
     pub fn lists(&self, timeout: Duration) -> Result<(Value, Value), String> {
         let repos = self.call(&["repo", "list"], timeout)?;
-        let worktrees = self.call(&["worktree", "list"], timeout)?;
+        whole(&repos, "repos").map_err(|w| format!("orca repo list failed (0): {w}"))?;
+        let args = ["worktree", "list", "--limit", LIST_LIMIT];
+        let worktrees = self.call(&args, timeout)?;
+        whole(&worktrees, "worktrees")
+            .map_err(|w| format!("orca worktree list failed (0): {w}"))?;
         Ok((repos, worktrees))
     }
 
@@ -264,10 +274,34 @@ impl<'a> Orca<'a> {
     }
 
     /// `orca terminal close --worktree <selector> --all --json`: stops every terminal of the
-    /// worktree and its agents, keeps its files. The CLI cannot put a workspace to sleep.
+    /// worktree and its agents, pinned tabs too, keeps its files. The CLI cannot put a
+    /// workspace to sleep.
     pub fn terminals_close(&self, selector: &str) -> Result<(), String> {
         let args = ["terminal", "close", "--worktree", selector, "--all"];
         self.call(&args, WORKTREE_TIMEOUT).map(|_| ())
+    }
+
+    /// The live terminals of `worktree`: `orca terminal list --worktree path:<worktree>
+    /// --limit 1000 --json`.
+    pub fn terminal_list(&self, worktree: &str) -> Result<Vec<TerminalRow>, String> {
+        let sel = format!("path:{worktree}");
+        let args = ["terminal", "list", "--worktree", &sel, "--limit", "1000"];
+        self.call(&args, AGENT_TIMEOUT).map(|r| terminals(&r))
+    }
+
+    /// `orca terminal close --terminal <handle> --json`: that one pane, not its tab nor the
+    /// worktree's other terminals. A terminal that already ended counts as closed. Orca
+    /// refuses a pane whose tab is pinned (`terminal_tab_pinned`) and has no force flag for
+    /// it; only [`Orca::terminals_close`] closes such a tab.
+    pub fn terminal_close(&self, handle: &str) -> Result<(), String> {
+        let args = ["terminal", "close", "--terminal", handle];
+        let gone = [
+            "terminal_not_found",
+            "terminal_handle_stale",
+            "terminal_gone",
+        ];
+        self.call_or_none(&args, &gone, WORKTREE_TIMEOUT)
+            .map(|_| ())
     }
 }
 

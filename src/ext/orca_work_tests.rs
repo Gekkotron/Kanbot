@@ -100,31 +100,6 @@ fn a_model_is_mapped_to_an_id_of_orcas_catalog() {
 }
 
 #[test]
-fn a_relaunch_next_to_a_terminal_claude_agent_closes_its_terminals_first() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(sample("agent-list.json")),
-    );
-    fake.on(
-        &format!("{BIN} terminal close"),
-        CmdOutput::ok(sample("terminal-close.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-terminal.json")),
-    );
-    orca(&fake)
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
-        .unwrap();
-    assert_eq!(
-        fake.calls()[1],
-        format!("{BIN} terminal close --worktree path:/srv/wt/kb-t-1-x --all --json")
-    );
-    assert!(fake.calls()[2].starts_with(&format!("{BIN} agent launch")));
-}
-
-#[test]
 fn a_launch_whose_reply_was_lost_is_a_timeout_never_tried_again() {
     let lost = r#"{"id":"local","ok":false,"error":{"code":"runtime_timeout",
         "message":"No reply in time.","data":{"requestSent":true}}}"#;

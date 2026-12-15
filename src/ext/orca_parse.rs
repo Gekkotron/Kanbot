@@ -85,6 +85,19 @@ fn item(row: &Value) -> Option<WorktreeItem> {
     })
 }
 
+/// `Err` (`[list_truncated] …`) when a list answer says Orca held rows back: on a partial
+/// `orca worktree list` a worker's worktree goes unseen, and a start creates a second one.
+pub fn whole(result: &Value, key: &str) -> Result<(), String> {
+    if !flag(result, "truncated") {
+        return Ok(());
+    }
+    let shown = list(result, key).len();
+    Err(match result.get("totalCount").and_then(Value::as_u64) {
+        Some(total) => format!("[list_truncated] Orca listed {shown} of {total} {key}"),
+        None => format!("[list_truncated] Orca listed only the first {shown} {key}"),
+    })
+}
+
 /// The inventory in the results of `orca repo list` and `orca worktree list`. A repo is a
 /// project: its id stands for both the project and its workspace, and a blank worktree can
 /// always be created in it.
@@ -133,12 +146,53 @@ pub fn state(orca: &str) -> String {
     }
 }
 
-/// An agent of `orca agent list`, and whether it runs in a terminal (Orca cannot send it a
-/// message) rather than as a chat.
+/// An agent of `orca agent list`, whether it runs in a terminal (Orca cannot send it a
+/// message) rather than as a chat, and the leaf id of its pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrcaAgent {
     pub agent: Agent,
     pub terminal: bool,
+    /// The leaf of its `paneKey` (`<tabId>:<leafId>`), a UUID that also names its terminal
+    /// in `orca terminal list` ([`terminals`]).
+    pub leaf: Option<String>,
+}
+
+/// The leaf id of a `paneKey` `<tabId>:<leafId>`.
+fn leaf(pane_key: &str) -> Option<String> {
+    let (tab, leaf) = pane_key.split_once(':')?;
+    (!tab.is_empty() && !leaf.is_empty() && !leaf.contains(':')).then(|| leaf.to_string())
+}
+
+/// A terminal of `orca terminal list`: its handle and the pane leaves that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRow {
+    pub handle: String,
+    /// Its `leafId`, and the leaf of its `recordedPaneKey`: an orphaned PTY is listed with
+    /// `leafId: "pty:<ptyId>"` and keeps the pane key its agent reported in that field.
+    pub leaves: Vec<String>,
+}
+
+impl TerminalRow {
+    /// Whether the pane leaf `leaf` names this terminal.
+    pub fn at(&self, leaf: &str) -> bool {
+        self.leaves.iter().any(|l| l == leaf)
+    }
+}
+
+/// The terminals of an `orca terminal list` result that have a handle.
+pub fn terminals(result: &Value) -> Vec<TerminalRow> {
+    list(result, "terminals")
+        .iter()
+        .filter_map(|t| {
+            let handle = text(t, "handle")?.to_string();
+            let leaves = text(t, "leafId")
+                .map(String::from)
+                .into_iter()
+                .chain(text(t, "recordedPaneKey").and_then(leaf))
+                .collect();
+            Some(TerminalRow { handle, leaves })
+        })
+        .collect()
 }
 
 /// The agents of an `orca agent list` result. The id is the raw `orcaSessionId`, missing
@@ -154,6 +208,7 @@ pub fn agents(result: &Value) -> Vec<OrcaAgent> {
                 label: text(a, "title").map(String::from),
             },
             terminal: text(a, "kind") == Some("terminal"),
+            leaf: text(a, "paneKey").and_then(leaf),
         })
         .collect()
 }

@@ -167,7 +167,7 @@ fn the_inventory_reads_the_repo_and_worktree_lists() {
         fake.calls(),
         [
             format!("{BIN} repo list --json"),
-            format!("{BIN} worktree list --json")
+            format!("{BIN} worktree list --limit 100000 --json")
         ]
     );
     assert_eq!(fake.specs()[0].timeout, Some(Duration::from_secs(5)));
