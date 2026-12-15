@@ -141,6 +141,12 @@ Verify each finding against the code before reporting it. \
 Use severity 'important' for a bug that must be fixed before merge, 'nit' for anything \
 else (style, minor cleanups). An empty findings list means the PR is clean.";
 
+/// Said to the chat APIs: they get the diff and nothing else, so an answer that asks to read
+/// a file is no verdict (T-675).
+const NO_TOOLS: &str = "You have no tools and cannot read files or browse: the diff and the \
+repository rules below are all you get, so never answer with a tool call or a request for more \
+context. Judge from the diff; report only what it shows.";
+
 fn json_only() -> String {
     format!(
         "Answer with only a JSON object matching this schema: {}",
@@ -189,13 +195,13 @@ pub fn chat_system_prompt(rereview: bool) -> String {
         return format!(
             "You re-review a pull request after a fix round: you get the findings the \
 previous review round asked to fix and the diff of only that fix. {RECHECK_RULES} \
-{SEVERITY_RULE} {}",
+{SEVERITY_RULE} {NO_TOOLS} {}",
             json_only()
         );
     }
     format!(
         "You review a pull request diff for correctness bugs before it is merged. \
-{REVIEW_RULES} {SEVERITY_RULE} {}",
+{REVIEW_RULES} {SEVERITY_RULE} {NO_TOOLS} {}",
         json_only()
     )
 }
