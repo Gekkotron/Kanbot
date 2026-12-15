@@ -71,3 +71,23 @@ fn an_all_progress_text_leaves_its_last_state_and_no_carriage_return() {
     assert_eq!(got, "Updating files:  39%");
     assert!(!got.contains('\r'));
 }
+
+#[test]
+fn a_capitalised_error_head_line_survives_a_long_text() {
+    // `se` writes plain stderr in Rust style; the classifiers read the head line's words.
+    let mut text = String::from("Error: could not configure socket: permission denied\n");
+    for i in 0..10 {
+        text.push_str(&format!("  caused by {i}: {}\n", "z".repeat(30)));
+    }
+    let got = error_detail(&text);
+    assert!(
+        got.starts_with("Error: could not configure socket: permission denied"),
+        "{got}"
+    );
+    assert!(got.chars().count() <= 200, "{got}");
+    for head in ["FATAL: x", "Fatal: x", "ERROR: x"] {
+        assert!(is_priority(head), "{head}");
+    }
+    assert!(!is_priority("errors: x"));
+    assert!(!is_priority("é"));
+}
