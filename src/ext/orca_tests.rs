@@ -155,7 +155,13 @@ fn the_inventory_reads_the_repo_and_worktree_lists() {
         CmdOutput::ok(sample("worktree-list.json")),
     );
     let inv = orca(&fake).inventory(Duration::from_secs(5)).unwrap();
-    assert_eq!(inv.primaries, vec![("/srv/repo".into(), "repo-1".into())]);
+    assert_eq!(
+        inv.primaries,
+        vec![(
+            "/srv/scratch-repo".into(),
+            "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e".into()
+        )]
+    );
     assert_eq!(inv.items.len(), 3);
     assert_eq!(
         fake.calls(),
@@ -184,12 +190,16 @@ fn agents_are_listed_by_worktree_path_and_an_unknown_worktree_is_none() {
     );
     let o = orca(&fake);
     let a = o
-        .agent("/srv/wt/kb-t-1-x", None, Some("T-1 x"))
+        .agent(
+            "/srv/wt/kb-t-1-x",
+            None,
+            Some("Reply with the single word pong, nothing else."),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(
         a.stable_target_id.as_deref(),
-        Some("3540ecf3-47c3-4876-b825-81bf5d6b3595")
+        Some("4cffa211-b410-4c90-ab8e-e61f3f96a453")
     );
     assert_eq!(a.state, "idle");
     assert_eq!(o.agents("/srv/wt/gone"), Ok(None));
@@ -213,12 +223,17 @@ fn the_last_text_is_read_by_session_id() {
         failed(1, sample("error-agent-unknown.json")),
     );
     let o = orca(&fake);
-    let text = o.last_text("/wt", "3540ecf3").unwrap();
-    assert_eq!(text.as_deref(), Some("QUESTION FOR HUMAN: A or B?"));
-    assert_eq!(o.last_text("/wt", "chat-9"), Ok(None));
+    let text = o
+        .last_text("/wt", "4cffa211-b410-4c90-ab8e-e61f3f96a453")
+        .unwrap();
+    assert_eq!(text.as_deref(), Some("pong"));
+    assert_eq!(
+        o.last_text("/wt", "11111111-2222-4333-8444-555555555555"),
+        Ok(None)
+    );
     assert_eq!(
         fake.calls()[0],
-        format!("{BIN} agent read --id 3540ecf3 --limit 5 --json")
+        format!("{BIN} agent read --id 4cffa211-b410-4c90-ab8e-e61f3f96a453 --limit 5 --json")
     );
 }
 
@@ -242,170 +257,29 @@ fn send_reaches_chats_and_says_false_for_a_terminal_or_unknown_agent() {
         failed(1, sample("error-runtime-unavailable.json")),
     );
     let o = orca(&fake);
-    assert_eq!(o.send("/wt", "chat-0001", "--hello"), Ok(true));
-    assert_eq!(o.send("/wt", "3540ecf3", "hi"), Ok(false));
-    assert_eq!(o.send("/wt", "chat-9", "hi"), Ok(false));
+    assert_eq!(
+        o.send("/wt", "4cffa211-b410-4c90-ab8e-e61f3f96a453", "--hello"),
+        Ok(true)
+    );
+    assert_eq!(
+        o.send("/wt", "b47f6063-a8f9-4db3-95de-68ea651b67c6", "hi"),
+        Ok(false)
+    );
+    assert_eq!(
+        o.send("/wt", "11111111-2222-4333-8444-555555555555", "hi"),
+        Ok(false)
+    );
     assert!(se::is_unreachable(
-        &o.send("/wt", "chat-0001", "hi").unwrap_err()
+        &o.send("/wt", "4cffa211-b410-4c90-ab8e-e61f3f96a453", "hi")
+            .unwrap_err()
     ));
     assert_eq!(
         fake.calls()[0],
-        format!("{BIN} agent send --id chat-0001 --text --hello --json")
+        format!("{BIN} agent send --id 4cffa211-b410-4c90-ab8e-e61f3f96a453 --text --hello --json")
     );
     // Sending never closes anything: the relay tries again later.
     assert_eq!(fake.calls().len(), 4);
 }
 
-#[test]
-fn a_blank_worktree_is_created_in_the_repo_with_its_exact_branch() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} worktree create"),
-        CmdOutput::ok(sample("worktree-create.json")),
-    );
-    let made = orca(&fake)
-        .create_worktree("repo-1", "repo-1", "T-2 y", "kb-t-2-y")
-        .unwrap();
-    assert_eq!(made.path.as_deref(), Some("/srv/wt/kb-t-2-y"));
-    assert_eq!(
-        fake.calls(),
-        [format!(
-            "{BIN} worktree create --repo id:repo-1 --name kb-t-2-y --branch kb-t-2-y \
-             --comment T-2 y --setup skip --no-parent --json"
-        )]
-    );
-    assert_eq!(fake.specs()[0].timeout, Some(se::CREATE_TIMEOUT));
-}
-
-#[test]
-fn a_fresh_launch_lists_the_worktree_then_starts_claude_there() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(r#"{"ok":true,"result":{"agents":[]}}"#),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-chat.json")),
-    );
-    let run = orca(&fake)
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "the brief")
-        .unwrap();
-    assert_eq!(run.target.as_deref(), Some("chat-0003"));
-    assert_eq!(
-        fake.calls(),
-        [
-            format!("{BIN} agent list --worktree path:/srv/wt/kb-t-1-x --json"),
-            format!(
-                "{BIN} agent launch --agent claude --worktree path:/srv/wt/kb-t-1-x \
-                 --prompt the brief --json"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_model_is_mapped_to_an_id_of_orcas_catalog() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent models"),
-        CmdOutput::ok(sample("agent-models.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent list"),
-        failed(1, sample("error-selector-not-found.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-terminal.json")),
-    );
-    let run = orca(&fake)
-        .launch("/wt/a", Some("opus"), "T-1 x", "go")
-        .unwrap();
-    assert_eq!(run.target, None);
-    assert_eq!(
-        fake.calls()[1..],
-        [
-            format!("{BIN} agent models --agent claude --json"),
-            format!(
-                "{BIN} agent launch --agent claude --worktree path:/wt/a --model claude-opus-5-5 \
-                 --prompt go --json"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_relaunch_next_to_a_terminal_claude_agent_closes_its_terminals_first() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(sample("agent-list.json")),
-    );
-    fake.on(
-        &format!("{BIN} terminal close"),
-        CmdOutput::ok(sample("terminal-close.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-terminal.json")),
-    );
-    orca(&fake)
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
-        .unwrap();
-    assert_eq!(
-        fake.calls()[1],
-        format!("{BIN} terminal close --worktree path:/srv/wt/kb-t-1-x --all --json")
-    );
-    assert!(fake.calls()[2].starts_with(&format!("{BIN} agent launch")));
-}
-
-#[test]
-fn a_launch_whose_reply_was_lost_is_a_timeout_never_tried_again() {
-    let lost = r#"{"id":"local","ok":false,"error":{"code":"runtime_timeout",
-        "message":"No reply in time.","data":{"requestSent":true}}}"#;
-    let unsent = r#"{"id":"local","ok":false,"error":{"code":"runtime_timeout",
-        "message":"No reply in time.","data":{"requestSent":false}}}"#;
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(r#"{"ok":true,"result":{"agents":[]}}"#),
-    );
-    fake.once(&format!("{BIN} agent launch"), failed(1, lost.into()));
-    fake.once(&format!("{BIN} agent launch"), failed(1, unsent.into()));
-    let o = orca(&fake);
-    let e = o.launch("/wt", None, "T-1 x", "go").unwrap_err();
-    assert_eq!(
-        e,
-        "orca agent launch failed (1): [runtime_timeout] No reply in time. (sent)"
-    );
-    assert!(se::is_timeout(&e));
-    let e = o.launch("/wt", None, "T-1 x", "go").unwrap_err();
-    assert!(!se::is_timeout(&e) && se::is_transient(&e), "{e}");
-}
-
-#[test]
-fn a_removal_that_did_not_finish_is_an_error() {
-    let fake = FakeCmd::new();
-    fake.once(
-        &format!("{BIN} worktree rm"),
-        CmdOutput::ok(sample("worktree-rm-removing.json")),
-    );
-    fake.once(
-        &format!("{BIN} worktree rm"),
-        failed(1, sample("worktree-rm-kept.json")),
-    );
-    let o = orca(&fake);
-    let running = o.worktree_delete("repo-1::/wt/a").unwrap_err();
-    assert!(
-        running.starts_with("orca worktree rm failed (0): [worktree_removal_in_progress]"),
-        "{running}"
-    );
-    assert!(se::is_transient(&running) && !se::is_unreachable(&running));
-    let kept = o.worktree_delete("repo-1::/wt/a").unwrap_err();
-    assert_eq!(
-        kept,
-        "orca worktree rm failed (1): [worktree_not_removed] A checkout is still at the path."
-    );
-    assert!(!se::is_transient(&kept) && !se::is_refusal(&kept));
-}
+#[path = "orca_work_tests.rs"]
+mod work;
