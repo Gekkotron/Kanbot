@@ -4,14 +4,18 @@
 use super::Invalid;
 use super::pyrepr::repr_str;
 
-/// A GitHub login: letters, digits and single inner dashes, at most 39 characters. Checked
-/// strictly because the worker brief splices it into `$(gh auth token --user <login>)`.
+/// A GitHub login: letters, digits, single inner dashes and inner underscores (Enterprise
+/// Managed User logins end in `_<shortcode>`), at most 39 characters. Checked strictly
+/// because the worker brief splices it into `$(gh auth token --user <login>)`: none of these
+/// characters means anything to the shell, and the first one is never a dash (a flag).
 pub fn valid_login(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 39
-        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && !value.starts_with('-')
-        && !value.ends_with('-')
+    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    value.len() <= 39
+        && edge(value.chars().next())
+        && edge(value.chars().last())
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         && !value.contains("--")
 }
 
@@ -26,8 +30,8 @@ pub fn parse_gh_user(value: &str) -> Result<Option<String>, Invalid> {
         Ok(Some(v.to_string()))
     } else {
         Err(Invalid(format!(
-            "gh_user must be a GitHub login (letters, digits and single dashes, at most 39), \
-             got {}",
+            "gh_user must be a GitHub login (letters, digits, single dashes and underscores, \
+             at most 39), got {}",
             repr_str(value)
         )))
     }
@@ -46,8 +50,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn logins_are_letters_digits_and_single_inner_dashes() {
-        for ok in ["bot", "Gekko-tron", "a1", "x".repeat(39).as_str()] {
+    fn logins_are_letters_digits_single_inner_dashes_and_underscores() {
+        for ok in [
+            "bot",
+            "Gekko-tron",
+            "a1",
+            "jdoe_acme",
+            "j-doe_acme",
+            "x".repeat(39).as_str(),
+        ] {
             assert!(valid_login(ok), "{ok}");
         }
         for bad in [
@@ -60,6 +71,11 @@ mod tests {
             "$(id)",
             "b`x`",
             "bot/x",
+            "_bot",
+            "bot_",
+            "bot\\x",
+            "bot'x",
+            "bot\"x",
             "x".repeat(40).as_str(),
         ] {
             assert!(!valid_login(bad), "{bad}");
