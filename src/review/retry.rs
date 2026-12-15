@@ -3,7 +3,8 @@
 //! checked out (except a branch gone from the remote), CI never got a GitHub runner or a
 //! GitHub network error outlasted the `gh` retries, the card goes back to Testing with a
 //! new review after a growing delay. A timeout or a permanent checkout failure is retried at
-//! most [`MAX_RETRIES`] times per episode; a recoverable block (network error, runner outage)
+//! most [`MAX_RETRIES`] times per episode (counting only the retries of such blocks); a
+//! recoverable block (network error, runner outage)
 //! never gives up, and says every 6 h that it is still failing. An episode ends when a
 //! person or a worker moves the card to Testing.
 
@@ -121,18 +122,10 @@ pub(super) fn plan(rows: &[HistoryRow], now: DateTime<Utc>) -> Plan {
         .rev()
         .find(|r| is_move(r, "testing") && r.actor != REVIEW_ACTOR)
         .map_or(0, |r| r.id);
-    let done = rows
-        .iter()
-        .filter(|r| {
-            r.id > episode_start
-                && r.actor == REVIEW_ACTOR
-                && is_move(r, "testing")
-                && r.from_status.as_deref() == Some("blocked")
-                && starts_with(r, RETRY_PREFIX)
-        })
-        .count() as u32;
     let class = block_class(block.comment.as_deref().unwrap_or(""));
     let capped = !class.is_recoverable();
+    let (all, of_capped) = retries_done(rows, episode_start);
+    let done = if capped { of_capped } else { all };
     if capped && done >= MAX_RETRIES {
         let said = rows
             .iter()
@@ -154,6 +147,27 @@ pub(super) fn plan(rows: &[HistoryRow], now: DateTime<Utc>) -> Plan {
         capped,
         note,
     }
+}
+
+/// The retries of the episode (oldest first): all of them, and those of a capped block (the
+/// block each one retried, the latest before it, is not recoverable). Only the latter count
+/// toward [`MAX_RETRIES`], so uncapped network retries do not use up the cap of a later
+/// capped block (T-698).
+fn retries_done(rows: &[HistoryRow], episode_start: i64) -> (u32, u32) {
+    let (mut all, mut of_capped, mut capped_block) = (0, 0, false);
+    for r in rows.iter().filter(|r| r.id > episode_start) {
+        if is_move(r, "blocked") {
+            capped_block = !block_class(r.comment.as_deref().unwrap_or("")).is_recoverable();
+        } else if r.actor == REVIEW_ACTOR
+            && is_move(r, "testing")
+            && r.from_status.as_deref() == Some("blocked")
+            && starts_with(r, RETRY_PREFIX)
+        {
+            all += 1;
+            of_capped += u32::from(capped_block);
+        }
+    }
+    (all, of_capped)
 }
 
 /// The "still failing" comment of an uncapped episode: after a retry, when its first block
