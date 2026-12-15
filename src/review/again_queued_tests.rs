@@ -3,7 +3,7 @@ use chrono::{DateTime, Duration, Utc};
 use crate::domain::actor::REVIEW_ACTOR;
 use crate::domain::retry::retry_delay_secs;
 use crate::review::Mode;
-use crate::review::again::{AGAIN_DUE_KEY, AGAIN_HEAD_KEY, AGAIN_KEY, again_delay_secs};
+use crate::review::again::{AGAIN_DUE_KEY, AGAIN_HEAD_KEY, AGAIN_KEY, AGAIN_MAX, again_delay_secs};
 use crate::review::fixture::{Fx, Github};
 use crate::store::{command_ops, history, task_ops};
 
@@ -129,4 +129,36 @@ fn a_queued_review_that_cannot_start_after_its_card_left_testing_is_dropped() {
     fx.fake.release(4001, Some(0));
     fx.svc.tick();
     assert!(anchors(&fx, AGAIN_DUE_KEY, "T-11").is_empty());
+}
+
+/// T-733 upgrade note: a stay recorded by a build before T-599 has only `<moved_at>#<k>`
+/// rows, no `#u1`, so a spawn failure of that stay (here an exit-75 retry the old build had
+/// queued) is permanent: after 3 legacy rows it gives up at once.
+#[test]
+fn a_legacy_stay_spawn_failure_gives_up_after_three_legacy_rows() {
+    let fx = Fx::new();
+    let (id, _gh) = fx.swept_card(PASS, "aaa");
+    fx.svc.submit(&id, "default", "a card", Mode::Auto).unwrap();
+    fx.fake.release(4000, Some(75));
+    fx.svc.tick();
+    let stay = fx.task(&id).moved_at;
+    fx.store
+        .write(|tx| {
+            for k in 1..=AGAIN_MAX {
+                command_ops::record_firing(tx, AGAIN_KEY, &id, &format!("{stay}#{k}"))?;
+            }
+            command_ops::forget_firing(tx, AGAIN_DUE_KEY, &id, &format!("{stay}|75"))?;
+            command_ops::record_firing(tx, AGAIN_DUE_KEY, &id, &format!("{stay}|spawn"))
+        })
+        .unwrap();
+    assert!(again(&fx, 3600).is_empty());
+    assert_eq!(autos(&fx, &id), 1, "no retry was started");
+    assert!(anchors(&fx, AGAIN_DUE_KEY, &id).is_empty());
+    assert_eq!(
+        review_comments(&fx, &id),
+        [format!(
+            "review: tried again 3 times, still not reviewed (last: {SPAWN}): click Review & \
+merge to try again"
+        )]
+    );
 }

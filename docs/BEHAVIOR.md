@@ -1792,7 +1792,8 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     rows of the card at or after `moved_at`) classifies as a usage limit
     (`domain::transient`), else `api outage`. The spawn-failure tail (`spawn`) is recoverable
     in the same way when the stay has an uncapped retry (a row `builtin:review-again`, anchor
-    `<moved_at>#u1`), so a spawn failure never ends the retries of an exit-75 stay. That holds
+    `<moved_at>#u1`), so a spawn failure never ends the retries of an exit-75 stay (except
+    right after an upgrade, T-733 below). That holds
     whichever retry failed to spawn, a crash's capped retry included: the stay is looked at,
     not the slot, since a queued retry's failed start (T-579) does not know its slot. Any
     other exit code, and the `spawn` tail otherwise, are `permanent`: the cap of 3 and the
@@ -1803,9 +1804,11 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     still has its 3. (T-733) Upgrade from a build before T-599: it recorded the uncapped
     retries as `<moved_at>#<k>` too, and those rows are not renamed (an unannounced slot of a
     spawn failure cannot be told capped or not). For a card already in `testing` at the
-    upgrade, they count as the stay's permanent retries (a crash of that stay after 3 of them
-    gives up at once), its uncapped retries start again at 1 with the first delay, and the
-    still-failing note's `<n>` counts from 0. That lasts until the card leaves Testing: a new
+    upgrade, they count as the stay's permanent retries: a crash of that stay after 3 of them
+    gives up at once, and so does a spawn failure before its first uncapped retry (there is
+    no `<moved_at>#u1` yet, so the `spawn` tail is `permanent`, though the run that failed to
+    start was an exit-75 retry). Its uncapped retries start again at 1 with the first delay,
+    and the still-failing note's `<n>` counts from 0. That lasts until the card leaves Testing: a new
     stay starts clean. A database with no `builtin:review-again` row of a card in `testing`
     at the upgrade is not affected. A permanent run is due once it
     ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
