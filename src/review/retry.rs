@@ -66,11 +66,16 @@ pub(super) fn retry_comment(reason: &str, attempt: u32, capped: bool) -> String 
     }
 }
 
+/// A chat API whose model wrote no valid JSON three times (A.2.8, T-681): a diff that makes
+/// it fail would fail on every retry, each one 3 paid calls, so the retries are capped.
+const JSON_VALIDATE_FAILED: &str = "(json_validate_failed)";
+
 /// What waiting can do for a block: a network error or a runner outage is recoverable, a
 /// timeout or a checkout failure that is not a network one is not.
 fn block_class(comment: &str) -> Class {
     if let Some(rest) = comment.strip_prefix(NETWORK_BLOCK) {
         match classify(rest) {
+            _ if rest.ends_with(JSON_VALIDATE_FAILED) => Class::Permanent,
             f if f.class == Class::Permanent && f.kind == "unknown" => Class::Network,
             f => f.class,
         }

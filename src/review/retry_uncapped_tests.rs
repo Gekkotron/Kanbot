@@ -189,6 +189,8 @@ fn a_network_block_is_classified_by_its_text() {
     assert_eq!(block_class(http_503), Class::ApiOutage);
     let unknown = "review: network error: error connecting to api.github.com";
     assert_eq!(block_class(unknown), Class::Network);
+    let json = "review: network error: Groq: no valid JSON from the model after 3 tries (json_validate_failed)";
+    assert_eq!(block_class(json), Class::Permanent);
     let auth = "review: network error: HTTP 401: Bad credentials";
     assert_eq!(block_class(auth), Class::Permanent);
     let rows = episode(5, auth, t0() + Duration::minutes(8));
@@ -242,4 +244,15 @@ fn hourly_retries_do_not_suppress_the_note() {
     // Six hours after that note, the next one.
     assert!(!noted(&hourly(12, &[6 * 60 + 5]), 12 * 60 + 4));
     assert!(noted(&hourly(12, &[6 * 60 + 5]), 12 * 60 + 6));
+}
+
+#[test]
+fn a_json_validate_failed_block_keeps_the_cap() {
+    // A diff the model cannot answer in JSON would fail every time: 3 paid calls per retry (T-681).
+    let json = "review: network error: Groq: no valid JSON from the model after 3 tries (json_validate_failed)";
+    let rows = episode(5, json, t0() + Duration::minutes(8));
+    assert!(matches!(
+        plan(&rows, t0() + Duration::minutes(9)),
+        Plan::GiveUp { .. }
+    ));
 }
