@@ -18,6 +18,7 @@ pub mod kick;
 pub mod stdio;
 mod tools;
 mod tools_write;
+pub mod trim;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

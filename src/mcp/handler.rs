@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::Core;
 use super::args;
+use super::trim::Activity;
 use crate::api::{ACTOR_HEADER, valid_actor};
 
 /// The actor of `/mcp` calls that send no `X-Kanban-Actor` header.
@@ -38,6 +39,8 @@ enum ActorFrom {
 pub struct KanbanServer {
     core: Arc<Core>,
     actor_from: ActorFrom,
+    /// Told about every request, so the stdio server can trim its code pages when idle.
+    activity: Option<Arc<Activity>>,
 }
 
 impl KanbanServer {
@@ -46,6 +49,19 @@ impl KanbanServer {
         KanbanServer {
             core,
             actor_from: ActorFrom::Settings,
+            activity: None,
+        }
+    }
+
+    /// Report every request to `activity` (see [`super::trim`]).
+    pub fn with_activity(mut self, activity: Arc<Activity>) -> Self {
+        self.activity = Some(activity);
+        self
+    }
+
+    fn touch(&self) {
+        if let Some(a) = &self.activity {
+            a.touch();
         }
     }
 
@@ -55,6 +71,7 @@ impl KanbanServer {
         KanbanServer {
             core,
             actor_from: ActorFrom::Header,
+            activity: None,
         }
     }
 
@@ -113,6 +130,7 @@ impl ServerHandler for KanbanServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        self.touch();
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
@@ -121,6 +139,7 @@ impl ServerHandler for KanbanServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        self.touch();
         let name = request.name.to_string();
         if args::find(&name).is_none() {
             return Err(McpError::invalid_params(
