@@ -81,6 +81,16 @@ pub fn code(error: &str) -> Option<&str> {
     parse(error)?.code
 }
 
+/// The operation id Orca put in a lost launch's error (`error.data.operationId`, written by
+/// `Orca::failure` as ` (operation <id>)`): `--retry-launch <id>` replays that launch.
+pub fn operation_id(error: &str) -> Option<&str> {
+    if !is_orca(error) {
+        return None;
+    }
+    let (_, rest) = error.rsplit_once(" (operation ")?;
+    rest.split_once(')').map(|(id, _)| id)
+}
+
 /// Whether an `orca` failure says that Orca refuses the work for every card.
 pub fn is_refusal(error: &str) -> bool {
     code(error).is_some_and(|c| REFUSAL.contains(&c))

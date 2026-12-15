@@ -72,7 +72,7 @@ pub fn pick_agent(agents: &[Agent], target: Option<&str>, label: Option<&str>) -
 /// Whether an agent's `state` says it still runs: `working`, `idle`, `review`, or waiting
 /// for an approval or a permission (the states [`pick_agent`]'s callers map, A.2). An
 /// exited, stopped or unknown agent does not.
-fn is_live(agent: &Agent) -> bool {
+pub(super) fn is_live(agent: &Agent) -> bool {
     let low = agent.state.to_lowercase();
     matches!(low.as_str(), "working" | "idle" | "review")
         || low.contains("approv")

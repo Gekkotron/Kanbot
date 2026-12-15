@@ -177,3 +177,108 @@ fn the_inventory_asks_for_every_worktree_and_refuses_a_truncated_list() {
         format!("{BIN} worktree list --limit 100000 --json")
     );
 }
+
+const NO_AGENTS: &str = r#"{"ok":true,"result":{"agents":[]}}"#;
+
+fn lost_with_operation() -> &'static str {
+    r#"{"ok":false,"error":{"code":"agent_session_operation_unknown","message":"lost",
+        "data":{"operationId":"op-9","retrySafe":true,"launchOutcome":"unknown"}}}"#
+}
+
+fn launched() -> &'static str {
+    r#"{"ok":true,"result":{"worktreeId":"r::/wt","outcome":{"kind":"structured","sessionId":"chat-7"}}}"#
+}
+
+#[test]
+fn a_lost_launch_reply_is_replayed_with_its_operation_id() {
+    let fake = FakeCmd::new();
+    fake.on(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
+    fake.once(
+        &format!("{BIN} agent launch"),
+        failed(1, lost_with_operation()),
+    );
+    fake.once(&format!("{BIN} agent launch"), CmdOutput::ok(launched()));
+    let made = Orca::new(&fake, Path::new(BIN))
+        .launch("/wt", None, "T-1 x", "go")
+        .unwrap();
+    assert_eq!(made.target.as_deref(), Some("chat-7"));
+    let launches: Vec<_> = fake
+        .calls()
+        .into_iter()
+        .filter(|c| c.contains("agent launch"))
+        .collect();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    assert!(!launches[0].contains("--retry-launch"));
+    assert!(launches[1].contains("--retry-launch op-9"), "{launches:?}");
+}
+
+#[test]
+fn a_replay_that_fails_keeps_the_first_error_a_timeout() {
+    let fake = FakeCmd::new();
+    fake.on(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
+    fake.on(
+        &format!("{BIN} agent launch"),
+        failed(1, lost_with_operation()),
+    );
+    let e = Orca::new(&fake, Path::new(BIN))
+        .launch("/wt", None, "T-1 x", "go")
+        .unwrap_err();
+    assert!(se::is_timeout(&e), "{e}");
+    let n = fake
+        .calls()
+        .iter()
+        .filter(|c| c.contains("agent launch"))
+        .count();
+    assert_eq!(n, 2, "one replay, never a third launch");
+}
+
+#[test]
+fn a_killed_launch_adopts_the_one_new_agent() {
+    let fake = FakeCmd::new();
+    fake.once(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
+    fake.once(
+        &format!("{BIN} agent list"),
+        CmdOutput::ok(
+            r#"{"ok":true,"result":{"agents":[{"orcaSessionId":"chat-3","kind":"chat",
+            "agent":"claude","state":"working","title":null}]}}"#,
+        ),
+    );
+    fake.on(&format!("{BIN} agent launch"), killed());
+    let made = Orca::new(&fake, Path::new(BIN))
+        .launch("/wt", None, "T-1 x", "go")
+        .unwrap();
+    assert_eq!(made.target.as_deref(), Some("chat-3"));
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|c| c.contains("agent launch"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_killed_launch_with_no_new_agent_stays_a_timeout() {
+    let fake = FakeCmd::new();
+    fake.on(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
+    fake.on(&format!("{BIN} agent launch"), killed());
+    let e = Orca::new(&fake, Path::new(BIN))
+        .launch("/wt", None, "T-1 x", "go")
+        .unwrap_err();
+    assert!(se::is_timeout(&e), "{e}");
+}
+
+#[test]
+fn a_killed_launch_with_two_new_agents_is_not_guessed() {
+    let two = r#"{"ok":true,"result":{"agents":[
+        {"orcaSessionId":"a","kind":"chat","agent":"claude","state":"working"},
+        {"orcaSessionId":"b","kind":"chat","agent":"claude","state":"idle"}]}}"#;
+    let fake = FakeCmd::new();
+    fake.once(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
+    fake.once(&format!("{BIN} agent list"), CmdOutput::ok(two));
+    fake.on(&format!("{BIN} agent launch"), killed());
+    let e = Orca::new(&fake, Path::new(BIN))
+        .launch("/wt", None, "T-1 x", "go")
+        .unwrap_err();
+    assert!(se::is_timeout(&e), "{e}");
+}

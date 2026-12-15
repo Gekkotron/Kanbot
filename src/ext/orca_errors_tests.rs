@@ -111,3 +111,10 @@ fn a_timeout_before_the_launch_is_tried_again_and_never_a_lost_launch() {
     // Anything else is left as it was.
     assert_eq!(not_launched(DOWN.into()), DOWN);
 }
+
+#[test]
+fn the_operation_id_of_a_lost_launch_is_read_from_its_text() {
+    let e = "orca agent launch failed (1): [agent_session_operation_unknown] lost (operation op-9)";
+    assert_eq!(operation_id(e), Some("op-9"));
+    assert_eq!(operation_id("orca agent launch failed (1): [x] lost"), None);
+}

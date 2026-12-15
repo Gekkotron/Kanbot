@@ -76,10 +76,19 @@ impl<'a> Orca<'a> {
             Some(Value::Bool(false)) => " (not sent)",
             _ => "",
         };
+        let operation = err
+            .and_then(|e| e.pointer("/data/operationId"))
+            .and_then(Value::as_str)
+            .filter(|id| {
+                id.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
+            })
+            .map(|id| format!(" (operation {id})"))
+            .unwrap_or_default();
         let raw = match (field("code"), field("message")) {
             (Some(c), m) => {
                 let m: String = m.unwrap_or_default().chars().take(200).collect();
-                format!("[{c}] {m}{sent}")
+                format!("[{c}] {m}{operation}{sent}")
             }
             (None, Some(m)) => m.to_string(),
             (None, None) if !reply.out.stderr.trim().is_empty() => reply.out.stderr.clone(),
@@ -202,14 +211,18 @@ impl<'a> Orca<'a> {
     }
 
     /// `orca agent launch --agent claude --worktree path:<worktree> [--model <m>] --prompt
-    /// <prompt> --json`, as a chat or a terminal per the person's Orca setting. A model is
-    /// first mapped to an id of `orca agent models --agent claude` ([`model_id::resolve`]).
+    /// <prompt> [--retry-launch <operation>] --json`, as a chat or a terminal per the
+    /// person's Orca setting. A model is first mapped to an id of `orca agent models --agent
+    /// claude` ([`model_id::resolve`]). `retry` is the operation id of an earlier launch
+    /// whose reply was lost: Orca then replays that launch's outcome instead of starting
+    /// another agent.
     pub fn agent_launch(
         &self,
         worktree: &str,
         model: Option<&str>,
         label: &str,
         prompt: &str,
+        retry: Option<&str>,
     ) -> Result<Created, String> {
         let model = model.and_then(|m| self.catalog_model(m, label));
         let sel = format!("path:{worktree}");
@@ -218,6 +231,9 @@ impl<'a> Orca<'a> {
             args.extend(["--model", m]);
         }
         args.extend(["--prompt", prompt]);
+        if let Some(op) = retry {
+            args.extend(["--retry-launch", op]);
+        }
         self.call(&args, WORKTREE_TIMEOUT).map(|r| launched(&r))
     }
 
