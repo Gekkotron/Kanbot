@@ -952,8 +952,12 @@ id order. Writes use the actor `autopilot`.
   `orca agent send --id <id> --text <text> --json`; Orca cannot send to a terminal agent, so
   the comment then goes to a new session in the same worktree (the Orca backend first closes
   the terminal of each terminal Claude agent listed there, found by its pane in `orca terminal
-  list --worktree path:<p> --limit 1000 --json` and closed with `orca terminal close --terminal
-  <handle> --json`; the worktree's other terminals, a person's shells included, keep running).
+  list --worktree path:<p> --limit 1000 --json` (the row's `leafId`, or its `recordedPaneKey`
+  for an orphaned PTY) and closed with `orca terminal close --terminal <handle> --json`; the
+  worktree's other terminals, a person's shells included, keep running. When such an agent's
+  pane matches no row while other terminals are listed, or Orca refuses the close with
+  `terminal_tab_pinned`, it closes them all with `orca terminal close --worktree path:<p> --all
+  --json` instead, so two workers never share the worktree).
 - **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
   within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a

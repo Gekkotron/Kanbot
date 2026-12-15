@@ -8,16 +8,18 @@
 //!   [`Launcher::send`], so a comment wake launches a new session in the same worktree;
 //!   [`Launcher::launch`] first closes the terminal of each terminal Claude agent listed
 //!   there, so two workers never share it. Only those panes: a person's shells, dev servers
-//!   and other agents in the worktree keep running. The relay, which also gets `false`, kills
-//!   nothing and tries again on a later pass.
+//!   and other agents in the worktree keep running, unless an old agent's pane matches no
+//!   listed terminal while others run, or its tab is pinned; then every terminal of the
+//!   worktree is closed. The relay, which also gets `false`, kills nothing and tries again on
+//!   a later pass.
 
 use std::path::Path;
 use std::time::Duration;
 
 use super::launcher::{Agent, Created, Inventory, Launcher};
 use super::orca::Orca;
-use super::orca_errors::{is_timeout, is_unreachable, not_launched, operation_id};
-use super::orca_parse::inventory;
+use super::orca_errors::{code, is_timeout, is_unreachable, not_launched, operation_id};
+use super::orca_parse::{OrcaAgent, inventory};
 use super::se_agent::is_live;
 
 impl Orca<'_> {
@@ -41,6 +43,49 @@ impl Orca<'_> {
             }),
             _ => None,
         }
+    }
+
+    /// Closes the terminal of each terminal Claude agent of `listed`, matched to its
+    /// terminal by pane leaf. Fails safe to the whole worktree (`--all`) when an agent's pane
+    /// cannot be told apart from the other terminals still listed, or when its tab is pinned
+    /// (Orca closes a pinned tab only with `--all`).
+    fn close_old_claude(
+        &self,
+        worktree: &str,
+        listed: &[OrcaAgent],
+        label: &str,
+    ) -> Result<(), String> {
+        let old: Vec<Option<&str>> = listed
+            .iter()
+            .filter(|a| a.terminal && a.agent.provider_key.as_deref() == Some("claude"))
+            .map(|a| a.leaf.as_deref())
+            .collect();
+        if old.is_empty() {
+            return Ok(());
+        }
+        let rows = self.terminal_list(worktree)?;
+        let (theirs, others): (Vec<_>, Vec<_>) = rows
+            .iter()
+            .partition(|t| old.iter().flatten().any(|l| t.at(l)));
+        let unmatched = old
+            .iter()
+            .any(|l| l.is_none_or(|l| !theirs.iter().any(|t| t.at(l))));
+        let all = || {
+            tracing::warn!("dispatch: {label}: closing every terminal of {worktree}");
+            self.terminals_close(&format!("path:{worktree}"))
+        };
+        // An agent with no row left among no other terminals has already ended.
+        if unmatched && !others.is_empty() {
+            return all();
+        }
+        for t in theirs {
+            match self.terminal_close(&t.handle) {
+                Ok(()) => {}
+                Err(e) if code(&e) == Some("terminal_tab_pinned") => return all(),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -101,18 +146,8 @@ impl Launcher for Orca<'_> {
             .agent_list(worktree)
             .map_err(not_launched)?
             .unwrap_or_default();
-        // The panes of the old terminal Claude agents, matched to their terminals by leaf.
-        let leaves: Vec<&str> = listed
-            .iter()
-            .filter(|a| a.terminal && a.agent.provider_key.as_deref() == Some("claude"))
-            .filter_map(|a| a.leaf.as_deref())
-            .collect();
-        if !leaves.is_empty() {
-            let handles = self.terminals_at(worktree, &leaves).map_err(not_launched)?;
-            for handle in handles {
-                self.terminal_close(&handle).map_err(not_launched)?;
-            }
-        }
+        self.close_old_claude(worktree, &listed, label)
+            .map_err(not_launched)?;
         let known: Vec<_> = listed
             .iter()
             .filter_map(|a| a.agent.stable_target_id.clone())

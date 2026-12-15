@@ -265,13 +265,29 @@ fn an_agent_keeps_the_leaf_of_its_pane() {
 
 #[test]
 fn terminals_are_found_by_the_leaf_of_their_pane() {
-    let list = result("terminal-list.json");
+    let list = terminals(&result("terminal-list.json"));
     let claude = "11111111-1111-4111-8111-111111111111";
-    assert_eq!(terminals_at(&list, &[claude]), ["term_claude"]);
-    let none: [&str; 0] = [];
-    assert_eq!(
-        terminals_at(&list, &["99999999-9999-4999-8999-999999999999"]),
-        none
-    );
-    assert_eq!(terminals_at(&json!({}), &[claude]), none);
+    let at = |leaf: &str| -> Vec<&str> {
+        list.iter()
+            .filter(|t| t.at(leaf))
+            .map(|t| t.handle.as_str())
+            .collect()
+    };
+    assert_eq!(at(claude), ["term_claude"]);
+    assert!(at("99999999-9999-4999-8999-999999999999").is_empty());
+    assert!(terminals(&json!({})).is_empty());
+}
+
+#[test]
+fn an_orphaned_terminal_is_found_by_its_recorded_pane_key() {
+    let list = json!({"terminals": [
+        {"handle": "term_orphan", "tabId": "pty:p-1", "leafId": "pty:p-1",
+         "recordedPaneKey": "tab-1:11111111-1111-4111-8111-111111111111", "orphaned": true},
+        {"leafId": "no-handle"}
+    ]});
+    let rows = terminals(&list);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].handle, "term_orphan");
+    assert!(rows[0].at("11111111-1111-4111-8111-111111111111"));
+    assert!(rows[0].at("pty:p-1"));
 }

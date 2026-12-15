@@ -111,9 +111,13 @@ those field names until live captures replace them.
   comment wake then launches in the same worktree, and `launch` first closes the terminal of
   each terminal Claude agent `orca agent list` shows there, so two workers never share it: the
   leaf of its `paneKey` (`<tabId>:<leafId>`) names its row in `orca terminal list --worktree
-  path:<p> --limit 1000`, closed with `orca terminal close --terminal <handle>`
-  (`terminal_not_found`, `terminal_handle_stale` and `terminal_gone` count as closed). Never
-  `--all` there: it would also stop a person's shells and other agents in the worktree (T-659). A chat launch gives its session id (`outcome.sessionId`); a terminal
+  path:<p> --limit 1000` (by `leafId`, or by the leaf of `recordedPaneKey`: an orphaned PTY is
+  listed with `leafId: "pty:<ptyId>"`), closed with `orca terminal close --terminal <handle>`
+  (`terminal_not_found`, `terminal_handle_stale` and `terminal_gone` count as closed). `--all`
+  only as the fail-safe, since it also stops a person's shells and other agents in the
+  worktree (T-659): when an agent has no leaf or its leaf matches no row while other rows are
+  listed, and when Orca refuses a pinned tab (`terminal_tab_pinned`; `terminal.close` has no
+  force, `terminal.closeAll` forces). A chat launch gives its session id (`outcome.sessionId`); a terminal
   agent has none until it reports, and the sync finds it by provider.
 - **States:** `done` reads as `idle`, `blocked` and `waiting` as an approval wait.
 - **Errors:** every failure is `orca <a> <b> failed (<exit>): [<code>] <message>`, plus

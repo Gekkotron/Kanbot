@@ -12,8 +12,8 @@ use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use super::launcher::Created;
 use super::orca_parse::{
-    OrcaAgent, agents, created_worktree, last_text, launched, models, not_ready, removed,
-    terminals_at, whole,
+    OrcaAgent, TerminalRow, agents, created_worktree, last_text, launched, models, not_ready,
+    removed, terminals, whole,
 };
 use super::se::{AGENT_TIMEOUT, CREATE_TIMEOUT, WORKTREE_TIMEOUT, tool_path};
 use super::se_errors::KILLED;
@@ -274,23 +274,25 @@ impl<'a> Orca<'a> {
     }
 
     /// `orca terminal close --worktree <selector> --all --json`: stops every terminal of the
-    /// worktree and its agents, keeps its files. The CLI cannot put a workspace to sleep.
+    /// worktree and its agents, pinned tabs too, keeps its files. The CLI cannot put a
+    /// workspace to sleep.
     pub fn terminals_close(&self, selector: &str) -> Result<(), String> {
         let args = ["terminal", "close", "--worktree", selector, "--all"];
         self.call(&args, WORKTREE_TIMEOUT).map(|_| ())
     }
 
-    /// The handles of the live terminals of `worktree` whose pane leaf is one of `leaves`:
-    /// `orca terminal list --worktree path:<worktree> --limit 1000 --json`.
-    pub fn terminals_at(&self, worktree: &str, leaves: &[&str]) -> Result<Vec<String>, String> {
+    /// The live terminals of `worktree`: `orca terminal list --worktree path:<worktree>
+    /// --limit 1000 --json`.
+    pub fn terminal_list(&self, worktree: &str) -> Result<Vec<TerminalRow>, String> {
         let sel = format!("path:{worktree}");
         let args = ["terminal", "list", "--worktree", &sel, "--limit", "1000"];
-        self.call(&args, AGENT_TIMEOUT)
-            .map(|r| terminals_at(&r, leaves))
+        self.call(&args, AGENT_TIMEOUT).map(|r| terminals(&r))
     }
 
     /// `orca terminal close --terminal <handle> --json`: that one pane, not its tab nor the
-    /// worktree's other terminals. A terminal that already ended counts as closed.
+    /// worktree's other terminals. A terminal that already ended counts as closed. Orca
+    /// refuses a pane whose tab is pinned (`terminal_tab_pinned`) and has no force flag for
+    /// it; only [`Orca::terminals_close`] closes such a tab.
     pub fn terminal_close(&self, handle: &str) -> Result<(), String> {
         let args = ["terminal", "close", "--terminal", handle];
         let gone = [

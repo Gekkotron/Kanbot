@@ -153,7 +153,7 @@ pub struct OrcaAgent {
     pub agent: Agent,
     pub terminal: bool,
     /// The leaf of its `paneKey` (`<tabId>:<leafId>`), a UUID that also names its terminal
-    /// in `orca terminal list` ([`terminals_at`]).
+    /// in `orca terminal list` ([`terminals`]).
     pub leaf: Option<String>,
 }
 
@@ -163,13 +163,35 @@ fn leaf(pane_key: &str) -> Option<String> {
     (!tab.is_empty() && !leaf.is_empty() && !leaf.contains(':')).then(|| leaf.to_string())
 }
 
-/// The handles of the terminals of an `orca terminal list` result whose pane leaf is one of
-/// `leaves`.
-pub fn terminals_at(result: &Value, leaves: &[&str]) -> Vec<String> {
+/// A terminal of `orca terminal list`: its handle and the pane leaves that name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRow {
+    pub handle: String,
+    /// Its `leafId`, and the leaf of its `recordedPaneKey`: an orphaned PTY is listed with
+    /// `leafId: "pty:<ptyId>"` and keeps the pane key its agent reported in that field.
+    pub leaves: Vec<String>,
+}
+
+impl TerminalRow {
+    /// Whether the pane leaf `leaf` names this terminal.
+    pub fn at(&self, leaf: &str) -> bool {
+        self.leaves.iter().any(|l| l == leaf)
+    }
+}
+
+/// The terminals of an `orca terminal list` result that have a handle.
+pub fn terminals(result: &Value) -> Vec<TerminalRow> {
     list(result, "terminals")
         .iter()
-        .filter(|t| text(t, "leafId").is_some_and(|l| leaves.contains(&l)))
-        .filter_map(|t| text(t, "handle").map(String::from))
+        .filter_map(|t| {
+            let handle = text(t, "handle")?.to_string();
+            let leaves = text(t, "leafId")
+                .map(String::from)
+                .into_iter()
+                .chain(text(t, "recordedPaneKey").and_then(leaf))
+                .collect();
+            Some(TerminalRow { handle, leaves })
+        })
         .collect()
 }
 
