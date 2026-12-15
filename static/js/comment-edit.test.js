@@ -29,6 +29,13 @@ test("a comment followed by a machine's sent note is locked", () => {
   assert.deepEqual([...editableComments(quoted, "user", T0).keys()], [1]);
 });
 
+test("a Gemini worker's sent note locks earlier comments, like the server's rule", () => {
+  for (const actor of ["gemini", "gemini:T-1", "Gemini:T-1"]) {
+    const h = [row(1, "user", "answer"), row(2, actor, "↪ sent to the worker"), row(3, "user", "later")];
+    assert.deepEqual([...editableComments(h, "user", T0).keys()], [3], actor);
+  }
+});
+
 test("no history, no edits", () => {
   assert.equal(editableComments(null, "user", T0).size, 0);
 });

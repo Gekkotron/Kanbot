@@ -17,8 +17,9 @@ const BULLETS: [char; 9] = ['✦', '⏺', '●', '•', '✕', '✗', '✖', '�
 
 /// The newest message on `screen`: the CLI chrome at the bottom cut off, then the lines from
 /// the last one that starts a message (a bulleted line, a [`MARKER`] line or a stop-error
-/// line), else the last paragraph. Lines are trimmed and lose their bullet. `None` when
-/// nothing is left.
+/// line), else the last paragraph. A prompt echo (`> …`, the prompt the agent was sent) ends
+/// any message above it: only lines after it can be the newest message. Lines are trimmed
+/// and lose their bullet. `None` when nothing is left.
 pub fn screen_message(screen: &str) -> Option<String> {
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let lines = &lines[..without_chrome(&lines)];
@@ -27,6 +28,10 @@ pub fn screen_message(screen: &str) -> Option<String> {
         .rposition(|l| starts_message(l))
         .or_else(|| lines.iter().rposition(|l| l.is_empty()).map(|i| i + 1))
         .unwrap_or(0);
+    let start = match lines.iter().rposition(|l| echoes_prompt(l)) {
+        Some(echo) if echo >= start => echo + 1,
+        _ => start,
+    };
     let text = lines[start..]
         .iter()
         .map(|l| unbullet(l))
@@ -51,7 +56,7 @@ fn without_chrome(lines: &[&str]) -> usize {
         .iter()
         .rposition(|l| opens_chrome(l))
         .map_or(lines.len(), |i| window_top + i);
-    while end > 0 && is_chrome(lines[end - 1]) {
+    while end > 0 && is_chrome(lines, end - 1) {
         end -= 1;
     }
     end
@@ -72,9 +77,22 @@ fn opens_chrome(l: &str) -> bool {
     l.starts_with(['╭', '┌', '▌', '›']) || rule(l)
 }
 
-/// A line of the input area: blank, a rule, a box line, or a prompt.
-fn is_chrome(l: &str) -> bool {
-    l.is_empty() || rule(l) || l.starts_with(|c: char| boxy(c) || matches!(c, '▌' | '›' | '>'))
+/// Whether line `i` of `lines` is part of the input area: blank, a rule, a box line, a
+/// prompt, or a `>` input line (empty, or right under a rule as Claude Code draws it). A
+/// `>` line with text anywhere else is a prompt echo, not chrome.
+fn is_chrome(lines: &[&str], i: usize) -> bool {
+    let l = lines[i];
+    l.is_empty()
+        || rule(l)
+        || l.starts_with(|c: char| boxy(c) || matches!(c, '▌' | '›'))
+        || l.starts_with('>') && (!echoes_prompt(l) || i > 0 && rule(lines[i - 1]))
+}
+
+/// A prompt the agent was sent, echoed on screen: `> ` and its text (Gemini shows the
+/// resume prompt this way).
+fn echoes_prompt(l: &str) -> bool {
+    l.strip_prefix('>')
+        .is_some_and(|rest| !rest.trim().is_empty())
 }
 
 /// Whether a line starts a message: a bulleted line, a question, or a stop error.
