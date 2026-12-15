@@ -17,8 +17,9 @@ const BULLETS: [char; 9] = ['✦', '⏺', '●', '•', '✕', '✗', '✖', '�
 
 /// The newest message on `screen`: the CLI chrome at the bottom cut off, then the lines from
 /// the last one that starts a message (a bulleted line, a [`MARKER`] line or a stop-error
-/// line), else the last paragraph. A prompt echo (see [`echoes_prompt`]) ends any message
-/// above it: only lines after it can be the newest message. Lines are trimmed and lose their
+/// line), else the last paragraph. A prompt echo (see [`echoes_prompt`] and [`echo_end`])
+/// ends any message above it, and nothing in it starts one: only lines after it can be the
+/// newest message. Lines are trimmed and lose their
 /// bullet. `None` when nothing is left.
 pub fn screen_message(screen: &str) -> Option<String> {
     let raw: Vec<&str> = screen.lines().collect();
@@ -37,8 +38,8 @@ pub fn screen_message(screen: &str) -> Option<String> {
         .min()
         .unwrap_or(0);
     let start = match (0..lines.len()).rposition(|i| echoes_prompt(raw, lines, margin, i)) {
-        Some(echo) if echo >= start => echo + 1,
-        _ => start,
+        Some(echo) => start.max(echo_end(raw, margin, echo)),
+        None => start,
     };
     let text = lines[start..]
         .iter()
@@ -108,6 +109,20 @@ fn echoes_prompt(raw: &[&str], lines: &[&str], margin: usize, i: usize) -> bool 
         .is_some_and(|rest| !rest.trim().is_empty())
         && indent(raw[i]) == margin
         && (i == 0 || lines[i - 1].is_empty())
+}
+
+/// The line after the prompt echo that starts at line `echo`: the echo goes on over the
+/// lines Gemini draws under its text (the prompt wrapped, or its next paragraphs), which are
+/// indented past the `margin`, and the blank lines between them. A line back at the margin
+/// (a bullet, a box, a stop) is what the agent did next.
+fn echo_end(raw: &[&str], margin: usize, echo: usize) -> usize {
+    raw[echo + 1..]
+        .iter()
+        .take_while(|l| l.trim().is_empty() || indent(l) > margin)
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .last()
+        .map_or(echo + 1, |(i, _)| echo + 2 + i)
 }
 
 /// How many whitespace characters `l` starts with.
