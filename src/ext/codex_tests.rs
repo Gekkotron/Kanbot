@@ -219,3 +219,23 @@ fn missing_binary_and_unreadable_reply() {
         core::Verdict::Unreadable(_)
     ));
 }
+
+/// A retry shares the first attempt's stem (T-683): a codex that crashes before writing its
+/// `-o` file must not hand back the first attempt's reply.
+#[test]
+fn a_retry_that_writes_no_reply_never_reads_the_first_attempts() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = FakeCmd::new();
+    replying(&first, "{\"findings\":[]}");
+    assert!(
+        !codex(&first, None)
+            .review(&req(dir.path()))
+            .unwrap()
+            .failed()
+    );
+    let retry = FakeCmd::new();
+    retry.on("/fake/codex", CmdOutput::fail(1, "ERROR: stream crashed"));
+    let out = codex(&retry, None).review(&req(dir.path())).unwrap();
+    assert!(out.failed());
+    assert_eq!(out.result(), "ERROR: stream crashed");
+}
