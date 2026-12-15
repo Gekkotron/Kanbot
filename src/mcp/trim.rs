@@ -18,8 +18,8 @@ use tokio::sync::Notify;
 #[cfg(any(target_os = "linux", test))]
 const QUIET: Duration = Duration::from_millis(250);
 
-/// Counts requests, so [`idle_trim`] knows when the server went quiet, and wakes it up
-/// when a request arrives.
+/// Counts requests, so `idle_trim` knows when the server went quiet, and wakes it up
+/// when a request arrives. (No link: `idle_trim` exists only on Linux and in tests.)
 #[derive(Debug, Default)]
 pub struct Activity {
     served: AtomicU64,
