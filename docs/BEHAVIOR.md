@@ -1800,7 +1800,14 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   - Retry k of the stay is the first k in 1.. with no row `builtin:review-again`, anchor
     `<moved_at>#<k>` for a permanent run (only k in 1..3 count) or `<moved_at>#u<k>` for a
     recoverable one. The two are counted apart: a crash after any number of uncapped retries
-    still has its 3. A permanent run is due once it
+    still has its 3. (T-733) Upgrade from a build before T-599: it recorded the uncapped
+    retries as `<moved_at>#<k>` too, and those rows are not renamed (an unannounced slot of a
+    spawn failure cannot be told capped or not). For a card already in `testing` at the
+    upgrade, they count as the stay's permanent retries (a crash of that stay after 3 of them
+    gives up at once), its uncapped retries start again at 1 with the first delay, and the
+    still-failing note's `<n>` counts from 0. That lasts until the card leaves Testing: a new
+    stay starts clean. A database with no `builtin:review-again` row of a card in `testing`
+    at the upgrade is not affected. A permanent run is due once it
     ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
     at `next_try_at`: the run's end plus the shared back-off (5, 10, 20, 40, then 60
     minutes for k = 1, 2, 3, ...); for a usage limit not before the 5-hour reset of the last
