@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 
 use super::plan::last_review_comment;
 use super::{AGAIN_NOTED_KEY, REVIEW_ACTOR};
-use crate::domain::retry::{next_try_at, note_due, still_failing_comment};
+use crate::domain::retry::{note_due, still_failing_comment};
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::transient::{Class, error_line};
 use crate::review::queue::ReviewService;
@@ -13,21 +13,26 @@ use crate::store::{command_ops, task_ops};
 
 impl ReviewService {
     /// A recoverable stay that is 6 h old, with no note in the last 6 h, gets a
-    /// `↻ still failing` comment before its next retry ([`AGAIN_NOTED_KEY`]). Never fails.
+    /// `↻ still failing` comment before its next retry ([`AGAIN_NOTED_KEY`]). `tries` are the
+    /// retries already run and `next_at` is when the next retry is due, both as in A.2.8: no
+    /// note before the first retry has run. Never fails.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn note_still_failing(
         &self,
         id: &str,
         stay: &str,
         class: Class,
-        k: u32,
+        tries: u32,
         reason: &str,
-        usage_reset: Option<DateTime<Utc>>,
+        next_at: DateTime<Utc>,
         now: DateTime<Utc>,
     ) {
         let Some(since) = parse_iso(stay).filter(|s| note_due(*s, now)) else {
             return;
         };
+        if tries < 1 {
+            return;
+        }
         let noted = self.store.write(|tx| {
             let last = command_ops::last_fired(tx, AGAIN_NOTED_KEY, id, stay)?;
             if last
@@ -38,8 +43,7 @@ impl ReviewService {
             }
             let text = last_review_comment(tx, id, stay)?;
             let line = error_line(text.as_deref().unwrap_or(reason));
-            let next_at = next_try_at(class, k + 1, now, usage_reset);
-            let comment = still_failing_comment(class, &line, k, since, next_at);
+            let comment = still_failing_comment(class, &line, tries, since, next_at);
             command_ops::record_firing_at(tx, AGAIN_NOTED_KEY, id, stay, &format_iso(now))?;
             task_ops::comment(tx, id, &comment, REVIEW_ACTOR)?;
             Ok(true)
