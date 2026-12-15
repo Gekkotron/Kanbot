@@ -46,30 +46,30 @@ fn decide_checks_status_then_merge_then_cleanliness() {
         v
     };
     assert_eq!(
-        decide("blocked", &it(&clean), || panic!("gh is not asked")),
+        decide("blocked", &it(&clean), |_| panic!("gh is not asked")),
         (Action::Close, "card blocked".to_string())
     );
     assert_eq!(
-        decide("done", &it(&clean), || false),
+        decide("done", &it(&clean), |_| CardPr::NotMerged),
         (Action::Close, "PR not merged".to_string())
     );
     assert_eq!(
-        decide("done", &it(&merged(dirty.clone())), || false),
+        decide("done", &it(&merged(dirty.clone())), |_| CardPr::NotMerged),
         (Action::Close, "uncommitted or unpushed work".to_string())
     );
     assert_eq!(
-        decide("done", &it(&clean), || true),
+        decide("done", &it(&clean), |_| CardPr::Merged),
         (Action::Delete, String::new())
     );
     assert_eq!(
-        decide("done", &it(&merged(clean.clone())), || panic!(
+        decide("done", &it(&merged(clean.clone())), |_| panic!(
             "item already says merged"
         )),
         (Action::Delete, String::new())
     );
     // counts that are missing are not zero
     assert_eq!(
-        decide("done", &it(&merged(json!({}))), || false).0,
+        decide("done", &it(&merged(json!({}))), |_| CardPr::NotMerged).0,
         Action::Close
     );
 }
@@ -80,7 +80,7 @@ fn ok_items() -> Result<Vec<WorktreeItem>, String> {
 
 #[test]
 fn evaluate_refuses_the_primary_and_unknown_worktrees() {
-    let none = || false;
+    let none = |_: &WorktreeItem| CardPr::NotMerged;
     assert_eq!(
         evaluate(
             "super.engineering",
@@ -181,7 +181,7 @@ fn evaluate_asks_for_the_decided_action() {
         &ok_items(),
         "done",
         None,
-        || false,
+        |_| CardPr::NotMerged,
     );
     assert_eq!(
         out,
@@ -198,7 +198,7 @@ fn evaluate_asks_for_the_decided_action() {
         &ok_items(),
         "blocked",
         None,
-        || false,
+        |_| CardPr::NotMerged,
     );
     assert_eq!(
         out,
@@ -219,7 +219,7 @@ fn a_closed_worktree_that_still_closes_makes_no_se_call() {
         &ok_items(),
         "blocked",
         Some("closed"),
-        || false,
+        |_| CardPr::NotMerged,
     );
     assert_eq!(out, Outcome::Result("closed", "card blocked".into()));
     // but once it can be deleted the re-check acts
@@ -230,7 +230,7 @@ fn a_closed_worktree_that_still_closes_makes_no_se_call() {
         &ok_items(),
         "done",
         Some("closed"),
-        || false,
+        |_| CardPr::NotMerged,
     );
     assert!(matches!(
         out,
@@ -305,4 +305,63 @@ fn act_forces_a_no_upstream_refusal_only_when_verified() {
         "{why}"
     );
     assert!(!fake.calls().iter().any(|l| l.contains("delete c --force")));
+}
+
+fn no_pr_item(local: Value) -> WorktreeItem {
+    it(&json!({"local": local}))
+}
+
+#[test]
+fn a_done_card_without_a_pr_is_deleted_when_clean_and_on_the_target() {
+    // no PR: the unpushed count does not matter, the commits decide (`landed`)
+    assert_eq!(
+        decide("done", &no_pr_item(json!({"uncommitted": 0})), |_| {
+            CardPr::NoPr(Ok(()))
+        }),
+        (Action::Delete, String::new())
+    );
+    assert_eq!(
+        decide(
+            "done",
+            &no_pr_item(json!({"uncommitted": 0, "unpushed": null})),
+            |_| CardPr::NoPr(Ok(()))
+        ),
+        (Action::Delete, String::new())
+    );
+}
+
+#[test]
+fn a_done_card_without_a_pr_is_closed_with_why_otherwise() {
+    assert_eq!(
+        decide("done", &no_pr_item(json!({"uncommitted": 0})), |_| {
+            CardPr::NoPr(Err("no PR and unmerged commits".into()))
+        }),
+        (Action::Close, "no PR and unmerged commits".to_string())
+    );
+    assert_eq!(
+        decide("done", &no_pr_item(json!({"uncommitted": 2})), |_| {
+            CardPr::NoPr(Ok(()))
+        }),
+        (Action::Close, "no PR and uncommitted work".to_string())
+    );
+    assert_eq!(
+        decide("done", &no_pr_item(json!({"uncommitted": null})), |_| {
+            CardPr::NoPr(Ok(()))
+        }),
+        (
+            Action::Close,
+            "no PR and uncommitted count unknown".to_string()
+        )
+    );
+}
+
+#[test]
+fn an_item_with_a_pr_state_is_not_a_card_without_a_pr() {
+    let mut open = no_pr_item(json!({"uncommitted": 0, "unpushed": 0}));
+    open.pr_state = Some("OPEN".into());
+    assert!(has_pr_state(&open));
+    assert_eq!(
+        decide("done", &open, |_| CardPr::NotMerged),
+        (Action::Close, "PR not merged".to_string())
+    );
 }
