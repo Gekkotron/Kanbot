@@ -137,7 +137,8 @@ test("the GitHub account is a login or empty for the board's default", () => {
   assert.deepEqual(parseGhUser(""), { value: "" });
   assert.deepEqual(parseGhUser("  alt-bot "), { value: "alt-bot" });
   assert.deepEqual(parseGhUser(undefined), { value: "" });
-  for (const bad of ["a b", "-x", "x-", "a--b", "$(id)", "x".repeat(40)]) {
+  assert.deepEqual(parseGhUser("jdoe_acme"), { value: "jdoe_acme" });
+  for (const bad of ["a b", "-x", "x-", "a--b", "_x", "x_", "$(id)", "x".repeat(40)]) {
     assert.ok(parseGhUser(bad).error, bad);
   }
 });

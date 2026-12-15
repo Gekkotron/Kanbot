@@ -42,14 +42,16 @@ export function parseRefillMin(raw) {
   return { value };
 }
 
-// The project's GitHub account: a GitHub login (letters, digits, single inner dashes, at
-// most 39), or empty for the board's default (KANBAN_GH_USER), as the server checks it.
+// The project's GitHub account: a GitHub login (letters, digits, single inner dashes and
+// inner underscores, as in Enterprise Managed User logins, at most 39), or empty for the
+// board's default (KANBAN_GH_USER), as the server checks it.
 export function parseGhUser(raw) {
   const value = String(raw ?? "").trim();
-  if (value === "" || (value.length <= 39 && /^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$/.test(value))) {
+  const login = /^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?$/.test(value) && !value.includes("--");
+  if (value === "" || (value.length <= 39 && login)) {
     return { value };
   }
-  return { error: "GitHub account: a GitHub login (letters, digits and single dashes), or empty" };
+  return { error: "GitHub account: a GitHub login (letters, digits, single dashes and underscores), or empty" };
 }
 
 // Check the dialog before any request, in this order. Returns { maxWorkers, refillMin }

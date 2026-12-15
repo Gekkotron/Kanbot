@@ -244,7 +244,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    repository, so the sync cannot follow its PR and CI. gh said: <error>\n\nTo fix it, give
    that account access to the repository, or run the board with KANBAN_GH_USER set to an
    account that can see it. Until then the sync tries again once an hour."` (` (<gh_user>)`
-   left out when unset). A lookup that works clears `pr_denied`. (Kanbot; agent-kanban
+   left out when unset). When the refused account is the card's project's own `gh_user`
+   (B.1.9, which overrides KANBAN_GH_USER), the comment starts `"⚠ This project's GitHub
+   account (<gh_user>)"` and its fix reads `"or set the project's GitHub account (in its
+   settings) to an account that can see it."` instead. A lookup that works clears `pr_denied`. (Kanbot; agent-kanban
    retried every pass.)
 6. CI state derivation (`ci_state`, from the statusCheckRollup list): empty -> `none`; per
    check value = first non-empty of `conclusion`, `state`, `status`, uppercased; any in
@@ -2551,9 +2554,10 @@ counter is global across projects.
 - create_project(id, name, color='#F10D30', icon='' → name[:1].upper(), sort_order None → max+1,
   path, description, goal).
 - update_project (`launcher` is validated against se|orca like `priority`; Kanbot's `gh_user`
-  must be a GitHub login (letters, digits, single inner dashes, at most 39), kept trimmed, and
-  "" clears it to NULL, else `gh_user must be a GitHub login (letters, digits and single dashes,
-  at most 39), got '<value>'`): `max_workers` distinguishes "absent" from null (null = clear to NULL); path ""
+  must be a GitHub login (letters, digits, single inner dashes and inner underscores, as in
+  Enterprise Managed User logins, at most 39), kept trimmed, and "" clears it to NULL, else
+  `gh_user must be a GitHub login (letters, digits, single dashes and underscores, at most 39),
+  got '<value>'`): `max_workers` distinguishes "absent" from null (null = clear to NULL); path ""
   → NULL; name/color/icon/sort_order/path/description/goal/priority set if present; auto_merge
   and auto_refill bool→0/1; refill_min stored as given (the API clamps it); priority validated against high|normal|low; unknown → not found; no fields → returns
   current.

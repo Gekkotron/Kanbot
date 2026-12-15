@@ -17,7 +17,7 @@ use crate::ext::git;
 use crate::store::tasks::Task;
 use crate::store::worker_sync::{self, SyncMemo};
 use crate::store::workers::Worker;
-use crate::store::{self, task_ops};
+use crate::store::{self, projects, task_ops};
 
 /// Seconds between two lookups once the repository was found invisible.
 pub const RETRY_SECS: i64 = 3600;
@@ -42,18 +42,55 @@ pub fn lookup_due(denied_at: Option<&str>, now: &str) -> bool {
     (now - at).num_seconds() >= RETRY_SECS
 }
 
-/// The one card comment of a denied episode.
+/// The account a lookup was refused as: the board's default (`KANBAN_GH_USER`, maybe
+/// unset) or the card's project's own (docs/BEHAVIOR.md, B.1.9), which overrides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Account<'a> {
+    Board(Option<&'a str>),
+    Project(&'a str),
+}
+
+/// The one card comment of a denied episode, for the board's account `gh_user`.
 pub fn comment(gh_user: Option<&str>, err: &str) -> String {
-    let who = gh_user.map_or_else(
-        || "The board's GitHub account".to_string(),
-        |u| format!("The board's GitHub account ({u})"),
-    );
+    comment_as(Account::Board(gh_user), err)
+}
+
+/// The one card comment of a denied episode: the fix it suggests is the setting that picked
+/// the account (a project's own account overrides `KANBAN_GH_USER`, so that one is no help).
+pub fn comment_as(account: Account<'_>, err: &str) -> String {
+    let (who, setting) = match account {
+        Account::Board(None) => (
+            "The board's GitHub account".to_string(),
+            "run the board with KANBAN_GH_USER set to",
+        ),
+        Account::Board(Some(u)) => (
+            format!("The board's GitHub account ({u})"),
+            "run the board with KANBAN_GH_USER set to",
+        ),
+        Account::Project(u) => (
+            format!("This project's GitHub account ({u})"),
+            "set the project's GitHub account (in its settings) to",
+        ),
+    };
     format!(
         "⚠ {who} cannot see this card's repository, so the sync cannot follow its PR and \
-         CI. gh said: {err}\n\nTo fix it, give that account access to the repository, or run \
-         the board with KANBAN_GH_USER set to an account that can see it. Until then the sync \
-         tries again once an hour."
+         CI. gh said: {err}\n\nTo fix it, give that account access to the repository, or \
+         {setting} an account that can see it. Until then the sync tries again once an hour."
     )
+}
+
+/// Which account `gh_user` is for card `task_id`: its project's own when the project set
+/// that one, else the board's.
+fn account_of<'a>(
+    conn: &Connection,
+    task_id: &str,
+    gh_user: Option<&'a str>,
+) -> store::Result<Account<'a>> {
+    let own = projects::gh_user_of_task(conn, task_id)?;
+    Ok(match gh_user {
+        Some(u) if own.as_deref() == Some(u) => Account::Project(u),
+        _ => Account::Board(gh_user),
+    })
 }
 
 /// Record that the account was refused the card's repository at `now`: the memo's
@@ -74,7 +111,8 @@ pub fn record_denial(
     });
     let first = memo.pr_denied.is_none();
     if first {
-        task_ops::comment(conn, task_id, &comment(gh_user, err), actor)?;
+        let text = comment_as(account_of(conn, task_id, gh_user)?, err);
+        task_ops::comment(conn, task_id, &text, actor)?;
     }
     memo.pr_denied = Some(now.into());
     worker_sync::put(conn, &memo)?;
@@ -255,5 +293,29 @@ mod tests {
         assert!(c.contains("give that account access"));
         assert!(c.contains("KANBAN_GH_USER"));
         assert!(comment(None, GRAPHQL).starts_with("⚠ The board's GitHub account cannot see"));
+        assert_eq!(
+            comment(Some("bot"), "E"),
+            "⚠ The board's GitHub account (bot) cannot see this card's repository, so the sync \
+             cannot follow its PR and CI. gh said: E\n\nTo fix it, give that account access to \
+             the repository, or run the board with KANBAN_GH_USER set to an account that can \
+             see it. Until then the sync tries again once an hour."
+        );
+    }
+
+    #[test]
+    fn a_project_account_comment_points_at_the_project_setting() {
+        let c = comment_as(Account::Project("alt"), GRAPHQL);
+        assert!(
+            c.starts_with("⚠ This project's GitHub account (alt) cannot see"),
+            "{c}"
+        );
+        assert!(c.contains("Could not resolve to a Repository with the name 'org/repo'"));
+        assert!(c.contains("give that account access"));
+        assert!(c.contains("set the project's GitHub account"), "{c}");
+        assert!(!c.contains("KANBAN_GH_USER"), "{c}");
+        assert_eq!(
+            comment_as(Account::Board(Some("bot")), GRAPHQL),
+            comment(Some("bot"), GRAPHQL)
+        );
     }
 }

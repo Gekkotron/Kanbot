@@ -114,3 +114,28 @@ fn a_transient_gh_error_is_retried_next_pass_without_a_comment() {
     assert_eq!(memo(&s).unwrap().pr_denied, None);
     assert!(sync_comments(&s).is_empty());
 }
+
+#[test]
+fn a_project_account_denial_points_at_the_project_setting() {
+    let s = denied_setup();
+    s.f.ctx
+        .store
+        .write(|tx| {
+            let patch = crate::store::projects::ProjectPatch {
+                gh_user: Some("alt".into()),
+                ..Default::default()
+            };
+            crate::store::projects::update(tx, "demo", &patch)
+        })
+        .unwrap();
+    s.f.fake.on("gh pr list", CmdOutput::fail(1, DENIED));
+    run_sync(&s.f.ctx);
+    let comments = sync_comments(&s);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(
+        comments[0].starts_with("⚠ This project's GitHub account (alt) cannot see"),
+        "{}",
+        comments[0]
+    );
+    assert!(!comments[0].contains("KANBAN_GH_USER"), "{}", comments[0]);
+}
