@@ -1171,9 +1171,19 @@ start():
      empty value drops every helper read before it (the repo's, URL-scoped
      `credential.<url>.helper`, the user's own), so gh's helper is the only one asked for
      the password and the only one told it on `store`.
-   - `core.askPass=` (empty) and `core.sshCommand=ssh`: no repo-chosen password prompt or
-     SSH command (`GIT_ASKPASS` / `GIT_SSH_COMMAND` in the runner's own environment still
-     win).
+   - `core.askPass=<user's>` and `core.sshCommand=<user's>`: no repo-chosen password prompt
+     or SSH command, but the user's own one is kept. Read once when the run starts, never
+     from the repo's config: `core.sshCommand` from the user's global config file, else the
+     system one (`git config --global|--system --includes --get`), else `GIT_SSH` from the
+     runner's environment (single-quoted for the shell), else `ssh`; `core.askPass` the same
+     way, else `SSH_ASKPASS`, else empty. This keeps git's own order (`core.sshCommand`
+     before `GIT_SSH`, `core.askPass` before `SSH_ASKPASS`), which a pinned value would
+     otherwise cut short. `GIT_SSH_COMMAND` / `GIT_ASKPASS` in the runner's environment
+     still win over both. A `core.sshCommand` set only in the repo's own `.git/config` (a
+     per-repo key, say) is ignored on these calls; pick the key with an SSH host alias in
+     `~/.ssh/config` (`git@github.com-work:o/r.git`), which plain `ssh` honours, or set the
+     command in the user's global config or `GIT_SSH_COMMAND`. (The read is not run in the
+     repo, so an `includeIf "gitdir:..."` in the global config does not match it.)
    - `protocol.ext.allow=never`, `protocol.file.allow=never`, `protocol.git.allow=never`:
      no transport that runs a local program the repo's config picks (`ext::<command>`, a
      local path's `remote.<name>.uploadpack` / `receivepack`, which are multi-valued with

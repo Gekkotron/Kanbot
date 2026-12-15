@@ -12,6 +12,7 @@ use std::time::Duration;
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use super::plain::{NO_COLOR_ENV, head};
+use super::remote_tools::RemoteTools;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const ERROR_CHARS: usize = 300;
@@ -24,18 +25,19 @@ const ERROR_CHARS: usize = 300;
 /// - the empty `credential.helper` drops every helper read before it (the repo's, the
 ///   URL-scoped ones, the user's), so gh's helper is the only one asked for the password
 ///   and the only one told it on `store`;
-/// - no repo-chosen password prompt or SSH command (`GIT_SSH_COMMAND` still wins);
+/// - `core.askPass` and `core.sshCommand` (between these entries, see [`Self::remote_env`])
+///   are pinned to the user's own [`RemoteTools`], not the repo's;
 /// - no transport that runs a local program the repo's config picks: `ext::<cmd>`, a local
 ///   path's `remote.<name>.uploadpack`/`receivepack` (multi-valued with the repo's value
 ///   first, so not pinnable), `git://`'s `core.gitProxy`. The review's origin is GitHub over
 ///   HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own environment still wins (memcheck
 ///   sets it for its local-path origin).
-const REMOTE_CONFIG: [(&str, &str); 8] = [
+const REMOTE_CONFIG_HEAD: [(&str, &str); 3] = [
     ("core.hooksPath", "/dev/null"),
     ("credential.helper", ""),
     ("credential.helper", "!gh auth git-credential"),
-    ("core.askPass", ""),
-    ("core.sshCommand", "ssh"),
+];
+const REMOTE_CONFIG_TAIL: [(&str, &str); 3] = [
     ("protocol.ext.allow", "never"),
     ("protocol.file.allow", "never"),
     ("protocol.git.allow", "never"),
@@ -99,6 +101,7 @@ pub struct ReviewGit<'a> {
     run_dir: PathBuf,
     env: Vec<(String, String)>,
     token: Option<String>,
+    tools: RemoteTools,
 }
 
 impl<'a> ReviewGit<'a> {
@@ -108,6 +111,7 @@ impl<'a> ReviewGit<'a> {
             run_dir: run_dir.to_path_buf(),
             env,
             token: None,
+            tools: RemoteTools::default(),
         }
     }
 
@@ -120,12 +124,34 @@ impl<'a> ReviewGit<'a> {
         self
     }
 
-    /// The env of a call that reaches `origin`: the token, and [`REMOTE_CONFIG`] as
+    /// Pin `tools` as the SSH command and password prompt of fetch and push instead of plain
+    /// `ssh` and none (see [`RemoteTools::resolve`]): the user's own, never the repo's.
+    pub fn with_remote_tools(mut self, tools: RemoteTools) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// The command-line config of a call that reaches `origin`, in order: see
+    /// [`REMOTE_CONFIG_HEAD`].
+    fn remote_config(&self) -> Vec<(&str, &str)> {
+        let tools = [
+            ("core.askPass", self.tools.ask_pass.as_str()),
+            ("core.sshCommand", self.tools.ssh_command.as_str()),
+        ];
+        REMOTE_CONFIG_HEAD
+            .into_iter()
+            .chain(tools)
+            .chain(REMOTE_CONFIG_TAIL)
+            .collect()
+    }
+
+    /// The env of a call that reaches `origin`: the token, and [`Self::remote_config`] as
     /// command-line config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`),
     /// which git reads after the repo's config and passes on to its own child processes.
     fn remote_env(&self) -> Vec<(String, String)> {
-        let mut env = vec![("GIT_CONFIG_COUNT".into(), REMOTE_CONFIG.len().to_string())];
-        for (i, (k, v)) in REMOTE_CONFIG.iter().enumerate() {
+        let config = self.remote_config();
+        let mut env = vec![("GIT_CONFIG_COUNT".into(), config.len().to_string())];
+        for (i, (k, v)) in config.iter().enumerate() {
             env.push((format!("GIT_CONFIG_KEY_{i}"), k.to_string()));
             env.push((format!("GIT_CONFIG_VALUE_{i}"), v.to_string()));
         }
@@ -235,7 +261,7 @@ impl<'a> ReviewGit<'a> {
     }
 
     /// `git push --no-verify origin HEAD:<head>` with colour off: success and the trimmed
-    /// output. No repo hook or credential helper runs (see [`REMOTE_CONFIG`]; `--no-verify`
+    /// output. No repo hook or credential helper runs (see [`REMOTE_CONFIG_HEAD`]; `--no-verify`
     /// says so for `pre-push` too). CI runs the same checks on the pushed commit.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
         let refspec = format!("HEAD:{head}");

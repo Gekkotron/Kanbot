@@ -301,7 +301,8 @@ fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
             // URL-scoped ones included; then gh's helper is the only one asked or told.
             ("credential.helper", ""),
             ("credential.helper", "!gh auth git-credential"),
-            // No repo-chosen program for a password prompt or an SSH origin.
+            // No repo-chosen program for a password prompt or an SSH origin: the user's
+            // own (`RemoteTools`), here the defaults.
             ("core.askPass", ""),
             ("core.sshCommand", "ssh"),
             // Transports that run a local program the repo's config picks: `ext::<cmd>`,
@@ -316,6 +317,38 @@ fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         assert_eq!(command_line_config(spec), pinned, "{line}");
+    }
+}
+
+#[test]
+fn fetch_and_push_pin_the_users_own_ssh_command_and_password_prompt() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let tools = RemoteTools {
+        ssh_command: "ssh -i ~/.ssh/work_key".into(),
+        ask_pass: "/opt/askpass".into(),
+    };
+    let g = git(&fake).with_token("tok").with_remote_tools(tools);
+    g.checkout(Path::new("/repo"), "feat/x").unwrap();
+    g.push(Path::new("/wt"), "feat/x");
+    let remote: Vec<CmdSpec> = fake
+        .specs()
+        .into_iter()
+        .filter(|s| s.line().contains(" origin "))
+        .collect();
+    assert_eq!(remote.len(), 2, "{:?}", fake.calls());
+    for spec in &remote {
+        let config = command_line_config(spec);
+        let get = |key: &str| -> Vec<&str> {
+            config
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect()
+        };
+        assert_eq!(get("core.sshCommand"), ["ssh -i ~/.ssh/work_key"]);
+        assert_eq!(get("core.askPass"), ["/opt/askpass"]);
+        assert_eq!(config.len(), 8);
     }
 }
 
