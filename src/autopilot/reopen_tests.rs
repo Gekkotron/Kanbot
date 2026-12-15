@@ -27,6 +27,7 @@ fn released(state: WorkerState) -> Worker {
         cleanup_checked: None,
         gone_since: None,
         model: None,
+        provider: None,
     }
 }
 

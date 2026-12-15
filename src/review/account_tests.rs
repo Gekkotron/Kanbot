@@ -35,7 +35,7 @@ fn without_default(fx: &Fx) -> Arc<ReviewService> {
         cfg,
         fx.svc.att_dir.clone(),
         crate::load::LoadGate::idle(),
-        crate::usage::UsageGate::off(),
+        crate::usage_gates::UsageGates::off(),
     )
 }
 

@@ -49,7 +49,13 @@ fn a_fresh_launch_lists_the_worktree_then_starts_claude_there() {
         CmdOutput::ok(sample("agent-launch-chat.json")),
     );
     let run = orca(&fake)
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "the brief")
+        .launch(
+            "/srv/wt/kb-t-1-x",
+            Provider::Claude,
+            None,
+            "T-1 x",
+            "the brief",
+        )
         .unwrap();
     assert_eq!(
         run.target.as_deref(),
@@ -83,7 +89,7 @@ fn a_model_alias_of_orcas_catalog_is_launched_as_is() {
         CmdOutput::ok(sample("agent-launch-terminal.json")),
     );
     let run = orca(&fake)
-        .launch("/wt/a", Some("opus"), "T-1 x", "go")
+        .launch("/wt/a", Provider::Claude, Some("opus"), "T-1 x", "go")
         .unwrap();
     assert_eq!(run.target, None);
     // The live catalog lists the aliases (`opus`) beside the full ids: an alias is kept.
@@ -115,7 +121,7 @@ fn launched_model(model: &str) -> Option<String> {
         CmdOutput::ok(sample("agent-launch-terminal.json")),
     );
     orca(&fake)
-        .launch("/wt/a", Some(model), "T-1 x", "go")
+        .launch("/wt/a", Provider::Claude, Some(model), "T-1 x", "go")
         .unwrap();
     let launch = fake.calls().pop().unwrap();
     assert!(
@@ -151,14 +157,84 @@ fn a_launch_whose_reply_was_lost_is_a_timeout_never_tried_again() {
     fake.once(&format!("{BIN} agent launch"), failed(1, lost.into()));
     fake.once(&format!("{BIN} agent launch"), failed(1, unsent.into()));
     let o = orca(&fake);
-    let e = o.launch("/wt", None, "T-1 x", "go").unwrap_err();
+    let e = o
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
+        .unwrap_err();
     assert_eq!(
         e,
         "orca agent launch failed (1): [runtime_timeout] No reply in time. (sent)"
     );
     assert!(se::is_timeout(&e));
-    let e = o.launch("/wt", None, "T-1 x", "go").unwrap_err();
+    let e = o
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
+        .unwrap_err();
     assert!(!se::is_timeout(&e) && se::is_transient(&e), "{e}");
+}
+
+#[test]
+fn a_codex_worker_launches_the_codex_agent_on_its_catalog() {
+    let fake = FakeCmd::new();
+    fake.on(
+        &format!("{BIN} agent models"),
+        CmdOutput::ok(sample("agent-models.json")),
+    );
+    fake.on(
+        &format!("{BIN} agent list"),
+        failed(1, sample("error-selector-not-found.json")),
+    );
+    fake.on(
+        &format!("{BIN} agent launch"),
+        CmdOutput::ok(sample("agent-launch-terminal.json")),
+    );
+    orca(&fake)
+        .launch("/wt/a", Provider::Codex, Some("x"), "T-1 x", "go")
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(calls[1], format!("{BIN} agent models --agent codex --json"));
+    assert!(
+        calls[2].starts_with(&format!(
+            "{BIN} agent launch --agent codex --worktree path:/wt/a "
+        )),
+        "{}",
+        calls[2]
+    );
+}
+
+#[test]
+fn a_codex_relaunch_closes_only_the_old_codex_agents_terminal() {
+    let fake = FakeCmd::new();
+    fake.on(
+        &format!("{BIN} agent list"),
+        CmdOutput::ok(sample("agent-list-mixed.json")),
+    );
+    fake.on(
+        &format!("{BIN} terminal list"),
+        CmdOutput::ok(sample("terminal-list.json")),
+    );
+    fake.on(
+        &format!("{BIN} terminal close"),
+        CmdOutput::ok(sample("terminal-close.json")),
+    );
+    fake.on(
+        &format!("{BIN} agent launch"),
+        CmdOutput::ok(sample("agent-launch-terminal.json")),
+    );
+    orca(&fake)
+        .launch("/srv/wt/kb-t-1-x", Provider::Codex, None, "T-1 x", "again")
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        calls[2],
+        format!("{BIN} terminal close --terminal term_codex --json")
+    );
+    // The old Claude agent and the shell next to it keep running.
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("term_claude") || c.contains("--all")),
+        "{calls:?}"
+    );
+    assert!(calls[3].starts_with(&format!("{BIN} agent launch --agent codex")));
 }
 
 #[test]

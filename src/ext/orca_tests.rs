@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::provider::Provider;
 use crate::ext::launcher::Launcher;
 use crate::ext::{CmdOutput, FakeCmd, se};
 use std::time::Duration;
@@ -194,6 +195,7 @@ fn agents_are_listed_by_worktree_path_and_an_unknown_worktree_is_none() {
             "/srv/wt/kb-t-1-x",
             None,
             Some("Reply with the single word pong, nothing else."),
+            Provider::Claude,
         )
         .unwrap()
         .unwrap();

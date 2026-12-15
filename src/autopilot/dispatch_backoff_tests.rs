@@ -184,3 +184,38 @@ fn a_refusal_stops_the_pass_and_is_the_pass_error() {
     }
     assert!(f.ctx.store.read(workers::running).unwrap().is_empty());
 }
+
+#[test]
+fn a_provider_refusal_names_the_cli_and_is_not_retried_inside_the_window() {
+    let (f, cards) = board(1);
+    f.ctx
+        .store
+        .write(|tx| {
+            crate::store::settings::set_text_settings(tx, &[("worker_provider", Some("gemini"))])
+        })
+        .unwrap();
+    f.fake.on(
+        "/fake/bin/se layout run",
+        CmdOutput::fail(
+            3,
+            "provider 'gemini' is not enabled for this workspace (validation_failed)",
+        ),
+    );
+    super::tests::answer_creates(&f);
+    let r = run_dispatch(&f.ctx);
+    let error = r.error.unwrap();
+    assert!(
+        error.contains(
+            "Gemini CLI is not enabled in super.engineering: install it and turn it on \
+             there, or pick another worker agent in Settings"
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        f.status(&cards[0]),
+        "approved",
+        "the card is back, not blocked"
+    );
+    run_dispatch(&f.ctx);
+    assert_eq!(creates(&f).len(), 1, "the next pass leaves the card alone");
+}

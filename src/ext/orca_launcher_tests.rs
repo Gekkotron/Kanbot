@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::provider::Provider;
 use crate::ext::{CmdOutput, FakeCmd, se};
 
 const BIN: &str = "/Applications/Orca.app/bin/orca";
@@ -24,7 +25,7 @@ fn a_killed_agent_list_is_tried_again_not_adopted() {
     let fake = FakeCmd::new();
     fake.on(&format!("{BIN} agent list"), killed());
     let e = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap_err();
     assert!(!se::is_timeout(&e) && se::is_transient(&e), "{e}");
     assert!(
@@ -47,7 +48,7 @@ fn a_killed_terminal_close_is_tried_again_not_adopted() {
     );
     fake.on(&format!("{BIN} terminal close"), killed());
     let e = Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap_err();
     assert!(!se::is_timeout(&e) && se::is_transient(&e), "{e}");
     assert!(
@@ -66,7 +67,7 @@ fn a_killed_agent_launch_stays_a_timeout() {
     );
     fake.on(&format!("{BIN} agent launch"), killed());
     let e = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap_err();
     assert_eq!(e, "orca agent launch failed (signal): timed out");
     assert!(se::is_timeout(&e));
@@ -103,7 +104,7 @@ fn a_relaunch_closes_only_the_old_claude_agents_terminal() {
         CmdOutput::ok(sample("terminal-close.json")),
     );
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     let calls = fake.calls();
     assert_eq!(
@@ -124,7 +125,7 @@ fn a_relaunch_whose_old_terminal_is_gone_closes_nothing() {
         r#"{"ok":true,"result":{"terminals":[],"truncated":false}}"#,
     ));
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     let calls = fake.calls();
     assert!(
@@ -154,7 +155,7 @@ fn an_orphaned_old_terminal_is_found_by_its_recorded_pane_key() {
         CmdOutput::ok(sample("terminal-close.json")),
     );
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     let calls = fake.calls();
     assert_eq!(
@@ -174,7 +175,7 @@ fn an_old_agent_matching_no_terminal_closes_the_whole_worktree() {
     ));
     fake.on(&format!("{BIN} terminal close"), closed_all());
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     let calls = fake.calls();
     assert_eq!(calls[2], format!("{BIN} {CLOSE_ALL}"));
@@ -201,7 +202,7 @@ fn an_old_agent_without_a_pane_key_closes_the_whole_worktree() {
         CmdOutput::ok(sample("agent-launch-terminal.json")),
     );
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     let calls = fake.calls();
     assert_eq!(calls[2], format!("{BIN} {CLOSE_ALL}"));
@@ -220,7 +221,7 @@ fn a_pinned_old_terminal_closes_the_whole_worktree() {
     );
     fake.on(&format!("{BIN} {CLOSE_ALL}"), closed_all());
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     let calls = fake.calls();
     assert_eq!(
@@ -244,7 +245,7 @@ fn a_terminal_that_ended_meanwhile_counts_as_closed() {
         ),
     );
     Orca::new(&fake, Path::new(BIN))
-        .launch("/srv/wt/kb-t-1-x", None, "T-1 x", "again")
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
     assert!(fake.calls()[3].starts_with(&format!("{BIN} agent launch")));
 }
@@ -298,7 +299,7 @@ fn a_lost_launch_reply_is_replayed_with_its_operation_id() {
     );
     fake.once(&format!("{BIN} agent launch"), CmdOutput::ok(launched()));
     let made = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap();
     assert_eq!(made.target.as_deref(), Some("chat-7"));
     let launches: Vec<_> = fake
@@ -320,7 +321,7 @@ fn a_replay_that_fails_keeps_the_first_error_a_timeout() {
         failed(1, lost_with_operation()),
     );
     let e = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap_err();
     assert!(se::is_timeout(&e), "{e}");
     let n = fake
@@ -344,7 +345,7 @@ fn a_killed_launch_adopts_the_one_new_agent() {
     );
     fake.on(&format!("{BIN} agent launch"), killed());
     let made = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap();
     assert_eq!(made.target.as_deref(), Some("chat-3"));
     assert_eq!(
@@ -362,7 +363,7 @@ fn a_killed_launch_with_no_new_agent_stays_a_timeout() {
     fake.on(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
     fake.on(&format!("{BIN} agent launch"), killed());
     let e = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap_err();
     assert!(se::is_timeout(&e), "{e}");
 }
@@ -377,7 +378,22 @@ fn a_killed_launch_with_two_new_agents_is_not_guessed() {
     fake.once(&format!("{BIN} agent list"), CmdOutput::ok(two));
     fake.on(&format!("{BIN} agent launch"), killed());
     let e = Orca::new(&fake, Path::new(BIN))
-        .launch("/wt", None, "T-1 x", "go")
+        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
         .unwrap_err();
     assert!(se::is_timeout(&e), "{e}");
+}
+
+#[test]
+fn a_killed_codex_launch_adopts_the_new_codex_agent_only() {
+    let mixed = r#"{"ok":true,"result":{"agents":[
+        {"orcaSessionId":"c","kind":"chat","agent":"claude","state":"working"},
+        {"orcaSessionId":"x","kind":"chat","agent":"codex","state":"working"}]}}"#;
+    let fake = FakeCmd::new();
+    fake.once(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
+    fake.once(&format!("{BIN} agent list"), CmdOutput::ok(mixed));
+    fake.on(&format!("{BIN} agent launch"), killed());
+    let made = Orca::new(&fake, Path::new(BIN))
+        .launch("/wt", Provider::Codex, None, "T-1 x", "go")
+        .unwrap();
+    assert_eq!(made.target.as_deref(), Some("x"));
 }

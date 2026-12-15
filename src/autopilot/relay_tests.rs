@@ -236,3 +236,57 @@ fn a_human_comment_reaches_an_idle_or_stopped_worker() {
         sent[1].ends_with("--prompt Message from the human (via the board): go on --output json")
     );
 }
+
+#[test]
+fn a_running_worker_keeps_its_cli_when_the_setting_changes() {
+    let s = setup();
+    // no stored target: the worker is found by its provider, and a Gemini tab comes first
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE workers SET target=NULL WHERE id=?1", [s.worker])?;
+            Ok(())
+        })
+        .unwrap();
+    s.f.ctx
+        .store
+        .write(|tx| {
+            crate::store::settings::set_text_settings(tx, &[("worker_provider", Some("gemini"))])
+        })
+        .unwrap();
+    let wt = &s.wt;
+    s.f.fake.on(
+        &format!("/fake/bin/se agents list --worktree {wt}"),
+        CmdOutput::ok(
+            r#"{"response":{"agents":[
+                {"state":"idle","provider_key":"gemini","stable_target_id":"g:1"},
+                {"state":"idle","provider_key":"claude","stable_target_id":"c:1"}]}}"#,
+        ),
+    );
+    s.f.fake.on(
+        &format!("/fake/bin/se agent read --worktree {wt}"),
+        read("QUESTION FOR HUMAN: sqlite or postgres?"),
+    );
+    s.f.fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));
+    s.f.fake.on("/fake/bin/se agent send", CmdOutput::ok("{}"));
+    s.f.fake.missing("gh");
+    run_sync(&s.f.ctx);
+    checkpoint(&s.f.ctx, &s.card, |m| {
+        m.q_at = Some("2026-12-01T00:00:00+00:00".into())
+    })
+    .unwrap();
+    s.f.ctx
+        .store
+        .write(|tx| task_ops::comment(tx, &s.card, "sqlite", "user"))
+        .unwrap();
+    run_sync(&s.f.ctx);
+    let calls = s.f.fake.calls();
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.contains("agent read") || c.contains("agent send"))
+            .all(|c| c.contains("--to id:c:1")),
+        "{calls:?}"
+    );
+    assert_eq!(sends(&s).len(), 1);
+}

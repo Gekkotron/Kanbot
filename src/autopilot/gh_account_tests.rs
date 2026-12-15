@@ -97,7 +97,13 @@ fn the_brief_pushes_as_the_project_account() {
         .unwrap()
         .unwrap();
     let own = list.iter().find(|p| p.id == "own").unwrap();
-    let file = super::brief::write(&f.ctx, own, &card).unwrap();
+    let file = super::brief::write(
+        &f.ctx,
+        own,
+        &card,
+        crate::domain::provider::Provider::Claude,
+    )
+    .unwrap();
     let text = std::fs::read_to_string(file).unwrap();
     assert!(
         text.contains("GH_TOKEN=$(gh auth token --user alt)"),

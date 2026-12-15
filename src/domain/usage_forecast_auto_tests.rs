@@ -71,6 +71,7 @@ fn read(at: i64, five: Option<(f64, i64)>, week: Option<(f64, i64)>, agents: i64
         reading: Reading {
             five_hour: w(five),
             week: w(week),
+            day: None,
         },
         agents,
     }

@@ -22,6 +22,7 @@ pub mod service;
 pub mod stats;
 pub mod store;
 pub mod usage;
+pub mod usage_gates;
 pub mod worklog;
 
 #[cfg(test)]

@@ -85,6 +85,30 @@ async fn the_log_lists_the_workers_entries_oldest_first() {
 }
 
 #[tokio::test]
+async fn log_of_a_codex_worker_has_the_note() {
+    let h = Harness::new();
+    let card = h.card("a", "in_progress");
+    worker(&h, &card, "2026-12-09T10:00:00+00:00", Some(WT));
+    h.state
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE workers SET provider='codex'", [])
+                .map_err(Into::into)
+        })
+        .unwrap();
+    transcript(&h, "0ae8c5d4", &lines());
+    let (code, body) = h.get(&format!("/api/tasks/{card}/worker/log")).await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["note"],
+        json!("The worker log is available for Claude Code workers only.")
+    );
+    assert_eq!(body["entries"], json!([]));
+    assert_eq!(body["total"], json!(0));
+    assert_eq!(body["worktree"], json!(WT));
+}
+
+#[tokio::test]
 async fn limit_keeps_the_newest_entries_and_says_so() {
     let h = Harness::new();
     let card = h.card("a", "in_progress");

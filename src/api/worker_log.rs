@@ -10,8 +10,12 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use super::errors::{ApiError, ApiQuery, ApiResult, check_range};
+use crate::domain::provider::Provider;
 use crate::store::{tasks, workers};
 use crate::worklog::{self, Log};
+
+/// Only Claude Code's session files are read; other CLIs get an empty log and this.
+const NON_CLAUDE_NOTE: &str = "The worker log is available for Claude Code workers only.";
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/tasks/{id}/worker/log", get(get_worker_log))
@@ -41,6 +45,19 @@ pub async fn get_worker_log(
                 workers::current(c, &id)
             })?;
             let w = worker.ok_or_else(|| ApiError::not_found(format!("{id} has no worker")))?;
+            if w.provider() != Provider::Claude {
+                return Ok(Json(json!({
+                    "task_id": id,
+                    "worktree": w.worktree,
+                    "started": w.started,
+                    "sessions": [],
+                    "entries": [],
+                    "total": 0,
+                    "truncated": false,
+                    "partial": false,
+                    "note": NON_CLAUDE_NOTE,
+                })));
+            }
             let log = match (&w.worktree, &st.cfg.claude_dir) {
                 (Some(wt), Some(dir)) => worklog::read(dir, wt, &w.started, limit as usize)
                     .map_err(|e| {

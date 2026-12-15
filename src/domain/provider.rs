@@ -3,8 +3,9 @@
 //! a diff, so they can review but never fix.
 
 /// A review or fix provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Provider {
+    #[default]
     Claude,
     Codex,
     Gemini,
@@ -26,6 +27,8 @@ pub enum Fallback {
 pub const REVIEWER_VALUES: &str = "reviewer must be claude, codex, gemini, groq or nvidia";
 /// Client-facing refusal of an unknown fixer.
 pub const FIXER_VALUES: &str = "fixer must be claude, codex or gemini";
+/// Client-facing refusal of an unknown worker agent.
+pub const WORKER_VALUES: &str = "worker must be claude, codex or gemini";
 /// Client-facing refusal of an unknown fallback.
 pub const FALLBACK_VALUES: &str = "fallback must be stop or fixer";
 
@@ -65,6 +68,15 @@ impl Provider {
         }
     }
 
+    /// The name of the CLI itself, as the settings and the start errors say it.
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Gemini => "Gemini CLI",
+            p => p.name(),
+        }
+    }
+
     /// An agent CLI that can edit and commit (a possible fixer); the others are chat APIs.
     pub fn is_agent(self) -> bool {
         matches!(self, Provider::Claude | Provider::Codex | Provider::Gemini)
@@ -83,8 +95,8 @@ impl Provider {
     pub fn suggested_models(self) -> &'static [&'static str] {
         match self {
             Provider::Claude => &["opus", "sonnet", "haiku"],
-            Provider::Codex => &[],
-            Provider::Gemini => &["gemini-2.5-pro", "gemini-2.5-flash"],
+            Provider::Codex => &["gpt-6.2-sol", "gpt-6.2-astra"],
+            Provider::Gemini => &["gemini-2.5-pro", "gemini-3-pro-preview", "gemini-3.5-flash"],
             Provider::Groq => &[
                 "openai/gpt-oss-120b",
                 "openai/gpt-oss-20b",
@@ -203,6 +215,9 @@ mod tests {
         }
         assert_eq!(Provider::Groq.key_env(), Some("GROQ_API_KEY"));
         assert_eq!(Provider::Nvidia.name(), "NVIDIA");
+        assert_eq!(Provider::Claude.cli_name(), "Claude Code");
+        assert_eq!(Provider::Codex.cli_name(), "Codex");
+        assert_eq!(Provider::Gemini.cli_name(), "Gemini CLI");
     }
 
     #[test]

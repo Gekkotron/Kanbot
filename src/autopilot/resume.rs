@@ -144,22 +144,23 @@ fn resume(ctx: &Ctx, w: &Worker, attempt: u32) -> Result<bool, String> {
     let answer_ids = question.map(|q| q.1).unwrap_or_default();
     // The same model as the lost agent: the card was started on it.
     let model = w.model.as_deref();
-    let answer = match ctx
-        .launcher_of(&w.project_id)
-        .launch(wt, model, &w.label, &text)
-    {
-        Ok(a) => a,
-        Err(e) if is_refusal(&e) => return Err(e),
-        Err(e) => {
-            let minutes = GONE_AFTER_SECS / 60;
-            let comment = format!(
-                "autopilot: the worker is gone (no agent in {wt} for {minutes} min) and could \
+    let answer =
+        match ctx
+            .launcher_of(&w.project_id)
+            .launch(wt, w.provider(), model, &w.label, &text)
+        {
+            Ok(a) => a,
+            Err(e) if is_refusal(&e) => return Err(e),
+            Err(e) => {
+                let minutes = GONE_AFTER_SECS / 60;
+                let comment = format!(
+                    "autopilot: the worker is gone (no agent in {wt} for {minutes} min) and could \
                  not be resumed: {e}"
-            );
-            block(ctx, w, &comment)?;
-            return Ok(false);
-        }
-    };
+                );
+                block(ctx, w, &comment)?;
+                return Ok(false);
+            }
+        };
     let target = answer.target;
     let comment = format!("{RESUMED}{wt} (attempt {attempt} of {MAX_RETRIES})");
     ctx.store

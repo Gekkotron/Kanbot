@@ -7,6 +7,7 @@ use rusqlite::{Connection, params};
 
 use super::Result;
 use super::workers::{COLUMNS, Worker, query};
+use crate::domain::provider::Provider;
 use crate::domain::time::parse_iso;
 use crate::domain::worker::WorkerState;
 
@@ -52,11 +53,16 @@ pub fn set_launch(
     Ok(())
 }
 
-/// Record the model a worker was launched with (`None`: the provider's default).
-pub fn set_model(conn: &Connection, id: i64, model: Option<&str>) -> Result<()> {
+/// Record the CLI and the model a worker was launched with (`None`: the CLI's default).
+pub fn set_agent(
+    conn: &Connection,
+    id: i64,
+    provider: Provider,
+    model: Option<&str>,
+) -> Result<()> {
     conn.execute(
-        "UPDATE workers SET model=?2 WHERE id=?1",
-        params![id, model],
+        "UPDATE workers SET provider=?2, model=?3 WHERE id=?1",
+        params![id, provider.as_str(), model],
     )?;
     Ok(())
 }

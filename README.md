@@ -144,6 +144,18 @@ kanbot service status
 
 Coming from agent-kanban? See [docs/SWITCH.md](docs/SWITCH.md).
 
+## Worker agent
+
+Workers run on Claude Code by default. To run them on Codex or Gemini CLI instead:
+
+1. Install the CLI and log in with it.
+2. Turn it on in super.engineering's provider settings.
+3. In Kanbot, pick it in Settings › Workers. The model is optional: empty uses Claude's
+   size table for Claude, or the CLI's default.
+
+The Agents drawer shows the usage of each CLI in use. Codex shows its 5-hour and weekly
+windows; Gemini CLI shows a daily quota.
+
 ## Updating
 
 From a checkout of this repository, one command pulls `main`, builds it, swaps the

@@ -34,7 +34,7 @@ pub(super) fn read(f: &Fixture, r: Result<String, String>) {
             ))
         })
         .unwrap();
-    f.ctx.usage.refresh(&s, agents);
+    f.ctx.usage.claude.refresh(&s, agents);
 }
 
 /// Project `demo` with room for four workers, every create answered.

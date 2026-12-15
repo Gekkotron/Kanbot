@@ -33,7 +33,12 @@ struct BoardQuery {
 
 /// The slice of a slot the board shows on a card.
 pub fn worker_public(slot: &Slot) -> Value {
-    json!({"started": slot.started, "branch": slot.branch, "worktree": slot.worktree})
+    json!({
+        "started": slot.started,
+        "branch": slot.branch,
+        "worktree": slot.worktree,
+        "provider": slot.provider.as_str(),
+    })
 }
 
 #[utoipa::path(get, path = "/api/board", responses((status = 200, description = "Columns, cards and the project")))]

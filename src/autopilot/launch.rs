@@ -7,8 +7,11 @@ use std::path::Path;
 use super::Ctx;
 use super::discover::ProjectInfo;
 use crate::domain::launcher::display;
+use crate::domain::provider::Provider;
 use crate::ext::launcher::{Created, Launcher};
-use crate::ext::se::{AGENT_TIMEOUT, is_refusal, is_timeout, is_transient, pick_launched};
+use crate::ext::se::{
+    AGENT_TIMEOUT, is_refusal, is_timeout, is_transient, pick_launched, provider_refusal,
+};
 use crate::store::settings;
 use rusqlite::OptionalExtension;
 
@@ -29,6 +32,27 @@ pub const LAUNCH_TRIES: u32 = 4;
 const LAUNCH_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(test)]
 const LAUNCH_DELAY: std::time::Duration = std::time::Duration::ZERO;
+
+/// What the dispatcher says when super.engineering refuses the CLI `provider` (off for the
+/// workspace, or not installed).
+pub(super) fn provider_refused_text(provider: Provider) -> String {
+    format!(
+        "{} is not enabled in super.engineering: install it and turn it on there, or pick \
+         another worker agent in Settings",
+        provider.cli_name()
+    )
+}
+
+/// The dispatcher's error for a refused start of a worker on `provider`. A provider refusal
+/// names the CLI (it also holds the starts, see [`super::provider_hold`]); any other refusal
+/// is the project's `launcher` (`se`, `orca`) itself refusing.
+pub(super) fn refusal_text(launcher: &str, provider: Provider, why: &str) -> String {
+    if provider_refusal(why) {
+        provider_refused_text(provider)
+    } else {
+        format!("{} refused to create a worktree: {why}", display(launcher))
+    }
+}
 
 /// A worker that runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +102,7 @@ pub fn launch(
     project: &ProjectInfo,
     names: (&str, &str),
     label: &str,
+    provider: Provider,
     model: Option<&str>,
     brief: &Path,
 ) -> Result<Launched, LaunchError> {
@@ -136,12 +161,16 @@ pub fn launch(
             return Err(LaunchError::Launch { worktree, error });
         }
     }
-    match run_agent(ctx, &*se, card_id, &worktree, model, label, &prompt) {
+    let agent = (provider, model);
+    match run_agent(ctx, &*se, card_id, &worktree, agent, label, &prompt) {
         Ok(run) => Ok(Launched {
             target: run.target.or(target),
             worktree,
             branch,
         }),
+        // The provider is off or not installed: no card can start on it (the worktree stays
+        // and is reused by the next try).
+        Err(error) if provider_refusal(&error) => Err(LaunchError::Refused(error)),
         Err(error) => Err(LaunchError::Launch { worktree, error }),
     }
 }
@@ -153,12 +182,12 @@ fn run_agent(
     se: &dyn Launcher,
     card_id: &str,
     worktree: &str,
-    model: Option<&str>,
+    (provider, model): (Provider, Option<&str>),
     label: &str,
     prompt: &str,
 ) -> Result<Created, String> {
-    let launch = || se.launch(worktree, model, label, prompt);
-    let timed_out = |e| adopt(se, worktree, label, e);
+    let launch = || se.launch(worktree, provider, model, label, prompt);
+    let timed_out = |e| adopt(se, worktree, label, provider, e);
     with_retries(ctx, card_id, label, "launch", launch, timed_out)
 }
 
@@ -202,11 +231,17 @@ fn with_retries<T>(
 
 /// A launch that timed out may have started the agent before `se` was killed: launching
 /// again would put a second worker in the same worktree. The one running agent of this card
-/// that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
+/// of the worker's provider that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
 /// attempt in a reused worktree, nor another tab. Without one the launch failed.
-fn adopt(se: &dyn Launcher, worktree: &str, label: &str, error: String) -> Result<Created, String> {
+fn adopt(
+    se: &dyn Launcher,
+    worktree: &str,
+    label: &str,
+    provider: Provider,
+    error: String,
+) -> Result<Created, String> {
     let agents = se.agents(worktree).map(Option::unwrap_or_default);
-    match agents.map(|all| pick_launched(&all, label)) {
+    match agents.map(|all| pick_launched(&all, label, provider.as_str())) {
         Ok(Some(agent)) => {
             tracing::warn!("dispatch: {label}: launch timed out but the agent runs; using it");
             Ok(Created {

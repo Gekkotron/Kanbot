@@ -12,10 +12,11 @@ pub const REVIEW_ACTOR: &str = "agent:review";
 pub const SYNC_RELEASER: &str = "kanban-sync";
 
 /// Actors that are software, not a person.
-pub const MACHINE_ACTORS: [&str; 7] = [
+pub const MACHINE_ACTORS: [&str; 8] = [
     "automation",
     "claude",
     "codex",
+    "gemini",
     "plan-import",
     "maintenance",
     "inbox",
@@ -30,6 +31,7 @@ pub fn is_machine_actor(actor: Option<&str>) -> bool {
         || a.starts_with("agent:")
         || a.starts_with("claude")
         || a.starts_with("codex")
+        || a.starts_with("gemini")
 }
 
 /// An interactive agent session (the MCP default actor): it acts on a person's request.
@@ -64,6 +66,13 @@ mod tests {
         assert!(is_machine_actor(Some("agent:review")));
         assert!(is_machine_actor(Some("claude:T-364")));
         assert!(is_machine_actor(Some("codex-1")));
+    }
+
+    #[test]
+    fn gemini_is_a_machine_actor() {
+        assert!(is_machine_actor(Some("gemini:T-1")));
+        assert!(is_machine_actor(Some("gemini")));
+        assert!(!resets_review_budget(Some("gemini:T-1")));
     }
 
     #[test]

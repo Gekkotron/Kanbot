@@ -114,7 +114,7 @@ async fn the_agents_show_the_usage_without_reading_it() {
     assert_eq!(a["usage"]["limits"]["hold_5h"], 0);
     // The agents marked the board as looking, so the background tick reads even with no rule.
     let s = h.state.store.read(crate::store::settings::current).unwrap();
-    h.state.usage.refresh(&s, 0);
+    h.state.usage.claude.refresh(&s, 0);
     assert_eq!(h.usage.calls(), 1);
     let (_, a) = h.get("/api/agents").await;
     assert_eq!(a["usage"]["five_hour"]["pct"], 95.0);
