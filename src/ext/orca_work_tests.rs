@@ -68,7 +68,7 @@ fn a_fresh_launch_lists_the_worktree_then_starts_claude_there() {
 }
 
 #[test]
-fn a_model_is_mapped_to_an_id_of_orcas_catalog() {
+fn a_model_alias_of_orcas_catalog_is_launched_as_is() {
     let fake = FakeCmd::new();
     fake.on(
         &format!("{BIN} agent models"),
@@ -97,6 +97,44 @@ fn a_model_is_mapped_to_an_id_of_orcas_catalog() {
             ),
         ]
     );
+}
+
+/// The `--model` Orca launches with when `model` is not an id of its catalog.
+fn launched_model(model: &str) -> Option<String> {
+    let fake = FakeCmd::new();
+    fake.on(
+        &format!("{BIN} agent models"),
+        CmdOutput::ok(sample("agent-models.json")),
+    );
+    fake.on(
+        &format!("{BIN} agent list"),
+        CmdOutput::ok(r#"{"ok":true,"result":{"agents":[]}}"#),
+    );
+    fake.on(
+        &format!("{BIN} agent launch"),
+        CmdOutput::ok(sample("agent-launch-terminal.json")),
+    );
+    orca(&fake)
+        .launch("/wt/a", Some(model), "T-1 x", "go")
+        .unwrap();
+    let launch = fake.calls().pop().unwrap();
+    assert!(
+        launch.starts_with(&format!("{BIN} agent launch ")),
+        "{launch}"
+    );
+    let at = launch.find(" --model ")? + " --model ".len();
+    Some(launch[at..].split(' ').next().unwrap().to_string())
+}
+
+#[test]
+fn a_model_missing_from_orcas_catalog_is_launched_as_another_id() {
+    // Not an id of the live catalog: mapped to its newest `claude-sonnet-<version>`.
+    assert_eq!(
+        launched_model("Sonnet").as_deref(),
+        Some("claude-sonnet-5-5")
+    );
+    // An older full id the catalog no longer lists: the provider's default, no `--model`.
+    assert_eq!(launched_model("claude-opus-4-5"), None);
 }
 
 #[test]
