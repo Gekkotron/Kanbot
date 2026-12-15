@@ -159,3 +159,76 @@ fn pinned_entries_are_numbered_after_the_runners_own() {
         ])
     );
 }
+
+#[test]
+fn the_runners_own_command_line_config_beats_the_users_files() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "git config --global --includes --get core.sshCommand",
+        CmdOutput::ok("ssh -i ~/.ssh/global_key\n"),
+    );
+    fake.on(
+        "git config --global --includes --get core.askPass",
+        CmdOutput::ok("/opt/global-askpass\n"),
+    );
+    unset(&fake);
+    // git reads command-line config after every file, so its last entry wins; section and
+    // variable names are matched without case, as git does.
+    let tools = resolve(
+        &fake,
+        &[
+            ("GIT_CONFIG_COUNT", "4"),
+            ("GIT_CONFIG_KEY_0", "core.sshCommand"),
+            ("GIT_CONFIG_VALUE_0", "ssh -i first"),
+            ("GIT_CONFIG_KEY_1", "http.proxy"),
+            ("GIT_CONFIG_VALUE_1", "p"),
+            ("GIT_CONFIG_KEY_2", "CORE.SSHCOMMAND"),
+            ("GIT_CONFIG_VALUE_2", "ssh -i key"),
+            ("GIT_CONFIG_KEY_3", "core.askpass"),
+            ("GIT_CONFIG_VALUE_3", "/opt/cli-askpass"),
+            ("GIT_SSH", "/opt/ssh"),
+        ],
+    );
+    assert_eq!(tools.ssh_command, "ssh -i key");
+    assert_eq!(tools.ask_pass, "/opt/cli-askpass");
+    // Found on the command line: no config file is read.
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn an_empty_command_line_value_falls_back_like_an_empty_file_value() {
+    let fake = FakeCmd::new();
+    fake.on(
+        "git config --global --includes --get core.sshCommand",
+        CmdOutput::ok("ssh -i ~/.ssh/global_key\n"),
+    );
+    unset(&fake);
+    let tools = resolve(
+        &fake,
+        &[
+            ("GIT_CONFIG_COUNT", "2"),
+            ("GIT_CONFIG_KEY_0", "core.sshCommand"),
+            ("GIT_CONFIG_VALUE_0", ""),
+            ("GIT_CONFIG_KEY_1", "core.askPass"),
+            ("GIT_CONFIG_VALUE_1", ""),
+            ("SSH_ASKPASS", "/opt/askpass"),
+        ],
+    );
+    assert_eq!(tools.ssh_command, "ssh -i ~/.ssh/global_key");
+    assert_eq!(tools.ask_pass, "/opt/askpass");
+}
+
+#[test]
+fn a_subsection_key_is_not_the_core_one() {
+    let fake = FakeCmd::new();
+    unset(&fake);
+    let tools = resolve(
+        &fake,
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.x.sshCommand"),
+            ("GIT_CONFIG_VALUE_0", "ssh -i other"),
+        ],
+    );
+    assert_eq!(tools, RemoteTools::default());
+}

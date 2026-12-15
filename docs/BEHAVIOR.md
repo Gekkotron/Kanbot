@@ -1361,12 +1361,13 @@ start():
      the password and the only one told it on `store`.
    - `core.askPass=<user's>` and `core.sshCommand=<user's>`: no repo-chosen password prompt
      or SSH command, but the user's own one is kept. Read once, at the run's first fetch,
-     never from the repo's config: `core.sshCommand` from the user's global config file,
-     else the system one (`git config --global|--system --includes --get`, run in the
+     never from the repo's config: `core.sshCommand` from the runner's own command-line
+     config above (its last entry; an empty value counts as unset; T-705), else the user's
+     global config file, else the system one (`git config --global|--system --includes --get`, run in the
      project's repo, so a global `includeIf "gitdir:..."` matches it as in the fetch itself;
      T-687), else `GIT_SSH` from the runner's environment (single-quoted for the shell),
-     else `ssh`; `core.askPass` the same way, else `SSH_ASKPASS`, else empty. This keeps git's own order (`core.sshCommand`
-     before `GIT_SSH`, `core.askPass` before `SSH_ASKPASS`), which a pinned value would
+     else `ssh`; `core.askPass` the same way, else `SSH_ASKPASS`, else empty. This keeps git's own order (command-line config
+     before the files, `core.sshCommand` before `GIT_SSH`, `core.askPass` before `SSH_ASKPASS`), which a pinned value would
      otherwise cut short. `GIT_SSH_COMMAND` / `GIT_ASKPASS` in the runner's environment
      still win over both. A `core.sshCommand` set only in the repo's own `.git/config` (a
      per-repo key, say) is ignored on these calls; pick the key with an SSH host alias in

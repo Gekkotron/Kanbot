@@ -3,7 +3,8 @@
 //! lifecycle scripts and the fixer can write the repo's `.git/config`; the user's own
 //! choice is kept: their global or system config, else `GIT_SSH` / `SSH_ASKPASS` in the
 //! runner's environment, which a pinned config value would otherwise shadow. So is the
-//! command-line config already in the runner's environment ([`RunnerEnv`]).
+//! command-line config already in the runner's environment ([`RunnerEnv`]), which also
+//! beats both files for these two keys, as in git.
 
 use std::path::Path;
 use std::time::Duration;
@@ -34,15 +35,20 @@ impl Default for RemoteTools {
 
 impl RemoteTools {
     /// The user's own SSH command and password prompt for `repo`, read without the repo's
-    /// config: `core.sshCommand` from the global then the system config file (their
-    /// includes followed), else `GIT_SSH` from `env` (quoted for the shell git runs
-    /// `core.sshCommand` with), else `ssh`; `core.askPass` the same way, else
-    /// `SSH_ASKPASS`, else empty.
+    /// config: `core.sshCommand` from the runner's own command-line config in `env` (its
+    /// last entry, as git reads that config after every file), else the global then the
+    /// system config file (their includes followed), else `GIT_SSH` from `env` (quoted for
+    /// the shell git runs `core.sshCommand` with), else `ssh`; `core.askPass` the same
+    /// way, else `SSH_ASKPASS`, else empty.
     pub fn resolve(cmd: &dyn Cmd, repo: &Path, env: &RunnerEnv) -> Self {
-        let ssh_command = user_config(cmd, repo, "core.sshCommand")
+        let configured = |key| {
+            env.command_line(key)
+                .or_else(|| user_config(cmd, repo, key))
+        };
+        let ssh_command = configured("core.sshCommand")
             .or_else(|| env.git_ssh.as_deref().map(shell_quote))
             .unwrap_or_else(|| "ssh".into());
-        let ask_pass = user_config(cmd, repo, "core.askPass")
+        let ask_pass = configured("core.askPass")
             .or_else(|| env.ssh_askpass.clone())
             .unwrap_or_default();
         RemoteTools {
@@ -82,6 +88,17 @@ impl RunnerEnv {
             ssh_askpass: set("SSH_ASKPASS"),
             config,
         }
+    }
+
+    /// The value of the last command-line entry for `key` (a key without subsection, so
+    /// matched without case, as git does), `None` when none sets it or the last one is
+    /// empty: an empty value counts as unset, as it does in the config files.
+    fn command_line(&self, key: &str) -> Option<String> {
+        let (_, value) = self
+            .config
+            .iter()
+            .rfind(|(k, _)| k.eq_ignore_ascii_case(key))?;
+        (!value.is_empty()).then(|| value.clone())
     }
 
     /// `pinned` as command-line config env vars, numbered after the runner's own entries,
