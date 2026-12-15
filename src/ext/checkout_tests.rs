@@ -329,24 +329,48 @@ fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
     }
 }
 
+/// A runner environment read from `vars`.
+fn runner_env(vars: &[(&str, &str)]) -> RunnerEnv {
+    RunnerEnv::read(|key| {
+        vars.iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.to_string())
+    })
+}
+
 #[test]
 fn fetch_and_push_pin_the_users_own_ssh_command_and_password_prompt() {
     let fake = FakeCmd::new();
+    fake.on(
+        "git config --global --includes --get core.sshCommand",
+        CmdOutput::ok("ssh -i ~/.ssh/work_key\n"),
+    );
+    fake.on("git config", CmdOutput::fail(1, ""));
     fake.on("", CmdOutput::ok(""));
-    let tools = RemoteTools {
-        ssh_command: "ssh -i ~/.ssh/work_key".into(),
-        ask_pass: "/opt/askpass".into(),
-    };
-    let g = git(&fake).with_token("tok").with_remote_tools(tools);
+    let env = runner_env(&[("SSH_ASKPASS", "/opt/askpass")]);
+    let g = git(&fake).with_token("tok").with_runner_env(env);
     g.checkout(Path::new("/repo"), "feat/x").unwrap();
     g.push(Path::new("/wt"), "feat/x");
-    let remote: Vec<CmdSpec> = fake
-        .specs()
-        .into_iter()
+    let specs = fake.specs();
+    // Read once, in the repo of the first call that reaches `origin` (the checkout's
+    // fetch), so a global `includeIf "gitdir:..."` matches it as it does in the fetch.
+    let reads: Vec<&CmdSpec> = specs
+        .iter()
+        .filter(|s| s.line().starts_with("git config "))
+        .collect();
+    // The global sshCommand is found, so only askPass reaches the system file.
+    assert_eq!(reads.len(), 3, "{:?}", fake.calls());
+    assert!(
+        reads
+            .iter()
+            .all(|s| s.cwd.as_deref() == Some(Path::new("/repo")))
+    );
+    let remote: Vec<&CmdSpec> = specs
+        .iter()
         .filter(|s| s.line().contains(" origin "))
         .collect();
     assert_eq!(remote.len(), 2, "{:?}", fake.calls());
-    for spec in &remote {
+    for spec in remote {
         let config = command_line_config(spec);
         let get = |key: &str| -> Vec<&str> {
             config
@@ -358,6 +382,44 @@ fn fetch_and_push_pin_the_users_own_ssh_command_and_password_prompt() {
         assert_eq!(get("core.sshCommand"), ["ssh -i ~/.ssh/work_key"]);
         assert_eq!(get("core.askPass"), ["/opt/askpass"]);
         assert_eq!(config.len(), 12);
+    }
+}
+
+#[test]
+fn fetch_and_push_keep_the_runners_own_command_line_config_before_the_pinned() {
+    let fake = FakeCmd::new();
+    fake.on("git config", CmdOutput::fail(1, ""));
+    fake.on("", CmdOutput::ok(""));
+    let env = runner_env(&[
+        ("GIT_CONFIG_COUNT", "2"),
+        ("GIT_CONFIG_KEY_0", "http.proxy"),
+        ("GIT_CONFIG_VALUE_0", "http://proxy:3128"),
+        ("GIT_CONFIG_KEY_1", "core.hooksPath"),
+        ("GIT_CONFIG_VALUE_1", "/opt/hooks"),
+    ]);
+    let g = git(&fake).with_token("tok").with_runner_env(env);
+    g.checkout(Path::new("/repo"), "feat/x").unwrap();
+    g.push(Path::new("/wt"), "feat/x");
+    let remote: Vec<CmdSpec> = fake
+        .specs()
+        .into_iter()
+        .filter(|s| s.line().contains(" origin "))
+        .collect();
+    assert_eq!(remote.len(), 2, "{:?}", fake.calls());
+    for spec in &remote {
+        assert_eq!(env_of(spec, "GIT_CONFIG_COUNT").as_deref(), Some("14"));
+        let config = command_line_config(spec);
+        // The runner's own entries first and unchanged, then the pinned ones, which git
+        // reads last, so `core.hooksPath=/dev/null` still wins.
+        assert_eq!(
+            config[..3],
+            [
+                ("http.proxy".to_string(), "http://proxy:3128".to_string()),
+                ("core.hooksPath".to_string(), "/opt/hooks".to_string()),
+                ("core.hooksPath".to_string(), "/dev/null".to_string()),
+            ]
+        );
+        assert_eq!(config.len(), 14);
     }
 }
 
