@@ -221,10 +221,17 @@ impl ReviewService {
         let class = self.store.read(|c| again_class(c, id, &stay, tail))?;
         let capped = class == Class::Permanent;
         let ended_at = parse_iso(ended);
+        // The usage limit that lifts is the one of the reviewer of the run that ended.
+        let reviewer = self.store.read(|c| {
+            Ok(match command_ops::last_reviewer(c, REVIEW_KEY, id)? {
+                Some(r) => Provider::parse(&r),
+                None => None,
+            }
+            .unwrap_or(settings::review_settings(c)?.reviewer))
+        })?;
         let usage_reset = self
             .usage
-            .claude
-            .five_hour_resets_at()
+            .limit_resets_at(reviewer)
             .and_then(|s| DateTime::from_timestamp(s, 0));
         let is_due = |k: u32| match (capped, ended_at) {
             (true, _) => ended_at.is_some_and(|t| (now - t).num_seconds() >= again_delay_secs(k)),

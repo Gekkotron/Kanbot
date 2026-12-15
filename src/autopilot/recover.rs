@@ -31,10 +31,11 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
         return Vec::new();
     }
     // A recovered start runs on the worker setting's CLI: its usage is the one it waits on.
-    let gate = ctx.usage.get(worker_provider(ctx));
-    let usage_held = gate.hold(&settings).is_some();
-    let reset = gate
-        .five_hour_resets_at()
+    let provider = worker_provider(ctx);
+    let usage_held = ctx.usage.get(provider).hold(&settings).is_some();
+    let reset = ctx
+        .usage
+        .limit_resets_at(provider)
         .and_then(|t| DateTime::from_timestamp(t, 0));
     if let Err(e) = ctx.store.write(|tx| end_stale_waits(tx)) {
         tracing::warn!("recover: cannot end the stale waits: {e}");
