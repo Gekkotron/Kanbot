@@ -9,37 +9,67 @@
 //! no relocated or written page can be lost.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(any(target_os = "linux", test))]
 use std::time::Duration;
 
+use tokio::sync::Notify;
+
 /// How long the server must be quiet before the code pages are released.
+#[cfg(any(target_os = "linux", test))]
 const QUIET: Duration = Duration::from_millis(250);
 
-/// Counts requests, so [`idle_trim`] knows when the server went quiet.
+/// Counts requests, so [`idle_trim`] knows when the server went quiet, and wakes it up
+/// when a request arrives.
 #[derive(Debug, Default)]
-pub struct Activity(AtomicU64);
+pub struct Activity {
+    served: AtomicU64,
+    woken: Notify,
+}
 
 impl Activity {
     /// A request is being served.
     pub fn touch(&self) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.served.fetch_add(1, Ordering::Relaxed);
+        self.woken.notify_one();
     }
 
+    #[cfg(any(target_os = "linux", test))]
     fn seen(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.served.load(Ordering::Relaxed)
     }
 }
 
-/// Release the code pages once, then again each time a burst of requests ends: wake up
-/// every [`QUIET`], and trim only if something was served since the last trim.
+/// Release the code pages once start-up is over, then again after each burst of
+/// requests, once the server has been quiet for [`QUIET`]. Linux only: elsewhere there
+/// is nothing to release.
+#[cfg(any(target_os = "linux", test))]
 pub async fn idle_trim(activity: std::sync::Arc<Activity>) {
-    let mut trimmed_at = u64::MAX;
+    trim_when_quiet(&activity, QUIET, release_code_pages).await;
+}
+
+/// Call `release` each time `activity` has seen no new request for a whole `quiet`
+/// window after some activity (start-up counts as activity). Between bursts it waits
+/// for the next request without a timer, so an idle server is not woken up at all.
+#[cfg(any(target_os = "linux", test))]
+async fn trim_when_quiet(activity: &Activity, quiet: Duration, mut release: impl FnMut()) {
+    let mut seen = activity.seen();
     loop {
-        tokio::time::sleep(QUIET).await;
-        let now = activity.seen();
-        if now != trimmed_at {
-            release_code_pages();
-            trimmed_at = now;
+        // Wait until a whole window passes with no new request.
+        loop {
+            tokio::time::sleep(quiet).await;
+            let now = activity.seen();
+            if now == seen {
+                break;
+            }
+            seen = now;
         }
+        release();
+        // Sleep until the next request. A wake-up stored by a request that came before
+        // this trim finds the count unchanged and waits again.
+        while activity.seen() == seen {
+            activity.woken.notified().await;
+        }
+        seen = activity.seen();
     }
 }
 
@@ -115,6 +145,72 @@ mod tests {
         release_code_pages();
         // Code runs again after its pages were dropped.
         assert_eq!(code_ranges(MAPS).len(), 2);
+    }
+
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    /// A trimmer on `activity` with a 250 ms window, and how many times it released.
+    fn trimmer(activity: &Arc<Activity>) -> Arc<AtomicUsize> {
+        let released = Arc::new(AtomicUsize::new(0));
+        let (a, r) = (Arc::clone(activity), Arc::clone(&released));
+        tokio::spawn(async move {
+            trim_when_quiet(&a, MS(250), || {
+                r.fetch_add(1, Ordering::SeqCst);
+            })
+            .await
+        });
+        released
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_server_is_not_trimmed_until_it_goes_quiet() {
+        let activity = Arc::new(Activity::default());
+        let released = trimmer(&activity);
+        // A request every 100 ms for a second: no 250 ms window is ever quiet.
+        for _ in 0..10 {
+            activity.touch();
+            tokio::time::sleep(MS(100)).await;
+        }
+        assert_eq!(released.load(Ordering::SeqCst), 0);
+        // The burst is over: one trim once a whole window passed without a request.
+        tokio::time::sleep(MS(300)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_server_is_trimmed_once_per_burst() {
+        let activity = Arc::new(Activity::default());
+        let released = trimmer(&activity);
+        // Start-up is trimmed once, then a long idle spell trims nothing more.
+        tokio::time::sleep(MS(1000)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        // One request: one more trim after it, and none after that.
+        activity.touch();
+        tokio::time::sleep(MS(300)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_wakes_the_idle_trimmer() {
+        let activity = Arc::new(Activity::default());
+        let released = trimmer(&activity);
+        tokio::time::sleep(MS(300)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        // A burst that ends with a request during the next window.
+        activity.touch();
+        tokio::time::sleep(MS(200)).await;
+        activity.touch();
+        tokio::time::sleep(MS(200)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        tokio::time::sleep(MS(400)).await;
+        assert_eq!(released.load(Ordering::SeqCst), 2);
     }
 
     #[test]
