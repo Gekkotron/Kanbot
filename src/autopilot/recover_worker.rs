@@ -256,8 +256,9 @@ fn recover_one(
         Some(row) => row,
         None => {
             let failed_at = parse_iso(&block.ts).unwrap_or(now);
-            let reset = gate
-                .five_hour_resets_at()
+            let reset = ctx
+                .usage
+                .limit_resets_at(provider)
                 .and_then(|t| DateTime::from_timestamp(t, 0));
             ctx.store
                 .write(|tx| {
