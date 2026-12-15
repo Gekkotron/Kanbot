@@ -171,6 +171,25 @@ fn a_clean_merged_orca_worktree_at_the_pr_head_is_removed_through_orca() {
 }
 
 #[test]
+fn the_extra_calls_for_an_orca_delete_are_pinned() {
+    let (f, _card, wt) = orca_cleanup("", "abc123");
+    cleanup_released(&f.ctx, &f.ctx.gh(), NOW, &[]).unwrap();
+    let calls = f.fake.calls();
+    let has = |needle: &str| calls.iter().filter(|c| c.contains(needle)).count();
+    assert_eq!(
+        has(&format!("git -C {wt} status --porcelain")),
+        1,
+        "{calls:?}"
+    );
+    assert_eq!(has(&format!("git -C {wt} rev-parse HEAD")), 1, "{calls:?}");
+    assert_eq!(has("--json state"), 1, "{calls:?}");
+    assert_eq!(has("--json headRefOid"), 1, "{calls:?}");
+    assert_eq!(has("worktree rm"), 1, "{calls:?}");
+    assert_eq!(has("terminal close"), 0, "{calls:?}");
+    assert_eq!(has(" push"), 0, "{calls:?}");
+}
+
+#[test]
 fn an_orca_worktree_with_changes_or_unpushed_commits_is_only_closed() {
     for (status, head, why) in [
         (" M src/a.rs\n", "abc123", "uncommitted"),
