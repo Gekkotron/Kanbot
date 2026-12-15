@@ -8,7 +8,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -302,6 +302,8 @@ fn parse_login(text: &str) -> Option<(String, Option<i64>)> {
 pub struct FakeUsage {
     reply: Mutex<Result<String, String>>,
     calls: AtomicUsize,
+    /// Parse the answer as Gemini's quota answer instead of Claude's.
+    gemini: AtomicBool,
 }
 
 impl FakeUsage {
@@ -310,7 +312,13 @@ impl FakeUsage {
         FakeUsage {
             reply: Mutex::new(r),
             calls: AtomicUsize::new(0),
+            gemini: AtomicBool::new(false),
         }
+    }
+
+    /// From now on, read the answer as Gemini's quota answer (its day window).
+    pub fn parse_as_gemini(&self) {
+        self.gemini.store(true, Ordering::SeqCst);
     }
 
     /// Change the answer.
@@ -328,6 +336,14 @@ impl UsageSource for FakeUsage {
     fn fetch(&self) -> Result<String, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.reply.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn parse(&self, body: &str) -> Result<Reading, String> {
+        if self.gemini.load(Ordering::SeqCst) {
+            crate::domain::usage_parse::parse_gemini_quota(body, None)
+        } else {
+            crate::domain::usage::parse(body)
+        }
     }
 }
 

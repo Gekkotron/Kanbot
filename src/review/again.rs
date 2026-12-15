@@ -229,10 +229,7 @@ impl ReviewService {
             }
             .unwrap_or(settings::review_settings(c)?.reviewer))
         })?;
-        let usage_reset = self
-            .usage
-            .limit_resets_at(reviewer)
-            .and_then(|s| DateTime::from_timestamp(s, 0));
+        let usage_reset = self.usage.limit_reset(reviewer);
         let is_due = |k: u32| match (capped, ended_at) {
             (true, _) => ended_at.is_some_and(|t| (now - t).num_seconds() >= again_delay_secs(k)),
             (false, Some(t)) => now >= next_try_at(class, k, t, usage_reset),
@@ -401,6 +398,9 @@ pub use self::plan::again_class;
 #[path = "again_queued.rs"]
 mod queued;
 
+#[cfg(test)]
+#[path = "again_gemini_tests.rs"]
+mod gemini_tests;
 #[cfg(test)]
 #[path = "again_tests.rs"]
 mod tests;

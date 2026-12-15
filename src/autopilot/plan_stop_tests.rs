@@ -2,6 +2,7 @@
 //! episode, its back-off, the usage reset and hold.
 
 use super::*;
+use crate::domain::retry::UsageReset;
 use crate::domain::time::format_iso;
 
 const CONN: &str = "API Error: Connection error.";
@@ -55,7 +56,9 @@ fn limit_text(reset_in: i64) -> String {
 
 fn limited(reset_in: i64) -> Snapshot {
     let mut s = stopped(&limit_text(reset_in));
-    s.usage.resets_at = Some(parse_iso(T0).unwrap() + chrono::TimeDelta::seconds(reset_in));
+    s.usage.reset = Some(UsageReset::five_hour(
+        parse_iso(T0).unwrap() + chrono::TimeDelta::seconds(reset_in),
+    ));
     s
 }
 
@@ -208,7 +211,9 @@ const RATE: &str = r#"API Error: 429 {"type":"error","error":{"type":"rate_limit
 fn a_rate_limit_stop_uses_the_plain_back_off() {
     let (mut s, mut m) = (stopped(RATE), memo());
     // the board's 5-hour reset and the usage hold are about usage, not a per-minute limit
-    s.usage.resets_at = Some(parse_iso(T0).unwrap() + chrono::TimeDelta::seconds(3 * 3600));
+    s.usage.reset = Some(UsageReset::five_hour(
+        parse_iso(T0).unwrap() + chrono::TimeDelta::seconds(3 * 3600),
+    ));
     s.usage.held = true;
     let first = pass(&mut s, &mut m, T0);
     assert!(first.send.is_none());

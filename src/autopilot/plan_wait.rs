@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use super::plan::{Actions, EpisodeChange, Send, Snapshot};
 use crate::domain::question::{MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, question_key};
 use crate::domain::retry::{
-    EPISODE_GAP_SECS, next_try_at, note_due, still_failing_comment, waiting_comment,
+    EPISODE_GAP_SECS, UsageReset, next_try_at, note_due, still_failing_comment, waiting_comment,
 };
 use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt, stop_error};
 use crate::domain::time::{format_iso, parse_iso};
@@ -169,7 +169,7 @@ fn plan_stop(
     // A 429 rate limit lifts within minutes: the plain back-off, not the board's 5-hour reset
     // (a reset named in the line still counts) nor the usage hold.
     let rate = f.kind == "rate_limit";
-    let reset = snap.usage.resets_at.filter(|_| !rate);
+    let reset = snap.usage.reset.filter(|_| !rate);
     let mut ep = same.cloned().unwrap_or_else(|| new_episode(snap, now));
     let next = if fresh {
         let next = next_try(reset, same.is_some(), &mut ep, line, class, at, acts);
@@ -215,7 +215,7 @@ fn new_episode(snap: &Snapshot, now: &str) -> Episode {
 /// back-off for its next try (try n waits `retry_delay_secs(n - 1)`). `reset` is the board's
 /// usage reset a usage limit waits for.
 fn next_try(
-    reset: Option<DateTime<Utc>>,
+    reset: Option<UsageReset>,
     continuing: bool,
     ep: &mut Episode,
     line: &str,

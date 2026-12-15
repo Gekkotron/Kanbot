@@ -4,10 +4,12 @@
 
 use std::sync::Arc;
 
+use chrono::DateTime;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::domain::provider::Provider;
+use crate::domain::retry::UsageReset;
 use crate::domain::review_settings::ReviewSettings;
 use crate::domain::settings::Settings;
 use crate::domain::worker_settings::WorkerSettings;
@@ -48,13 +50,14 @@ impl UsageGates {
         }
     }
 
-    /// When a usage limit of `p` lifts (unix seconds), from its last reading: the 5-hour
-    /// window's reset, the day window's for Gemini. `None` when unknown.
-    pub fn limit_resets_at(&self, p: Provider) -> Option<i64> {
-        match p {
-            Provider::Gemini => self.gemini.day_resets_at(),
-            _ => self.get(p).five_hour_resets_at(),
-        }
+    /// When a usage limit of `p` lifts, from its last reading: the 5-hour window's reset,
+    /// the day window's for Gemini. `None` when unknown.
+    pub fn limit_reset(&self, p: Provider) -> Option<UsageReset> {
+        let (at, reset): (_, fn(_) -> _) = match p {
+            Provider::Gemini => (self.gemini.day_resets_at(), UsageReset::day),
+            _ => (self.get(p).five_hour_resets_at(), UsageReset::five_hour),
+        };
+        Some(reset(DateTime::from_timestamp(at?, 0)?))
     }
 
     /// The CLIs worth reading now: the worker agent first, then the reviewer and the fixer

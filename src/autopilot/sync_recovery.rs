@@ -2,8 +2,6 @@
 //! whether a card's worker still has to be told its card came back, and clear that once the
 //! text went out; read and write the card's `worker_stop` waiting episode.
 
-use chrono::DateTime;
-
 use super::plan::{Actions, EpisodeChange, Send, Snapshot, UsageView};
 use super::{Ctx, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
@@ -59,10 +57,7 @@ pub(super) fn fill(ctx: &Ctx, snap: &mut Snapshot) -> Result<(), String> {
             .map_err(es)?
             .map_or(Provider::Claude, |w| w.provider());
         snap.usage = UsageView {
-            resets_at: ctx
-                .usage
-                .limit_resets_at(provider)
-                .and_then(|t| DateTime::from_timestamp(t, 0)),
+            reset: ctx.usage.limit_reset(provider),
             held: ctx.usage.get(provider).hold(&s).is_some(),
         };
     }
