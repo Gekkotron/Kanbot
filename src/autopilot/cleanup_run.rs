@@ -108,14 +108,15 @@ fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
     }
 }
 
-/// Whether a blocked card will be tried again, so its worktree must stay.
-fn comes_back(ctx: &Ctx, id: &str) -> bool {
-    super::recover_worker::is_recoverable_block(ctx, id)
-        || matches!(
-            ctx.store
-                .read(|c| super::recover::is_recoverable_start(c, id)),
-            Ok(true)
-        )
+/// Whether a blocked card will be tried again, so its worktree must stay. A read error is
+/// returned: the caller keeps the worktree this pass and decides again on a later one.
+fn comes_back(ctx: &Ctx, id: &str) -> Result<bool, String> {
+    if super::recover_worker::is_recoverable_block(ctx, id).map_err(es)? {
+        return Ok(true);
+    }
+    ctx.store
+        .read(|c| super::recover::is_recoverable_start(c, id))
+        .map_err(es)
 }
 
 /// Orca lists no git counts: for a done card, the worktree's own git gives them (the files
@@ -202,7 +203,16 @@ pub fn cleanup_released(
         };
         // A card blocked on a transient error keeps its worktree: it comes back to it (a
         // worker block returns to its worker, a half-started start block to its retry).
-        if card.status == "blocked" && comes_back(ctx, &w.task_id) {
+        // An unknown answer (a read error) keeps it too: cleanup is retried on a later pass.
+        let keep = card.status == "blocked"
+            && comes_back(ctx, &w.task_id).unwrap_or_else(|e| {
+                tracing::warn!(
+                    "sync: {}: cannot tell whether the card comes back, keeping its worktree: {e}",
+                    w.task_id
+                );
+                true
+            });
+        if keep {
             continue;
         }
         let not_final = !FINAL.contains(&card.status.as_str())
