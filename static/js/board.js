@@ -1,18 +1,25 @@
 /* The board: columns, cards, collapse, quick-add, drag-drop and loading. */
 
-import { $, $$, STATUS_TITLE, AGE_COLUMNS, saveCollapsed, state, api, toast, escapeHTML, localTime, ageLabel, elapsedShort, emit } from "./core.js";
+import { $, $$, STATUS_TITLE, saveCollapsed, state, api, toast, escapeHTML, emit } from "./core.js";
 import { renderTaskCount, matchesFilters } from "./filters.js";
-import { cardWorkState, agentChipsHTML, agentDetailLine } from "./agent-status.js";
-import { queuedChipHTML } from "./review.js";
-import { nextStepHTML } from "./next-step.js";
-import { blockedReasonLine, blockedReasonTitle, recheckBlocked } from "./blocked.js";
-import { workerCliChip } from "./worker-settings.js";
+import { recheckBlocked } from "./blocked.js";
 import { navigateTo } from "./router.js";
 import { updateNeedsMe, loadProjects } from "./sidebar.js";
 import { onActivate, focusKey, findFocusTarget } from "./board-keys.js";
+import { cardEl, cardSignature } from "./board-card.js";
+import { saveColumnScroll, restoreColumnScroll } from "./board-scroll.js";
+import { reconcileChildren, reuseCard, columnsKey } from "./board-reconcile.js";
+
+// Re-exported: the card and scroll helpers used to live here.
+export { TRACE_MS, PRIO_CHIP, prioChipHTML, sizeChipHTML, cardClasses, cardEl } from "./board-card.js";
+export { saveColumnScroll, restoreColumnScroll, restoredScrollTop } from "./board-scroll.js";
 
 let renderedProject = null;  // project whose board is on screen
 
+// Draw the board. A refresh of the same project with the same columns is done in
+// place: the column elements and their Sortable instances stay, and so do the
+// cards whose markup did not change (keeping their focus and running light), so
+// a refresh does not rebuild the page. Another project, or other columns, start afresh.
 export function render(board) {
   state.board = board;
   if (board.project) {
@@ -27,208 +34,121 @@ export function render(board) {
   const drawn = board.project ? board.project.id : state.projectId;
   const sameProject = renderedProject === drawn;
   renderedProject = drawn;
+  const key = columnsKey(board.columns);
+  const inPlace = sameProject && root.dataset.columns === key && root.children.length === board.columns.length;
   const scrollLeft = sameProject ? root.scrollLeft : 0;
   const colScroll = sameProject ? saveColumnScroll() : new Map();
   const refocus = sameProject ? focusKey(document.activeElement) : null;
-  root.innerHTML = "";
+  if (!inPlace) {
+    root.innerHTML = "";
+    root.dataset.columns = key;
+    for (const col of board.columns) root.appendChild(buildColumn(col));
+  }
+  const existing = new Map();
+  for (const el of root.querySelectorAll(".card")) existing.set(el.dataset.taskId, el);
   let total = 0;
   let visible = 0;
-  for (const col of board.columns) {
+  for (const colEl of root.children) {
+    const col = board.columns.find(c => c.id === colEl.dataset.status);
     const list = board.tasks[col.id] || [];
     total += list.length;
-    const colEl = document.createElement("section");
-    colEl.className = "col";
-    colEl.dataset.status = col.id;
-    const collapsed = isColEffectivelyCollapsed(col.id, list.length > 0);
-    if (collapsed) colEl.classList.add("is-collapsed");
-    colEl.innerHTML = `
-      <header class="col__head">
-        <span class="col__chevron" aria-hidden="true">▾</span>
-        <span class="col__title" data-col="${col.id}" role="button" tabindex="0" aria-expanded="${!collapsed}">${escapeHTML(col.title)}</span>
-        <span class="col__count">${list.length}</span>
-        ${col.id === "blocked" && list.length > 0 ? `<button class="col__recheck" title="Recheck the blocked cards: a merged PR moves its card to Done, a review stopped by a transient failure restarts now">↻ Recheck</button>` : ""}
-        <button class="col__quickadd" title="Quick add (n)" aria-label="Add">+</button>
-      </header>
-      <div class="col__list" data-status="${col.id}"></div>
-    `;
-    root.appendChild(colEl);
-    const listEl = colEl.querySelector(".col__list");
+    const cards = [];
     for (const t of list) {
-      const card = cardEl(t);
-      if (!matchesFilters(t)) card.classList.add("is-hidden");
-      else visible++;
-      listEl.appendChild(card);
+      const card = reuseCard(existing, t.id, cardSignature(t), () => cardEl(t));
+      const shown = matchesFilters(t);
+      card.classList.toggle("is-hidden", !shown);
+      if (shown) visible++;
+      cards.push(card);
     }
-    Sortable.create(listEl, {
-      group: "tasks",
-      animation: 140,
-      ghostClass: "sortable-ghost",
-      chosenClass: "sortable-chosen",
-      dragClass: "sortable-drag",
-      onStart: () => { state.isDragging = true; },
-      onEnd: handleDrop,
-    });
-    // col head click toggles collapse
-    colEl.querySelector(".col__head").addEventListener("click", (e) => {
-      if (e.target.closest(".col__quickadd, .col__recheck")) return;
-      toggleColCollapse(col.id, list.length > 0);
-    });
-    onActivate(colEl.querySelector(".col__title"), () => toggleColCollapse(col.id, list.length > 0));
-    const recheck = colEl.querySelector(".col__recheck");
-    if (recheck) {
-      recheck.addEventListener("click", (e) => {
-        e.stopPropagation();
-        recheckBlocked(drawn, recheck);
-      });
-    }
-    colEl.querySelector(".col__quickadd").addEventListener("click", (e) => {
-      e.stopPropagation();
-      // If the column is collapsed — expand first, then open quickadd
-      if (colEl.classList.contains("is-collapsed")) {
-        toggleColCollapse(col.id, list.length > 0);
-        setTimeout(() => openQuickAdd(col.id, colEl), 220);
-      } else {
-        openQuickAdd(col.id, colEl);
-      }
-    });
+    reconcileChildren(colEl.querySelector(".col__list"), cards);
+    updateColumnHead(colEl, col, list.length);
   }
-  root.scrollLeft = scrollLeft;
+  if (root.scrollLeft !== scrollLeft) root.scrollLeft = scrollLeft;
   restoreColumnScroll(colScroll);
   const again = findFocusTarget(root, refocus);
-  if (again) again.focus({ preventScroll: true });
+  if (again && again !== document.activeElement) again.focus({ preventScroll: true });
   // stats
   renderTaskCount(visible, total);
 }
 
-// render() rebuilds every column, so each new list would start at the top.
-// Note, per column, the first card in view and how far it sat from the top.
-export function saveColumnScroll() {
-  const saved = new Map();
-  for (const list of $$("#board .col__list")) {
-    const top = list.getBoundingClientRect().top;
-    const card = $$(".card:not(.is-hidden)", list)
-      .find(c => c.getBoundingClientRect().bottom > top);
-    saved.set(list.dataset.status, {
-      scrollTop: list.scrollTop,
-      taskId: card ? card.dataset.taskId : null,
-      offset: card ? card.getBoundingClientRect().top - top : 0,
-    });
-  }
-  return saved;
-}
-
-// Put that card back where it was, so a card added or moved above it doesn't
-// push the list down. If it has left the column, keep the old scroll offset.
-// A column read from the top stays at the top, showing what arrived there.
-export function restoreColumnScroll(saved) {
-  for (const list of $$("#board .col__list")) {
-    const s = saved.get(list.dataset.status);
-    if (!s || s.scrollTop === 0) continue;
-    const card = s.taskId
-      && $$(".card:not(.is-hidden)", list).find(c => c.dataset.taskId === s.taskId);
-    const tops = card
-      ? { cardTop: card.getBoundingClientRect().top, listTop: list.getBoundingClientRect().top }
-      : null;
-    list.scrollTop = restoredScrollTop(s, list.scrollTop, tops);
-  }
-}
-
-// The scrollTop restoreColumnScroll gives a column: `saved` as saveColumnScroll
-// noted it, `tops` the saved card's and the list's tops now (null: card gone).
-// null leaves the column alone.
-export function restoredScrollTop(saved, scrollTop, tops) {
-  if (!saved || saved.scrollTop === 0) return null;
-  if (tops) return scrollTop + tops.cardTop - tops.listTop - saved.offset;
-  return saved.scrollTop;
-}
-
-// One lap of the working-card light. Must match --trace-duration in styles.css.
-export const TRACE_MS = 2600;
-
-// Same glyphs as the project markers in the sidebar: ▲ above normal, ▼ below.
-export const PRIO_CHIP = {
-  critical: ["▲▲ CRIT", "Critical priority"],
-  high: ["▲ HIGH", "High priority"],
-  low: ["▼ LOW", "Low priority"],
-};
-export function prioChipHTML(priority) {
-  const c = PRIO_CHIP[priority];
-  return c ? `<span class="chip chip--prio chip--prio-${priority}" title="${c[1]}">${c[0]}</span>` : "";
-}
-
-// The size chip; a card not sized yet ("", its worker sizes it) shows none.
-export function sizeChipHTML(size) {
-  return size ? `<span class="chip chip--size-${escapeHTML(size)}">${escapeHTML(size)}</span>` : "";
-}
-
-// The classes a card gets besides "card", from its priority, archive and work state.
-export function cardClasses(t, work) {
-  const classes = [];
-  if (t.priority === "high" || t.priority === "critical") classes.push("is-prio-high");
-  if (t.priority === "critical") classes.push("is-prio-critical");
-  if (t.archived_at) classes.push("is-archived");
-  if (work === "working") classes.push("is-working");
-  else if (work === "stale") classes.push("is-work-stale");
-  return classes;
-}
-
-// Whether Auto-merge is on for project `id`: then a green Testing card needs no button press.
-function projectAutoMerge(id) {
-  const p = (state.projects || []).find(x => x.id === id)
-    || (state.board && state.board.project && state.board.project.id === id ? state.board.project : null);
-  return !!(p && p.auto_merge);
-}
-
-export function cardEl(t) {
-  const div = document.createElement("article");
-  div.className = "card";
-  const work = cardWorkState(t);
-  div.classList.add(...cardClasses(t, work));
-  if (work === "working") {
-    // Shared clock: a re-rendered card picks the light up where it was.
-    div.style.setProperty("--trace-delay", `-${Date.now() % TRACE_MS}ms`);
-  }
-  div.dataset.taskId = t.id;
-  div.tabIndex = 0;
-  div.setAttribute("role", "button");
-  div.setAttribute("aria-label", `${t.id}: ${t.title}`);
-  const running = (t.running || []).length > 0;
-  const age = AGE_COLUMNS.has(t.status) && t.moved_at ? ageLabel(t.moved_at) : "";
-  div.innerHTML = `
-    <div class="card__row">
-      <span class="card__id">${t.id}</span>
-      ${prioChipHTML(t.priority)}
-      ${sizeChipHTML(t.size)}
-      ${t.assignee ? `<span class="chip chip--assignee">${escapeHTML(t.assignee)}</span>` : ""}
-      ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">${t.running.includes("review") ? "🔍 review" : "▶ agent"}</span>` : ""}
-      ${queuedChipHTML(t)}
-      ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
-      ${t.attachments > 0 ? `<span class="chip chip--images" title="${t.attachments} image${t.attachments === 1 ? "" : "s"}">\u{1F5BC} ${t.attachments}</span>` : ""}
-      ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
-      ${agentChipsHTML(t)}
-      ${workerCliChip(t.worker)}${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">\u23F1 ${elapsedShort(t.worker.started)}</span>` : ""}
-    </div>
-    <div class="card__title">${escapeHTML(t.title)}</div>
-    ${agentDetailLine(t) ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(agentDetailLine(t))}</div>` : ""}
-    ${blockedReasonLine(t) ? `<div class="card__question card__blocked" title="${escapeHTML(blockedReasonTitle(t))}">⛔ ${escapeHTML(blockedReasonLine(t))}</div>` : ""}
-    ${nextStepHTML(t, projectAutoMerge(t.project_id))}
-    ${t.external_blocker ? `<div class="card__meta"><span class="card__blocker" title="${escapeHTML(t.external_blocker)}">${escapeHTML(t.external_blocker)}</span></div>` : ""}
+// One empty column: head, list and their handlers. What changes between
+// refreshes (title, count, collapse, Recheck) is set by updateColumnHead.
+function buildColumn(col) {
+  const colEl = document.createElement("section");
+  colEl.className = "col";
+  colEl.dataset.status = col.id;
+  colEl.innerHTML = `
+    <header class="col__head">
+      <span class="col__chevron" aria-hidden="true">▾</span>
+      <span class="col__title" data-col="${escapeHTML(col.id)}" role="button" tabindex="0"></span>
+      <span class="col__count"></span>
+      <button class="col__quickadd" title="Quick add (n)" aria-label="Add">+</button>
+    </header>
+    <div class="col__list" data-status="${escapeHTML(col.id)}"></div>
   `;
-  const pr = div.querySelector(".chip--pr");
-  if (pr) {
-    pr.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const u = pr.dataset.prUrl;
-      if (u) window.open(u, "_blank", "noopener");
-    });
-    if (pr.dataset.prUrl) pr.classList.add("is-link");
-  }
-  div.addEventListener("click", () => {
-    if (state.isDragging) return;
-    emit("task:open", t.id);
+  Sortable.create(colEl.querySelector(".col__list"), {
+    group: "tasks",
+    animation: 140,
+    ghostClass: "sortable-ghost",
+    chosenClass: "sortable-chosen",
+    dragClass: "sortable-drag",
+    onStart: () => { state.isDragging = true; },
+    onEnd: handleDrop,
   });
-  onActivate(div, () => emit("task:open", t.id));
-  return div;
+  // colEl.hasTasks is set on every refresh, so the handlers never act on a stale count.
+  const toggle = () => toggleColCollapse(col.id, colEl.hasTasks);
+  colEl.querySelector(".col__head").addEventListener("click", (e) => {
+    if (e.target.closest(".col__quickadd, .col__recheck")) return;
+    toggle();  // col head click toggles collapse
+  });
+  onActivate(colEl.querySelector(".col__title"), toggle);
+  colEl.querySelector(".col__quickadd").addEventListener("click", (e) => {
+    e.stopPropagation();
+    // If the column is collapsed — expand first, then open quickadd
+    if (colEl.classList.contains("is-collapsed")) {
+      toggle();
+      setTimeout(() => openQuickAdd(col.id, colEl), 220);
+    } else {
+      openQuickAdd(col.id, colEl);
+    }
+  });
+  return colEl;
+}
+
+// Title, count, collapse state and the Blocked column's Recheck button.
+function updateColumnHead(colEl, col, count) {
+  colEl.hasTasks = count > 0;
+  const collapsed = isColEffectivelyCollapsed(col.id, count > 0);
+  colEl.classList.toggle("is-collapsed", collapsed);
+  const title = colEl.querySelector(".col__title");
+  title.textContent = col.title;
+  title.setAttribute("aria-expanded", String(!collapsed));
+  colEl.querySelector(".col__count").textContent = count;
+  let recheck = colEl.querySelector(".col__recheck");
+  if (col.id === "blocked" && count > 0) {
+    if (!recheck) {
+      recheck = document.createElement("button");
+      recheck.className = "col__recheck";
+      recheck.title = "Recheck the blocked cards: a merged PR moves its card to Done, a review stopped by a transient failure restarts now";
+      recheck.textContent = "↻ Recheck";
+      recheck.addEventListener("click", (e) => {
+        e.stopPropagation();
+        recheckBlocked(renderedProject, recheck);
+      });
+      colEl.querySelector(".col__quickadd").before(recheck);
+    }
+  } else if (recheck) {
+    recheck.remove();
+  }
+}
+
+// After a drop Sortable has already moved the card: show the new counts at once.
+export function syncColumnCounts() {
+  for (const colEl of $$("#board .col")) {
+    const n = colEl.querySelector(".col__list").children.length;
+    colEl.querySelector(".col__count").textContent = n;
+    colEl.hasTasks = n > 0;
+  }
 }
 
 // ----------------------------------------------------------- Collapsed columns
@@ -341,8 +261,11 @@ export async function handleDrop(evt) {
   try {
     await api("POST", `/api/tasks/${taskId}/move`, body);
     toast(`${taskId} → ${STATUS_TITLE[toStatus] || toStatus}`);
-    await loadBoard();
-    await loadProjects();
+    // Sortable already moved the card: no reload now, it would rebuild the board
+    // while the 140 ms drop animation runs. Show the counts, then let one
+    // debounced reload (shared with the move's own /ws event) reconcile.
+    syncColumnCounts();
+    emit("board:schedule");
   } catch (e) {
     toast(`Error: ${e.message}`, "err");
     await loadBoard();
