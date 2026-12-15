@@ -184,8 +184,9 @@ fn pr_and_ci(
     };
     let worktree = Path::new(w.worktree.as_deref().unwrap_or_default());
     let mut url = known_pr_url(&src);
-    // git and `gh pr list` run only when no PR is known yet; the first branch with a PR wins
-    if url.is_none() {
+    // git and `gh pr list` run only when no PR is known yet and the worktree is still on
+    // disk (a deleted one would fail every pass); the first branch with a PR wins
+    if url.is_none() && worktree.is_dir() {
         for b in lookup_branches(ctx, w) {
             url = resolve_pr_url(&src, Some((gh, worktree, &b)))?;
             if url.is_some() {

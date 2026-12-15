@@ -761,7 +761,7 @@ Plain JavaScript, embedded in the binary, no build step.
   database, for every read route and MCP tool. They are committed, and tests compare
   Kanbot's responses field by field (keys and types; values where deterministic). Fields
   Kanbot adds on purpose (a project's `problem`, `auto_refill`, `refill_min`, ...) are listed
-  with their reason in `ALLOW` (`src/contract_tests/mod.rs`) instead of in the recordings. A
+  with their reason in `ALLOW` (`src/contract_tests/allow.rs`) instead of in the recordings. A
   coverage test fails, naming the item, when a GET route of the OpenAPI document or a tool
   of `tools.json` has no fixture; a route that cannot have one is listed with its reason
   in `src/contract_tests/coverage.rs`. Since the OpenAPI document is a hand-kept list,

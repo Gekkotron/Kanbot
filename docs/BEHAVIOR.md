@@ -218,7 +218,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    worktree (`git -C <worktree> rev-parse --abbrev-ref HEAD`, run only when no URL is known:
    a worker may switch to a branch of its own; skipped when git fails or `HEAD` is detached),
    then, if that found no PR and it differs, for the row's `branch` (the PR may have been
-   opened there before the switch); no branch at all, no lookup. If url: `gh pr
+   opened there before the switch); no branch at all, no lookup. A worktree that is not a
+   directory on disk (deleted while its card is still tracked) gets no git call and no
+   branch lookup: no PR unless a known source has one, and no warning. If url: `gh pr
    view <url> --json number,state,statusCheckRollup` -> number, CI state. gh env: `GH_TOKEN`
    from `gh auth token --user <gh_user>` (cached per pass). On any gh error keep the last memo
    values for pr_url/pr_number/ci.
@@ -604,8 +606,15 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     `no usage in the answer` when no window can be read.
 - Release: `done|blocked|cancelled` sets `state`, `ended`.
 - Auto-release (`release_finished`, sync step 3): for each running row fetch the card;
-  `finished_state`: status `testing` -> `done` only if the card has a link `type=="pr"` with a
-  value, else stays running; `blocked`->`blocked`; `uat`/`done`/`cancelled`->`done`. Cards back
+  `finished_state`: status `testing` -> `done` if the card has a link `type=="pr"` with a
+  value; (Kanbot, T-670) without a PR it is also `done` once the worker no longer works: its
+  agent status is `idle` or `gone` (no status row counts as `gone`) and the card moved to
+  `testing` 10 min (`IDLE_TESTING_GRACE_SECS`, 600 s) ago or more. The card stays in Testing,
+  waiting for the person; only the slot is freed (`released_by` `kanban-sync`). A worker whose
+  agent is `working`, `question`, `approval` or `unknown`, or inside the grace period, keeps
+  its slot. Moving the card back to `analyst`/`in_progress` re-opens the row (below), and the
+  worktree is untouched meanwhile: cleanup (A.1.7) waits on a card that is not final.
+  Otherwise `testing` stays running; `blocked`->`blocked`; `uat`/`done`/`cancelled`->`done`. Cards back
   in approved/backlog are released as `cancelled` by the dispatcher (A.1.8). Card fetch failure
   keeps the row. The update sets `state, released_by:"kanban-sync", ended:now` after re-reading
   inside the transaction.
@@ -2478,7 +2487,9 @@ kept as is) and returns the path.
   in this order. Each `fix` starts with the built-in mechanism that should have cleared it
   (`should have been ...`), so the bug is easy to file. Each `what` names at most 10 cards,
   then `and N more`.
-  - `worker-slot-held`: `workers` rows in `running` whose card is done, uat or cancelled; they
+  - `worker-slot-held`: `workers` rows in `running` whose card is done, uat or cancelled, or
+    (T-670) is in testing without a `pr` link while its agent is idle or gone (no status row)
+    and the card moved there more than 12 min ago (the 10 min grace of A.1.6 plus 2 min); they
     count in the caps (A.1.6). Mechanism: the sync's auto-release (`release_finished`).
   - `review-job-gone`: `command_jobs` rows in `running` with no pid, or whose
     `ps -o lstart= -p <pid>` no longer equals `proc_start`. Mechanism: the review queue's
@@ -2861,7 +2872,8 @@ Modules under `/static/js/`, entry `main.js`; Sortable stays a global script bef
    `dictation.js`: pure dictation helpers (support check, title split, insert at the caret,
    transcript, language, messages); `mic.js`: the mic buttons and Settings › Dictation.
 10. `project-modal.js`: project create/edit, source wizard (plan candidates, tabs), connect, folder
-    picker.
+    picker; `project-form.js`: its pure helpers (form checks, the create-time settings patch, the
+    id slug, source and import texts).
 11. `settings.js`: settings modal, agent limits, autopilot status and Run now, snapshot, profile,
     theme toggle. `update.js`: Settings › Update (arm, start, watch) and its pure helpers.
     `phone.js`: Settings › Phone access (switch, QR code, Disconnect phones) and its pure helpers.

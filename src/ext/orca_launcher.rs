@@ -15,9 +15,39 @@ use std::time::Duration;
 
 use super::launcher::{Agent, Created, Inventory, Launcher};
 use super::orca::Orca;
-use super::orca_errors::{is_unreachable, not_launched};
+use super::orca_errors::{is_timeout, is_unreachable, not_launched, operation_id};
 use super::orca_parse::inventory;
+use super::se_agent::is_live;
 use crate::domain::provider::Provider;
+
+impl Orca<'_> {
+    /// The one live `provider` agent of `worktree` that was not there before the launch (`known`
+    /// holds the ids then listed; Orca has no tab label to find it by, and a terminal agent
+    /// has no id until it reports). `None` when there is none, several, or the list fails.
+    fn started_since(
+        &self,
+        worktree: &str,
+        provider: Provider,
+        known: &[String],
+    ) -> Option<Created> {
+        let now = self.agent_list(worktree).ok()??;
+        let mut new = now.iter().filter(|a| {
+            a.agent.provider_key.as_deref() == Some(provider.as_str())
+                && is_live(&a.agent)
+                && a.agent
+                    .stable_target_id
+                    .as_ref()
+                    .is_none_or(|id| !known.contains(id))
+        });
+        match (new.next(), new.next()) {
+            (Some(one), None) => Some(Created {
+                path: None,
+                target: one.agent.stable_target_id.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
 
 impl Launcher for Orca<'_> {
     fn name(&self) -> &'static str {
@@ -84,7 +114,28 @@ impl Launcher for Orca<'_> {
             self.terminals_close(&format!("path:{worktree}"))
                 .map_err(not_launched)?;
         }
-        self.agent_launch(worktree, provider, model, label, prompt)
+        let known: Vec<_> = listed
+            .iter()
+            .filter_map(|a| a.agent.stable_target_id.clone())
+            .collect();
+        let error = match self.agent_launch(worktree, provider, model, label, prompt, None) {
+            Ok(made) => return Ok(made),
+            Err(e) if is_timeout(&e) => e,
+            Err(e) => return Err(e),
+        };
+        // The reply was lost: the agent may run. Orca names a launch in its error, and
+        // `--retry-launch` replays it without starting another.
+        if let Some(op) = operation_id(&error) {
+            match self.agent_launch(worktree, provider, model, label, prompt, Some(op)) {
+                Ok(made) => return Ok(made),
+                Err(e) => tracing::warn!("dispatch: {label}: launch replay failed: {e}"),
+            }
+        } else if let Some(made) = self.started_since(worktree, provider, &known) {
+            // Kanbot killed the call, so Orca's error names nothing to replay.
+            tracing::warn!("dispatch: {label}: launch reply lost but a new agent runs; using it");
+            return Ok(made);
+        }
+        Err(error)
     }
 
     /// Nothing to do: Orca keeps a worktree registered until it is removed.
