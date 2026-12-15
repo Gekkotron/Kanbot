@@ -1866,6 +1866,12 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
     calls; longer, missing or the third 429 -> limit, reason `rate limited, retry in <s> s`
     (`s` rounded up), else `rate limited, <first x-ratelimit-reset-* header as name: value>`,
     else `rate limited`.
+  - 400 whose body has `error.code == "json_validate_failed"` (Groq: the model wrote no valid
+    JSON in `json_object` mode; T-674): when `error.failed_generation` holds a JSON object, it
+    is the answer, read as a `content`. Otherwise call again at once (no sleep), at most 3
+    calls; the third such 400 -> network error `<Name>: no valid JSON from the model after 3
+    tries (json_validate_failed)`, so the review is retried by A.2.8 instead of blocking on an
+    unreadable verdict.
   - 5xx, no HTTP status, a curl failure (stderr tail 200 chars, else `<Name>: curl failed`):
     network error. Any other status: `is_error` answer `HTTP <code>: <message>`.
 - Failures of a non-Claude agent, in `kanbot review` (a Claude reviewer keeps A.2.3/A.2.4; its
@@ -1876,8 +1882,8 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   - Rejected -> Block `review: <Name> rejected the request: <why>` (`<why>` is `HTTP 401`,
     `HTTP 403`, `no API key: set it in Settings or <GROQ_API_KEY|NVIDIA_API_KEY>` or `the API key
     has spaces, quotes or control characters: set it again in Settings`). Not retried.
-  - Network (5xx, curl failure, no HTTP status) -> Block `review: network error: <text>`,
-    whatever the text, retried by A.2.8.
+  - Network (5xx, curl failure, no HTTP status, three `json_validate_failed`) -> Block
+    `review: network error: <text>`, whatever the text, retried by A.2.8.
   - Limit or too large, as a reviewer: see the fallback. A non-Claude fixer's limit: comment
     `review: <Name> usage limit reached, click Review & merge to retry`, exit 75 (not counted).
     A reviewer that fails with `is_error` and a usage-limit text counts as a limit too.
