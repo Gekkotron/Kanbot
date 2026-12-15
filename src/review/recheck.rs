@@ -56,10 +56,11 @@ impl ReviewService {
                 settings::current(c)?.automation_paused,
             ))
         })?;
+        // Every card here is of `project_id`: they read as its account.
         let gh = Gh::new(
             &*self.cmd,
             self.cfg.path_appended(),
-            self.cfg.gh_user.clone(),
+            self.account(project_id),
         );
         let mut out = Vec::new();
         for listed in cards {
@@ -119,7 +120,7 @@ impl ReviewService {
         let Some(url) = pr_url_for(task) else {
             return PrSays::Nothing(None);
         };
-        if self.cfg.gh_user.is_none() {
+        if gh.user().is_none() {
             return PrSays::Nothing(Some(format!("{NO_GH_USER}: the PR was not read")));
         }
         match gh.pr_state(&url) {
@@ -181,7 +182,7 @@ Review & merge to try again"
                     },
                 ));
             }
-            let why = if self.cfg.gh_user.is_none() {
+            let why = if self.card_account(id).is_none() {
                 NO_GH_USER
             } else {
                 "no PR, or the card left Blocked"

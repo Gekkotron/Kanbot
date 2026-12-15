@@ -175,6 +175,16 @@ async fn projects_show_the_autopilot_problem() {
         body["projects"][0]["problem"],
         "set KANBAN_GH_USER to the GitHub account the workers push as"
     );
+    // the project's own account is enough (B.1.9)
+    h.req(
+        "PATCH",
+        "/api/projects/default",
+        Some(json!({"gh_user": "alt"})),
+    )
+    .await;
+    let (_, body) = h.get("/api/projects").await;
+    assert_eq!(body["projects"][0]["gh_user"], "alt");
+    assert!(body["projects"][0].get("problem").is_none(), "{body}");
     // after a dispatcher run that read super.engineering and did not find the repo
     enable(&h).await;
     fake.on("/fake/bin/se agents list", CmdOutput::ok("{}"));

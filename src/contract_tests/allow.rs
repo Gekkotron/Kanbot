@@ -21,6 +21,9 @@ const AUTO_AGENTS: &str = "Kanbot can let the usage forecast set the number of a
 /// T-546: a project can top its Approved column up from agent-ready Backlog cards.
 const REFILL: &str = "Kanbot projects carry the auto-refill switch and its minimum (A.1.8)";
 const LAUNCHER: &str = "Kanbot projects carry the launcher that starts their workers (B.1.9)";
+/// T-699: a project may push and review as its own GitHub account.
+const GH_USER: &str =
+    "Kanbot projects carry their own GitHub account, null for the default (B.1.9)";
 
 /// The Python note named its LLM main agent; Kanbot's workers come from the autopilot.
 const STATS_NOTE: &str = "the worker note names the autopilot instead of kanban-main";
@@ -155,6 +158,31 @@ pub(crate) const ALLOW: &[Allow] = &[
         fixture: "mcp/01-projects.json",
         path: "$.response.data.projects[*].launcher",
         reason: LAUNCHER,
+    },
+    Allow {
+        fixture: "rest/board.json",
+        path: "$.body.project.gh_user",
+        reason: GH_USER,
+    },
+    Allow {
+        fixture: "rest/board-alpha.json",
+        path: "$.body.project.gh_user",
+        reason: GH_USER,
+    },
+    Allow {
+        fixture: "rest/projects.json",
+        path: "$.body.projects[*].gh_user",
+        reason: GH_USER,
+    },
+    Allow {
+        fixture: "rest/projects-archived.json",
+        path: "$.body.projects[*].gh_user",
+        reason: GH_USER,
+    },
+    Allow {
+        fixture: "mcp/01-projects.json",
+        path: "$.response.data.projects[*].gh_user",
+        reason: GH_USER,
     },
     Allow {
         fixture: "rest/projects.json",

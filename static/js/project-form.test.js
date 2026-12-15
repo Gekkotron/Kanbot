@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  projIdSlug, parseMaxWorkers, parseRefillMin, validateProjForm, createExtraPatch, sourceLabel,
+  projIdSlug, parseMaxWorkers, parseRefillMin, parseGhUser, validateProjForm, createExtraPatch, sourceLabel,
   localImportText, planNewText, defaultWorkerCap,
 } from "./project-form.js";
 
@@ -131,4 +131,20 @@ test("the worker-limit default is auto_agents_max while auto agents are on", () 
   assert.equal(defaultWorkerCap({ max_workers_per_project: 2, auto_agents: true, auto_agents_max: 8 }), 8);
   assert.equal(defaultWorkerCap({ max_workers_per_project: 2, auto_agents: false, auto_agents_max: 8 }), 2);
   assert.equal(defaultWorkerCap({ max_workers_per_project: 3 }), 3);
+});
+
+test("the GitHub account is a login or empty for the board's default", () => {
+  assert.deepEqual(parseGhUser(""), { value: "" });
+  assert.deepEqual(parseGhUser("  alt-bot "), { value: "alt-bot" });
+  assert.deepEqual(parseGhUser(undefined), { value: "" });
+  for (const bad of ["a b", "-x", "x-", "a--b", "$(id)", "x".repeat(40)]) {
+    assert.ok(parseGhUser(bad).error, bad);
+  }
+});
+
+test("a new project sends its GitHub account only when one is given", () => {
+  const off = { on: false, min: 5 };
+  assert.equal(createExtraPatch(null, "normal", off, "se", ""), null);
+  assert.deepEqual(createExtraPatch(null, "normal", off, "se", "alt"),
+    { priority: "normal", gh_user: "alt" });
 });

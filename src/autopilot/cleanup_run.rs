@@ -221,6 +221,9 @@ pub fn cleanup_released(
         let items = items
             .entry(kind)
             .or_insert_with(|| app.inventory(WORKTREE_TIMEOUT).map(|inv| inv.items));
+        // The card's GitHub calls go as its project's account.
+        let card_gh = ctx.gh_for(gh, &w.project_id);
+        let gh = &card_gh;
         let counted = (card.status == "done")
             .then(|| with_git_counts(ctx, gh, &w, &card, (&wt, repo), items))
             .flatten();

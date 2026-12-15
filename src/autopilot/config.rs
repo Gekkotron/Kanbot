@@ -123,6 +123,12 @@ impl AutopilotConfig {
         }
     }
 
+    /// The GitHub account of a project whose own is `project` (docs/BEHAVIOR.md, B.1.9):
+    /// that one, else `KANBAN_GH_USER`.
+    pub fn gh_user_for(&self, project: Option<&str>) -> Option<String> {
+        crate::domain::gh_account::effective(project, self.gh_user.as_deref())
+    }
+
     /// `PATH` for the tools the autopilot starts.
     pub fn tool_path(&self) -> String {
         tool_path(&self.se_bin)

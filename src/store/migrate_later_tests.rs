@@ -20,6 +20,7 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
              ALTER TABLE workers DROP COLUMN provider;
              ALTER TABLE projects DROP COLUMN auto_refill;
              ALTER TABLE projects DROP COLUMN refill_min;
+             ALTER TABLE projects DROP COLUMN gh_user;
              ALTER TABLE command_runs DROP COLUMN last_reviewer;
              INSERT INTO tasks (id, title, created_at, moved_at)
                VALUES ('T-001', 't', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00');
@@ -35,8 +36,8 @@ fn a_v14_database_from_an_older_kanbot_gains_the_later_columns() {
     assert!(cols(&store, "command_runs").contains("last_reviewer"));
     let p = store.read(|c| crate::store::projects::get_required(c, "default"));
     assert_eq!(
-        p.map(|p| (p.auto_refill, p.refill_min)).unwrap(),
-        (false, 5)
+        p.map(|p| (p.auto_refill, p.refill_min, p.gh_user)).unwrap(),
+        (false, 5, None)
     );
     let (q_key, version): (String, i64) = store
         .read(|c| {

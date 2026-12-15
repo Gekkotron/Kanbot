@@ -208,7 +208,7 @@ pub fn write(
         git_email: cfg.git_email.as_deref(),
         coauthor: cfg.coauthor.as_deref(),
         provider,
-        gh_user: cfg.gh_user.as_deref(),
+        gh_user: project.gh_user.as_deref(),
         comments: &comments,
     });
     let dir = cfg.data_dir.join("briefs");

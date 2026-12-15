@@ -25,6 +25,31 @@ fn spawn_env(fx: &Fx, n: usize) -> Vec<(String, String)> {
 }
 
 #[test]
+fn a_project_with_its_own_account_runs_its_review_as_that_account() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    fx.store
+        .write(|tx| {
+            crate::store::projects::update(
+                tx,
+                "default",
+                &crate::store::projects::ProjectPatch {
+                    gh_user: Some("alt".into()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    fx.fake.on("ps -o lstart= -p 4000", CmdOutput::ok(STARTED));
+    assert_eq!(fx.submit("T-1"), Submitted::Started);
+    let env = spawn_env(&fx, 0);
+    assert!(
+        env.contains(&("KANBAN_GH_USER".into(), "alt".into())),
+        "{env:?}"
+    );
+}
+
+#[test]
 fn a_free_slot_starts_the_job_in_its_own_process() {
     let mut fx = Fx::new();
     fx.card("T-1");
@@ -34,6 +59,10 @@ fn a_free_slot_starts_the_job_in_its_own_process() {
     let env = spawn_env(&fx, 0);
     assert!(env.contains(&("KANBAN_URL".into(), "http://board.test".into())));
     assert!(env.contains(&("LANG".into(), "en_US.UTF-8".into())));
+    assert!(
+        env.iter().all(|(k, _)| k != "KANBAN_GH_USER"),
+        "the run keeps the board's account"
+    );
     let row = fx
         .store
         .read(|c| command_ops::get_job(c, REVIEW_KEY, "T-1"))

@@ -134,7 +134,7 @@ pub fn lookup(
                  next try in 1 h: {e}",
                 w.task_id
             );
-            let user = ctx.cfg.gh_user.as_deref();
+            let user = gh.user();
             ctx.store
                 .write(|tx| record_denial(tx, &w.task_id, now, user, &e, SYNC_ACTOR))
                 .map_err(es)?;

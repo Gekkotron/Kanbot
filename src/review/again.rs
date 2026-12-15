@@ -240,7 +240,7 @@ impl ReviewService {
         if known.is_some() && !due {
             return Ok(false);
         }
-        let gh = self.gh();
+        let gh = self.gh_for_card(&self.gh(), id);
         if let Err(e) = gh.review_token() {
             tracing::warn!("review again: no gh client: {e}");
             return Ok(false);

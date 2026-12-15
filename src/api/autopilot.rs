@@ -85,9 +85,7 @@ pub async fn start_task(
             let project = st
                 .store
                 .read(|c| projects::get_required(c, &task.project_id))?;
-            if let Some(problem) =
-                runner.problem_for(&project.id, project.path.as_deref(), &project.launcher)
-            {
+            if let Some(problem) = runner.problem_for(&project) {
                 return Err(conflict(format!(
                     "its project cannot start workers: {problem}"
                 )));

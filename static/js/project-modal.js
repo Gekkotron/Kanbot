@@ -4,7 +4,7 @@ import { catchUpBoard, loadBoard } from "./board.js";
 import { $, $$, api, toast, httpErrorMessage, trapFocus, releaseFocus } from "./core.js";
 import { loadPlanCandidates, resetSelection, selectedFiles } from "./plan-candidates.js";
 import {
-  createExtraPatch, defaultWorkerCap, localImportText, planNewText, projIdSlug, sourceLabel,
+  createExtraPatch, defaultWorkerCap, localImportText, parseGhUser, planNewText, projIdSlug, sourceLabel,
   validateProjForm,
 } from "./project-form.js";
 import { navigateTo } from "./router.js";
@@ -75,6 +75,7 @@ export function openNewProj() {
   setRefillFields(false, 5);
   $("#p-priority").value = "normal";
   $("#p-launcher").value = "se";
+  $("#p-gh-user").value = "";
   $("#proj-modal-title").textContent = "New project";
   $("#btn-create-proj").textContent = "Create";
   $("#p-name").value = "";
@@ -105,6 +106,7 @@ export function openEditProj(p) {
   setRefillFields(p.auto_refill, p.refill_min);
   $("#p-priority").value = p.priority || "normal";
   $("#p-launcher").value = p.launcher || "se";
+  $("#p-gh-user").value = p.gh_user || "";
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === p.color));
   resetSourceWizard();
   showCurrentSource(p.id);
@@ -155,6 +157,13 @@ export async function saveProj() {
   const priority = $("#p-priority").value;
   const refill = { on: $("#p-auto-refill").checked, min: check.refillMin };
   const launcher = $("#p-launcher").value;
+  const gh = parseGhUser($("#p-gh-user").value);
+  if (gh.error) {
+    toast(gh.error, "err");
+    $("#p-gh-user").focus();
+    return;
+  }
+  const ghUser = gh.value;
 
   // Save base project (create or edit)
   let savedId = editingProjId;
@@ -163,7 +172,7 @@ export async function saveProj() {
       await api("PATCH", `/api/projects/${editingProjId}`, {
         name, color, icon, path, max_workers: maxWorkers, priority,
         description, goal, auto_refill: refill.on, refill_min: refill.min,
-        launcher,
+        launcher, gh_user: ghUser,
       });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
@@ -177,7 +186,7 @@ export async function saveProj() {
       toast(`Error: ${e.message}`, "err");
       return;
     }
-    const extra = createExtraPatch(maxWorkers, priority, refill, launcher);
+    const extra = createExtraPatch(maxWorkers, priority, refill, launcher, ghUser);
     if (extra) {
       try {
         await api("PATCH", `/api/projects/${id}`, extra);

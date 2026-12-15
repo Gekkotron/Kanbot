@@ -92,7 +92,7 @@ impl ReviewService {
                 "a review is already queued or running for this card".into(),
             ));
         }
-        if self.cfg.gh_user.is_none() {
+        if self.account_of(conn, &task.project_id).is_none() {
             return Ok(Some(NO_GH_USER.into()));
         }
         if req.mode == Mode::Fix && worker_alive(conn, &task.id)? {

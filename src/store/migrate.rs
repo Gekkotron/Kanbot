@@ -170,6 +170,8 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     add_column(&tx, "projects", "refill_min", "INTEGER NOT NULL DEFAULT 5")?;
     // Kanbot: which launcher starts the project's workers (`se` or `orca`); older rows are `se`.
     add_column(&tx, "projects", "launcher", "TEXT NOT NULL DEFAULT 'se'")?;
+    // Kanbot: the project's GitHub account; NULL (older rows) uses KANBAN_GH_USER.
+    add_column(&tx, "projects", "gh_user", "TEXT")?;
     // Kanbot: indexes for the statistics page, so it reads only the rows it counts.
     tx.execute_batch(STATS_INDEXES)?;
     bump(&tx, 14)?;

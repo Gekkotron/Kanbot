@@ -3,6 +3,7 @@
 //! CI sweep for cards whose worker never reported a status (the cards it does not start a
 //! review for go to [`super::waiting`]).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -74,7 +75,7 @@ impl ReviewService {
                 "a review is already queued or running for this card".into(),
             ));
         }
-        if self.cfg.gh_user.is_none() {
+        if self.account_of(conn, &task.project_id).is_none() {
             return Ok(Some(NO_GH_USER.into()));
         }
         Ok(None)
@@ -96,7 +97,7 @@ impl ReviewService {
         if task.status != "testing" || task.archived_at.is_some() || !has_pr {
             return Ok(false);
         }
-        if !auto_merge || paused || self.cfg.gh_user.is_none() {
+        if !auto_merge || paused || self.account_of(conn, &task.project_id).is_none() {
             return Ok(false);
         }
         Ok(command_ops::last_fired(conn, AUTO_KEY, &task.id, &task.moved_at)?.is_none())
@@ -330,17 +331,35 @@ impl ReviewService {
         if cands.is_empty() {
             return Vec::new();
         }
-        let mut urls: Vec<String> = cands.iter().map(|(_, u)| u.clone()).collect();
-        urls.sort();
-        urls.dedup();
-        let gh = self.gh();
-        let reads = self.github_ci(&gh, &urls);
+        // Each card's PR is read as its project's account, each account's token once.
+        let base = self.gh();
+        let cands: Vec<(String, String, Gh)> = cands
+            .into_iter()
+            .map(|(id, url)| {
+                let gh = self.gh_for_card(&base, &id);
+                (id, url, gh)
+            })
+            .collect();
+        let mut by_account: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
+        for (_, url, gh) in &cands {
+            let urls = by_account.entry(gh.user().map(String::from)).or_default();
+            if !urls.contains(url) {
+                urls.push(url.clone());
+            }
+        }
+        let mut reads = Vec::new();
+        for (account, urls) in &by_account {
+            let gh = base.as_user(account.as_deref());
+            for (url, state, checks) in self.github_ci(&gh, urls) {
+                reads.push((account.clone(), url, state, checks));
+            }
+        }
         let mut started = Vec::new();
-        for (id, url) in cands {
+        for (id, url, gh) in cands {
             let (state, checks) = reads
                 .iter()
-                .find(|(u, _, _)| *u == url)
-                .map_or((UNREAD, &[][..]), |(_, s, c)| (*s, &c[..]));
+                .find(|(a, u, _, _)| a.as_deref() == gh.user() && *u == url)
+                .map_or((UNREAD, &[][..]), |(_, _, s, c)| (*s, &c[..]));
             self.forget_red_base(&id, state);
             if self.maybe_auto_review(&id, Some((&url, state)))
                 || self.watch_pr(&gh, &id, &url, state, checks, now)

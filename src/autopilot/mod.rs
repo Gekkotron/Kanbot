@@ -168,6 +168,19 @@ impl Ctx {
         Gh::new(&*self.cmd, self.cfg.tool_path(), self.cfg.gh_user.clone())
     }
 
+    /// `gh` acting as board project `project_id`'s own GitHub account when it set one
+    /// (docs/BEHAVIOR.md, B.1.9), else as `gh` does; the token cache stays shared.
+    pub fn gh_for<'g>(&self, gh: &Gh<'g>, project_id: &str) -> Gh<'g> {
+        let own = self
+            .store
+            .read(|c| projects::gh_user_of(c, project_id))
+            .unwrap_or_else(|e| {
+                tracing::warn!("autopilot: GitHub account of {project_id} unreadable: {e}");
+                None
+            });
+        gh.as_user(own.as_deref())
+    }
+
     pub fn publish(&self, msg: Value) {
         self.hub.publish(msg);
     }
@@ -229,6 +242,8 @@ pub fn basename(p: &str) -> String {
         .to_string()
 }
 
+#[cfg(test)]
+mod gh_account_tests;
 #[cfg(test)]
 mod lifecycle;
 #[cfg(test)]
