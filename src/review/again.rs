@@ -229,7 +229,10 @@ impl ReviewService {
             }
             .unwrap_or(settings::review_settings(c)?.reviewer))
         })?;
-        let usage_reset = self.usage.limit_reset(reviewer);
+        // The run's comment does not carry the CLI's text, so only a reading that shows the
+        // limit is the window's (a spent Gemini day) waits for its reset: a 429 or an overload
+        // with quota left waits the back-off.
+        let usage_reset = self.usage.limit_reset(reviewer).filter(|r| r.confirmed);
         let is_due = |k: u32| match (capped, ended_at) {
             (true, _) => ended_at.is_some_and(|t| (now - t).num_seconds() >= again_delay_secs(k)),
             (false, Some(t)) => now >= next_try_at(class, k, t, usage_reset),

@@ -57,7 +57,7 @@ fn a_day_window_reset_hours_away_is_waited_for() {
     let class = Class::UsageLimit { resets_at: None };
     let reset = t0() + TimeDelta::hours(20);
     assert_eq!(
-        next_try_at(class, 1, t0(), Some(UsageReset::day(reset))),
+        next_try_at(class, 1, t0(), Some(UsageReset::day(reset, true))),
         reset + TimeDelta::minutes(2)
     );
 }
@@ -67,9 +67,52 @@ fn a_reset_of_the_next_day_window_is_ignored() {
     let class = Class::UsageLimit { resets_at: None };
     let next_day = t0() + TimeDelta::hours(25);
     assert_eq!(
-        next_try_at(class, 1, t0(), Some(UsageReset::day(next_day))),
+        next_try_at(class, 1, t0(), Some(UsageReset::day(next_day, true))),
         t0() + TimeDelta::minutes(5)
     );
+}
+
+const PER_MINUTE: &str =
+    "RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'requests per minute'";
+const DAILY: &str = "You have exhausted your daily quota on this model.";
+
+#[test]
+fn a_day_reset_with_quota_left_is_kept_only_for_a_daily_quota_text() {
+    // The day window resets in 20 h but the reading shows quota left: a per-minute limit or
+    // an overload is not the day's quota, so it does not wait for the day reset.
+    let left = UsageReset::day(t0() + TimeDelta::hours(20), false);
+    for text in [PER_MINUTE, "429", "MODEL_CAPACITY_EXHAUSTED", ""] {
+        assert_eq!(left.for_failure(text), None, "{text}");
+    }
+    // The failure itself names the day's quota: the reset holds, whatever the reading.
+    assert_eq!(left.for_failure(DAILY), Some(left));
+    assert_eq!(left.for_failure("reason: QUOTA_EXHAUSTED"), Some(left));
+}
+
+#[test]
+fn a_spent_day_and_a_five_hour_reset_are_kept_for_any_failure() {
+    let spent = UsageReset::day(t0() + TimeDelta::hours(20), true);
+    assert_eq!(spent.for_failure(PER_MINUTE), Some(spent));
+    // The 5-hour window keeps its behaviour from before T-736.
+    let five = UsageReset::five_hour(t0() + TimeDelta::hours(3));
+    assert_eq!(five.for_failure("429"), Some(five));
+}
+
+#[test]
+fn a_gemini_per_minute_limit_with_quota_left_retries_on_the_back_off() {
+    let class = Class::UsageLimit { resets_at: None };
+    let left = UsageReset::day(t0() + TimeDelta::hours(20), false);
+    assert_eq!(
+        next_try_at(class, 1, t0(), left.for_failure(PER_MINUTE)),
+        t0() + TimeDelta::minutes(5)
+    );
+}
+
+#[test]
+fn a_day_counts_as_spent_from_95_percent() {
+    assert!(!day_spent(94.9));
+    assert!(day_spent(95.0));
+    assert!(day_spent(100.0));
 }
 
 #[test]

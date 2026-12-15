@@ -251,7 +251,10 @@ fn recover_one(
         Some(row) => row,
         None => {
             let failed_at = parse_iso(&block.ts).unwrap_or(now);
-            let reset = ctx.usage.limit_reset(provider);
+            let reset = ctx
+                .usage
+                .limit_reset(provider)
+                .and_then(|r| r.for_failure(text));
             ctx.store
                 .write(|tx| {
                     // A new block shortly after the last try continues that episode.

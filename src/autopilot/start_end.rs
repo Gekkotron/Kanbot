@@ -133,7 +133,10 @@ fn note_wait(
     // The start runs on the worker setting's CLI: its usage limit is the one that lifts.
     let provider =
         crate::store::settings::worker_settings(tx).map_or(Provider::Claude, |w| w.provider);
-    let reset = ctx.usage.limit_reset(provider);
+    let reset = ctx
+        .usage
+        .limit_reset(provider)
+        .and_then(|r| r.for_failure(error));
     recovery::failed(
         tx,
         card_id,

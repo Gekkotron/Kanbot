@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::domain::provider::Provider;
-use crate::domain::retry::UsageReset;
+use crate::domain::retry::{UsageReset, day_spent};
 use crate::domain::review_settings::ReviewSettings;
 use crate::domain::settings::Settings;
 use crate::domain::worker_settings::WorkerSettings;
@@ -51,13 +51,19 @@ impl UsageGates {
     }
 
     /// When a usage limit of `p` lifts, from its last reading: the 5-hour window's reset,
-    /// the day window's for Gemini. `None` when unknown.
+    /// the day window's for Gemini (confirmed only when the reading shows the day spent; see
+    /// [`UsageReset::for_failure`]). `None` when unknown.
     pub fn limit_reset(&self, p: Provider) -> Option<UsageReset> {
-        let (at, reset): (_, fn(_) -> _) = match p {
-            Provider::Gemini => (self.gemini.day_resets_at(), UsageReset::day),
-            _ => (self.get(p).five_hour_resets_at(), UsageReset::five_hour),
-        };
-        Some(reset(DateTime::from_timestamp(at?, 0)?))
+        let at = |t| DateTime::from_timestamp(t, 0);
+        match p {
+            Provider::Gemini => {
+                let day = self.gemini.day_window()?;
+                Some(UsageReset::day(at(day.resets_at)?, day_spent(day.pct)))
+            }
+            _ => Some(UsageReset::five_hour(at(self
+                .get(p)
+                .five_hour_resets_at()?)?)),
+        }
     }
 
     /// The CLIs worth reading now: the worker agent first, then the reviewer and the fixer

@@ -36,12 +36,24 @@ pub const USAGE_WINDOW_SECS: i64 = 5 * 3600;
 /// The length of Gemini's daily usage window.
 pub const USAGE_DAY_WINDOW_SECS: i64 = 24 * 3600;
 
+/// A day window used this much (percent) is spent: Gemini's day quota is gone, so a usage
+/// limit is that quota's and waits for the day reset.
+pub const DAY_SPENT_PCT: f64 = 95.0;
+
+/// Whether a day window used `pct` percent is spent ([`DAY_SPENT_PCT`]).
+pub fn day_spent(pct: f64) -> bool {
+    pct >= DAY_SPENT_PCT
+}
+
 /// When the board last read that a usage limit lifts, and the length of the window that
 /// reset ends: a reset more than one window after a failure is of a later window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageReset {
     pub at: DateTime<Utc>,
     pub window_secs: i64,
+    /// Whether the reading alone says a usage limit is this window's: always for the 5-hour
+    /// window, for the day window only when the day is spent ([`day_spent`]).
+    pub confirmed: bool,
 }
 
 impl UsageReset {
@@ -50,16 +62,32 @@ impl UsageReset {
         UsageReset {
             at,
             window_secs: USAGE_WINDOW_SECS,
+            confirmed: true,
         }
     }
 
-    /// The reset of a day window (Gemini).
-    pub fn day(at: DateTime<Utc>) -> Self {
+    /// The reset of a day window (Gemini); `spent`: the reading shows the day used up.
+    pub fn day(at: DateTime<Utc>, spent: bool) -> Self {
         UsageReset {
             at,
             window_secs: USAGE_DAY_WINDOW_SECS,
+            confirmed: spent,
         }
     }
+
+    /// The reset a usage limit failing with `text` waits for. A day reset with quota left
+    /// counts only when the text names the daily quota: a per-minute 429 or an overload of
+    /// a Gemini CLI with quota left lifts within minutes, so it waits only the back-off.
+    pub fn for_failure(self, text: &str) -> Option<Self> {
+        (self.confirmed || names_daily_quota(text)).then_some(self)
+    }
+}
+
+/// Whether a failure text says the day's quota is used up (Gemini CLI: `You have exhausted
+/// your daily quota`, `QUOTA_EXHAUSTED`).
+pub fn names_daily_quota(text: &str) -> bool {
+    let low = text.to_lowercase();
+    low.contains("exhausted your daily quota") || low.contains("quota_exhausted")
 }
 
 /// A card still failing this long after its last noted try gets a "still failing" comment.

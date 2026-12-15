@@ -160,7 +160,7 @@ fn recover_one(
                         failure,
                         &error_line(error),
                         failed_at,
-                        reset,
+                        reset.and_then(|r| r.for_failure(error)),
                         AUTOPILOT_ACTOR,
                     )
                 })

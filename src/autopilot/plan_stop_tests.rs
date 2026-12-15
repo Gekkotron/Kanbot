@@ -232,6 +232,35 @@ fn a_rate_limit_stop_uses_the_plain_back_off() {
     );
 }
 
+const GEMINI_PER_MINUTE: &str =
+    "Quota exceeded for quota metric 'Gemini 2.5 Pro Requests' and limit 'per minute'";
+const GEMINI_DAILY: &str = "You have exhausted your daily quota on this model.";
+
+/// A Gemini worker stopped on `line` while its day window resets in 20 h, with quota left.
+fn gemini_stop(line: &str) -> Snapshot {
+    let mut s = stopped(line);
+    let reset = parse_iso(T0).unwrap() + chrono::TimeDelta::hours(20);
+    s.usage.reset = Some(UsageReset::day(reset, false));
+    s
+}
+
+#[test]
+fn a_gemini_per_minute_stop_with_quota_left_uses_the_back_off() {
+    // No 429 to bind, so it is kind usage_limit; the day has quota left, so not the day reset.
+    let (mut s, mut m) = (gemini_stop(GEMINI_PER_MINUTE), memo());
+    assert!(pass(&mut s, &mut m, T0).send.is_none());
+    let ep = s.stop_episode.as_ref().unwrap();
+    assert_eq!(ep.next_at.as_deref(), Some(at(300).as_str()));
+}
+
+#[test]
+fn a_gemini_daily_quota_stop_waits_for_the_day_reset() {
+    let (mut s, mut m) = (gemini_stop(GEMINI_DAILY), memo());
+    assert!(pass(&mut s, &mut m, T0).send.is_none());
+    let ep = s.stop_episode.as_ref().unwrap();
+    assert_eq!(ep.next_at.as_deref(), Some(at(20 * 3600 + 120).as_str()));
+}
+
 #[test]
 fn a_block_resume_goes_first_and_leaves_the_episode_alone() {
     let mut s = stopped(CONN);

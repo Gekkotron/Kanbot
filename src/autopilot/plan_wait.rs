@@ -167,9 +167,14 @@ fn plan_stop(
         .filter(|e| !ran || within_gap(snap.stop_tried_at.as_deref(), e, at));
     let fresh = ran || same.is_none_or(|e| e.next_at.is_none());
     // A 429 rate limit lifts within minutes: the plain back-off, not the board's 5-hour reset
-    // (a reset named in the line still counts) nor the usage hold.
+    // (a reset named in the line still counts) nor the usage hold. A Gemini day reset with
+    // quota left counts only for a line naming the daily quota.
     let rate = f.kind == "rate_limit";
-    let reset = snap.usage.reset.filter(|_| !rate);
+    let reset = snap
+        .usage
+        .reset
+        .filter(|_| !rate)
+        .and_then(|r| r.for_failure(line));
     let mut ep = same.cloned().unwrap_or_else(|| new_episode(snap, now));
     let next = if fresh {
         let next = next_try(reset, same.is_some(), &mut ep, line, class, at, acts);
