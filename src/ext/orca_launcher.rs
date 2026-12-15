@@ -9,8 +9,8 @@
 //!   [`Launcher::launch`] first closes the terminal of each terminal agent of the worker's
 //!   CLI listed there, so two workers never share it. Only those panes: a person's shells,
 //!   dev servers and other agents in the worktree keep running, unless an old agent's pane
-//!   matches no listed terminal while others run, or its tab is pinned; then every terminal
-//!   of the worktree is closed. The relay, which also gets `false`, kills nothing and tries again on
+//!   matches no listed terminal while others run, Orca cut the terminal list short, or its
+//!   tab is pinned; then every terminal of the worktree is closed. The relay, which also gets `false`, kills nothing and tries again on
 //!   a later pass.
 
 use std::path::Path;
@@ -53,8 +53,8 @@ impl Orca<'_> {
 
     /// Closes the terminal of each terminal `provider` agent of `listed`, matched to its
     /// terminal by pane leaf. Fails safe to the whole worktree (`--all`) when an agent's pane
-    /// cannot be told apart from the other terminals still listed, or when its tab is pinned
-    /// (Orca closes a pinned tab only with `--all`).
+    /// cannot be told apart from the other terminals still listed, when Orca cut the terminal
+    /// list short, or when its tab is pinned (Orca closes a pinned tab only with `--all`).
     fn close_old_agents(
         &self,
         worktree: &str,
@@ -70,17 +70,22 @@ impl Orca<'_> {
         if old.is_empty() {
             return Ok(());
         }
-        let rows = self.terminal_list(worktree)?;
+        let all = || {
+            tracing::warn!("dispatch: {label}: closing every terminal of {worktree}");
+            self.terminals_close(&format!("path:{worktree}"))
+        };
+        // A list Orca cut short may hide an old agent's pane past its last row.
+        let rows = match self.terminal_list(worktree) {
+            Ok(rows) => rows,
+            Err(e) if code(&e) == Some("list_truncated") => return all(),
+            Err(e) => return Err(e),
+        };
         let (theirs, others): (Vec<_>, Vec<_>) = rows
             .iter()
             .partition(|t| old.iter().flatten().any(|l| t.at(l)));
         let unmatched = old
             .iter()
             .any(|l| l.is_none_or(|l| !theirs.iter().any(|t| t.at(l))));
-        let all = || {
-            tracing::warn!("dispatch: {label}: closing every terminal of {worktree}");
-            self.terminals_close(&format!("path:{worktree}"))
-        };
         // An agent with no row left among no other terminals has already ended.
         if unmatched && !others.is_empty() {
             return all();
