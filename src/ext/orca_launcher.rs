@@ -6,11 +6,11 @@
 //!   worktree id (`id:<repo-id>::<path>`).
 //! - Orca sends messages only to chat agents. A terminal agent answers `false` to
 //!   [`Launcher::send`], so a comment wake launches a new session in the same worktree;
-//!   [`Launcher::launch`] first closes the terminal of each terminal Claude agent listed
-//!   there, so two workers never share it. Only those panes: a person's shells, dev servers
-//!   and other agents in the worktree keep running, unless an old agent's pane matches no
-//!   listed terminal while others run, or its tab is pinned; then every terminal of the
-//!   worktree is closed. The relay, which also gets `false`, kills nothing and tries again on
+//!   [`Launcher::launch`] first closes the terminal of each terminal agent of the worker's
+//!   CLI listed there, so two workers never share it. Only those panes: a person's shells,
+//!   dev servers and other agents in the worktree keep running, unless an old agent's pane
+//!   matches no listed terminal while others run, or its tab is pinned; then every terminal
+//!   of the worktree is closed. The relay, which also gets `false`, kills nothing and tries again on
 //!   a later pass.
 
 use std::path::Path;
@@ -21,15 +21,21 @@ use super::orca::Orca;
 use super::orca_errors::{code, is_timeout, is_unreachable, not_launched, operation_id};
 use super::orca_parse::{OrcaAgent, inventory};
 use super::se_agent::is_live;
+use crate::domain::provider::Provider;
 
 impl Orca<'_> {
-    /// The one live Claude agent of `worktree` that was not there before the launch (`known`
+    /// The one live `provider` agent of `worktree` that was not there before the launch (`known`
     /// holds the ids then listed; Orca has no tab label to find it by, and a terminal agent
     /// has no id until it reports). `None` when there is none, several, or the list fails.
-    fn started_since(&self, worktree: &str, known: &[String]) -> Option<Created> {
+    fn started_since(
+        &self,
+        worktree: &str,
+        provider: Provider,
+        known: &[String],
+    ) -> Option<Created> {
         let now = self.agent_list(worktree).ok()??;
         let mut new = now.iter().filter(|a| {
-            a.agent.provider_key.as_deref() == Some("claude")
+            a.agent.provider_key.as_deref() == Some(provider.as_str())
                 && is_live(&a.agent)
                 && a.agent
                     .stable_target_id
@@ -45,19 +51,20 @@ impl Orca<'_> {
         }
     }
 
-    /// Closes the terminal of each terminal Claude agent of `listed`, matched to its
+    /// Closes the terminal of each terminal `provider` agent of `listed`, matched to its
     /// terminal by pane leaf. Fails safe to the whole worktree (`--all`) when an agent's pane
     /// cannot be told apart from the other terminals still listed, or when its tab is pinned
     /// (Orca closes a pinned tab only with `--all`).
-    fn close_old_claude(
+    fn close_old_agents(
         &self,
         worktree: &str,
+        provider: Provider,
         listed: &[OrcaAgent],
         label: &str,
     ) -> Result<(), String> {
         let old: Vec<Option<&str>> = listed
             .iter()
-            .filter(|a| a.terminal && a.agent.provider_key.as_deref() == Some("claude"))
+            .filter(|a| a.terminal && a.agent.provider_key.as_deref() == Some(provider.as_str()))
             .map(|a| a.leaf.as_deref())
             .collect();
         if old.is_empty() {
@@ -137,6 +144,7 @@ impl Launcher for Orca<'_> {
     fn launch(
         &self,
         worktree: &str,
+        provider: Provider,
         model: Option<&str>,
         label: &str,
         prompt: &str,
@@ -146,13 +154,13 @@ impl Launcher for Orca<'_> {
             .agent_list(worktree)
             .map_err(not_launched)?
             .unwrap_or_default();
-        self.close_old_claude(worktree, &listed, label)
+        self.close_old_agents(worktree, provider, &listed, label)
             .map_err(not_launched)?;
         let known: Vec<_> = listed
             .iter()
             .filter_map(|a| a.agent.stable_target_id.clone())
             .collect();
-        let error = match self.agent_launch(worktree, model, label, prompt, None) {
+        let error = match self.agent_launch(worktree, provider, model, label, prompt, None) {
             Ok(made) => return Ok(made),
             Err(e) if is_timeout(&e) => e,
             Err(e) => return Err(e),
@@ -160,11 +168,11 @@ impl Launcher for Orca<'_> {
         // The reply was lost: the agent may run. Orca names a launch in its error, and
         // `--retry-launch` replays it without starting another.
         if let Some(op) = operation_id(&error) {
-            match self.agent_launch(worktree, model, label, prompt, Some(op)) {
+            match self.agent_launch(worktree, provider, model, label, prompt, Some(op)) {
                 Ok(made) => return Ok(made),
                 Err(e) => tracing::warn!("dispatch: {label}: launch replay failed: {e}"),
             }
-        } else if let Some(made) = self.started_since(worktree, &known) {
+        } else if let Some(made) = self.started_since(worktree, provider, &known) {
             // Kanbot killed the call, so Orca's error names nothing to replay.
             tracing::warn!("dispatch: {label}: launch reply lost but a new agent runs; using it");
             return Ok(made);

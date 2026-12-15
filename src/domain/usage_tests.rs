@@ -22,6 +22,7 @@ fn reading(five: Option<Window>, week: Option<Window>) -> Reading {
     Reading {
         five_hour: five,
         week,
+        day: None,
     }
 }
 
@@ -151,6 +152,7 @@ fn outlook(at_reset: f64, target: i64, burn: f64) -> Outlook {
 
 fn fc(cap: Option<i64>, of: i64, bound: Option<Kind>) -> Forecast {
     Forecast {
+        day: None,
         five_hour: Some(outlook(112.4, 90, 21.0)),
         week: Some(outlook(101.0, 98, 1.24)),
         cap,

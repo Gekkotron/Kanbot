@@ -2,6 +2,8 @@
 //! (docs/BEHAVIOR.md, A.1.8, "Recovery of worker blocks").
 
 use super::tests::{ERR, block, count, row, sweep, sweep_in};
+use chrono::{TimeDelta, Utc};
+
 use super::*;
 use crate::autopilot::caps::Caps;
 use crate::autopilot::sync_fixture::*;
@@ -173,4 +175,25 @@ fn a_blocked_prefix_of_any_case_is_dropped() {
     }
     assert_eq!(without_prefix("é blocked: x"), "é blocked: x");
     assert_eq!(without_prefix("Blocke"), "Blocke");
+}
+
+#[test]
+fn a_worker_block_waits_on_the_holds_of_its_own_cli() {
+    let s = setup();
+    block(&s, &format!("Blocked: {ERR}"));
+    sweep(&s, 0);
+    let sweep_holding = |held: Provider| {
+        let hold = move |p: Provider| (p == held).then(|| format!("held: {}", p.as_str()));
+        let room = Room {
+            caps: &Caps::default(),
+            high: &[],
+            projects: &[],
+            hold: &hold,
+        };
+        recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(6), &room)
+    };
+    // The card's worker runs on Claude: a hold on Claude keeps it, one on Codex does not.
+    assert!(sweep_holding(Provider::Claude).is_empty());
+    assert_eq!(s.f.status(&s.card), "blocked");
+    assert_eq!(sweep_holding(Provider::Codex), vec![s.card.clone()]);
 }

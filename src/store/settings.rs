@@ -7,6 +7,7 @@ use super::{Result, StoreError};
 use crate::config::env_var;
 use crate::domain::review_settings::{REVIEW_SETTINGS_KEYS, ReviewSettings};
 use crate::domain::settings::{SETTINGS_KEYS, Settings};
+use crate::domain::worker_settings::{KEY_WORKER, KEY_WORKER_MODEL, WorkerSettings};
 
 /// The settings, with defaults for missing rows. `review_env` is the raw
 /// `KANBAN_REVIEW_MAX_CONCURRENT`.
@@ -53,13 +54,24 @@ pub fn review_settings(conn: &Connection) -> Result<ReviewSettings> {
     Ok(out)
 }
 
+/// The worker agent settings, with defaults for missing rows.
+pub fn worker_settings(conn: &Connection) -> Result<WorkerSettings> {
+    let mut out = WorkerSettings::default();
+    let mut st = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (k, v) = row?;
+        out.apply(&k, &v);
+    }
+    Ok(out)
+}
+
 /// Upsert review provider text rows; `None` or an empty value deletes the row. Unknown
 /// keys are refused before anything is written.
 pub fn set_text_settings(conn: &Connection, values: &[(&str, Option<&str>)]) -> Result<()> {
-    if let Some((k, _)) = values
-        .iter()
-        .find(|(k, _)| !REVIEW_SETTINGS_KEYS.contains(k))
-    {
+    if let Some((k, _)) = values.iter().find(|(k, _)| {
+        !REVIEW_SETTINGS_KEYS.contains(k) && ![KEY_WORKER, KEY_WORKER_MODEL].contains(k)
+    }) {
         return Err(StoreError::Invalid(format!("unknown setting: {k}")));
     }
     for (k, v) in values {

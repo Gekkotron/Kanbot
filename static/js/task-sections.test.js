@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkHref, linkLabel, renderLinks } from "./task-sections.js";
+import { linkHref, linkLabel, renderLinks, renderWorker } from "./task-sections.js";
 
 // Just enough DOM for renderLinks: a #m-links container that collects anchors.
 // An anchor's href is only "set" once something assigns it, like in a browser.
@@ -72,4 +72,15 @@ test("renderLinks clears the previous links and accepts no links", () => {
 test("a GitHub PR URL reads as owner/repo#n", () => {
   assert.equal(linkLabel({ value: "https://github.com/o/r/pull/12" }), "o/r#12");
   assert.equal(linkLabel({ value: "javascript:alert(1)" }), "javascript:alert(1)");
+});
+
+test("the worker section shows a CLI row only for a worker that is not on Claude", () => {
+  const field = { hidden: true };
+  const el = { innerHTML: "" };
+  globalThis.document = { querySelector: (sel) => (sel === "#m-worker-field" ? field : sel === "#m-worker" ? el : null) };
+  const a = { state: "working" };
+  renderWorker(a, { started: "2026-12-08T10:00:00+00:00", provider: "codex" });
+  assert.match(el.innerHTML, /<dt>CLI<\/dt><dd>Codex<\/dd>/);
+  renderWorker(a, { started: "2026-12-08T10:00:00+00:00", provider: "claude" });
+  assert.doesNotMatch(el.innerHTML, /<dt>CLI<\/dt>/);
 });

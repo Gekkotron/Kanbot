@@ -35,11 +35,12 @@ pub(super) fn sweep(s: &Setup, minutes: i64) -> Vec<String> {
 
 /// A sweep under `caps` (no project override, no high-priority project), held or not.
 pub(super) fn sweep_in(s: &Setup, minutes: i64, caps: &Caps, held: bool) -> Vec<String> {
+    let hold = |_| held.then(|| "held: test".to_string());
     let room = Room {
         caps,
         high: &[],
         projects: &[],
-        held,
+        hold: &hold,
     };
     recover_worker_blocks(&s.f.ctx, Utc::now() + TimeDelta::minutes(minutes), &room)
 }
@@ -320,4 +321,47 @@ fn a_worker_released_by_someone_else_is_left_alone() {
         "UPDATE workers SET state='done', released_by='autopilot'",
     );
     assert_left_alone(&s);
+}
+
+#[test]
+fn recover_matches_the_worker_prefix() {
+    let s = setup();
+    // The agent of a codex row is a codex agent.
+    agent_rules_of(&s, "codex", "idle", &format!("Blocked: {ERR}"));
+    s.f.fake.on("/fake/bin/se agent send", CmdOutput::ok("{}"));
+    s.f.fake.missing("gh");
+    as_codex(&s);
+    blocked_as(
+        &s,
+        &format!("codex:{}", s.card),
+        "in_progress",
+        &format!("Blocked: {ERR}"),
+    );
+    run_sync(&s.f.ctx);
+    assert_eq!(sweep(&s, 0).len() + sweep(&s, 6).len(), 1);
+    assert_eq!(s.f.status(&s.card), "in_progress");
+}
+
+#[test]
+fn a_claude_block_on_a_codex_worker_is_not_recovered() {
+    let s = setup();
+    idle(&s);
+    as_codex(&s);
+    block(&s, &format!("Blocked: {ERR}"));
+    run_sync(&s.f.ctx);
+    assert!(sweep(&s, 600).is_empty());
+    assert_eq!(s.f.status(&s.card), "blocked");
+}
+
+fn as_codex(s: &Setup) {
+    s.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE workers SET provider='codex' WHERE task_id=?1",
+                [&s.card],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 }

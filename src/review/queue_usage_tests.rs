@@ -4,6 +4,7 @@
 //! the forecast caps the agents, workers and reviews together stay under the cap (T-531).
 
 use super::*;
+use crate::domain::settings::Settings;
 use crate::domain::time::format_iso;
 use crate::review::fixture::Fx;
 use crate::store::settings::current;
@@ -108,4 +109,74 @@ fn reviews_wait_while_workers_and_reviews_fill_the_cap() {
     fx.set(&[("usage_pace", 0)]);
     fx.svc.tick();
     assert_eq!(fx.spawned().len(), 2);
+}
+
+fn gemini_over_its_hold(fx: &Fx) {
+    let t = |d: i64| format_iso(chrono::Utc::now() + chrono::Duration::seconds(d));
+    fx.gemini_src.set(Ok(format!(
+        r#"{{"five_hour":{{"utilization":95,"resets_at":"{}"}}}}"#,
+        t(3600)
+    )));
+    let s = fx.store.read(current).unwrap();
+    fx.svc.usage.gemini.refresh(&s, 0);
+}
+
+fn set_provider(fx: &Fx, key: &str, value: &str) {
+    fx.store
+        .write(|tx| crate::store::settings::set_text_settings(tx, &[(key, Some(value))]))
+        .unwrap();
+}
+
+#[test]
+fn review_waits_on_its_reviewer_gate() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    set_provider(&fx, "review_provider", "gemini");
+    gemini_over_its_hold(&fx);
+    assert_eq!(fx.submit("T-1"), Submitted::Queued);
+    assert!(fx.spawned().is_empty());
+    // The claude gate is free, but the reviewer is gemini: the queue stays held.
+    fx.svc.tick();
+    assert!(fx.spawned().is_empty());
+}
+
+#[test]
+fn review_waits_on_its_fixer_gate_too() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    set_provider(&fx, "fix_provider", "gemini");
+    gemini_over_its_hold(&fx);
+    assert_eq!(fx.submit("T-1"), Submitted::Queued);
+}
+
+#[test]
+fn a_held_claude_gate_does_not_stop_a_gemini_review() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    set_provider(&fx, "review_provider", "gemini");
+    set_provider(&fx, "fix_provider", "gemini");
+    read(&fx, 95.0);
+    assert!(fx.usage.hold(&Settings::defaults(None)).is_some());
+    assert_eq!(fx.submit("T-1"), Submitted::Started);
+}
+
+#[test]
+fn the_runs_own_reviewer_wins_over_the_setting() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    set_provider(&fx, "review_provider", "gemini");
+    gemini_over_its_hold(&fx);
+    // This run is claude's (and so is the fixer): the held gemini gate is not its gate.
+    let out = fx
+        .svc
+        .submit_with_reviewer(
+            "T-1",
+            "default",
+            "t",
+            Mode::Button,
+            false,
+            Some(crate::domain::provider::Provider::Claude),
+        )
+        .unwrap();
+    assert_eq!(out, Submitted::Started);
 }

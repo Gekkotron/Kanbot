@@ -130,9 +130,9 @@ fn recoverable() -> &'static [(Class, &'static str, Regex)] {
             (
                 limit,
                 "usage_limit",
-                re("usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|resource_exhausted|quota exceeded"),
+                re("usage limit reached|hit your [a-z0-9 -]*limit|limit will reset|resource_exhausted|quota exceeded|exhausted your [a-z ]*quota|quota_exhausted"),
             ),
-            (Class::ApiOutage, "overloaded", re(&format!("overloaded|{STATUS}529\\b|\\b529 overloaded"))),
+            (Class::ApiOutage, "overloaded", re(&format!("overloaded|model_capacity_exhausted|{STATUS}529\\b|\\b529 overloaded"))),
             (
                 Class::ApiOutage,
                 "server",

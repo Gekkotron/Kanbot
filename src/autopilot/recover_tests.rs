@@ -160,7 +160,7 @@ fn read_usage(f: &Fixture, pct: f64) {
         t(86_400)
     )));
     let agents = f.ctx.store.read(crate::usage::running_agents).unwrap();
-    f.ctx.usage.refresh(&settings(f), agents);
+    f.ctx.usage.claude.refresh(&settings(f), agents);
 }
 
 #[test]
@@ -309,12 +309,12 @@ fn a_usage_limit_waits_for_the_usage_hold_to_clear() {
     assert_eq!(b.row().unwrap().class, "usage_limit");
     let due = now + TimeDelta::hours(6);
     read_usage(&b.f, 95.0);
-    assert!(b.f.ctx.usage.hold(&settings(&b.f)).is_some());
+    assert!(b.f.ctx.usage.claude.hold(&settings(&b.f)).is_some());
     assert!(recover_start_blocks(&b.f.ctx, due).is_empty());
     assert_eq!(b.f.status(&b.card), "blocked");
     // the hold is lifted (the gate re-reads on its own schedule, so turn the limit off)
     b.f.settings(&[("usage_hold_5h", 0)]);
-    assert!(b.f.ctx.usage.hold(&settings(&b.f)).is_none());
+    assert!(b.f.ctx.usage.claude.hold(&settings(&b.f)).is_none());
     assert_eq!(
         recover_start_blocks(&b.f.ctx, due),
         std::slice::from_ref(&b.card)

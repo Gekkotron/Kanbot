@@ -9,23 +9,20 @@ use serde_json::Value;
 
 use super::AppState;
 use super::errors::ApiResult;
-use crate::store::settings as store_settings;
-use crate::usage::running_agents;
+use crate::usage_gates::Snapshot;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route("/api/usage", get(get_usage))
 }
 
-#[utoipa::path(get, path = "/api/usage", responses((status = 200, description = "The Claude usage gate: windows, hold, forecast, agent cap, error")))]
+#[utoipa::path(get, path = "/api/usage", responses((status = 200, description = "The usage gate of the worker agent: windows, hold, forecast, agent cap, error")))]
 pub async fn get_usage(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     state
         .blocking(|st| {
-            let (s, agents) = st
-                .store
-                .read(|c| Ok((store_settings::current(c)?, running_agents(c)?)))?;
+            let snap = st.store.read(Snapshot::read)?;
             st.usage.asked();
-            st.usage.refresh(&s, agents);
-            Ok(Json(st.usage.public(&s)))
+            st.usage.refresh(&snap);
+            Ok(Json(st.usage.public(&snap)))
         })
         .await
 }

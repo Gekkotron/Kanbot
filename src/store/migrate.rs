@@ -162,6 +162,7 @@ pub(super) fn migrate(conn: &mut Connection, defaults: &DefaultProject) -> Resul
     add_column(&tx, "worker_sync", "waiting", "TEXT NOT NULL DEFAULT '[]'")?;
     add_column(&tx, "worker_sync", "waiting_note", "TEXT")?;
     add_column(&tx, "workers", "model", "TEXT")?;
+    add_column(&tx, "workers", "provider", "TEXT")?;
     // The reviewer a person chose for a card's last review run, for its A.2.8 retry.
     add_column(&tx, "command_runs", "last_reviewer", "TEXT")?;
     // Kanbot's auto-refill (A.1.8): additive, off by default, so an older server still runs.

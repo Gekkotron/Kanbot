@@ -17,12 +17,17 @@ Check git status first, then carry on with the task."
     )
 }
 
-/// The openings of a usage-limit line, as Claude Code writes them.
-const USAGE_LINES: [&str; 4] = [
+/// The openings of a usage-limit line, as Claude Code, Codex (both apostrophes) and Gemini
+/// CLI write them.
+const USAGE_LINES: [&str; 8] = [
     "Claude AI usage limit reached",
     "Claude usage limit reached",
     "You've hit your",
     "You have hit your",
+    "You\u{2019}ve hit your",
+    "Quota exceeded",
+    "You have exhausted your",
+    "Usage limit reached for",
 ];
 
 /// The line a stopped worker ended on: its first non-empty line, when it starts with
@@ -69,6 +74,26 @@ mod tests {
         }
         assert_eq!(stop_error("The usage limit reached a new high"), None);
         assert_eq!(stop_error("Done. You've hit your target."), None);
+    }
+
+    #[test]
+    fn codex_and_gemini_usage_lines_stop() {
+        for line in [
+            "You\u{2019}ve hit your usage limit. Try again at 3:00 PM.",
+            "You've hit your usage limit. Try again at 3:00 PM.",
+            "You\u{2019}ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 3:00 PM.",
+            "You\u{2019}ve hit your usage limit for gpt-5. Switch to another model now, or try again later.",
+            "Quota exceeded. Check your plan and billing details.",
+            "You have exhausted your daily quota on this model.",
+            "Usage limit reached for gemini-2.5-pro.",
+        ] {
+            assert_eq!(stop_error(&format!("\n{line}\nmore")), Some(line), "{line}");
+            assert!(
+                matches!(classify(line).class, Class::UsageLimit { .. }),
+                "{line}"
+            );
+        }
+        assert_eq!(stop_error("The daily quota on this model is fine"), None);
     }
 
     #[test]

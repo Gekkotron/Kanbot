@@ -5,6 +5,7 @@ import { catchUpBoard } from "./board.js";
 import { usageLine } from "./usage.js";
 import { initUpdate, refreshUpdate } from "./update.js";
 import { initPhone, refreshPhone } from "./phone.js";
+import { workerPatch, workerChoices, workerPlaceholder, workerHint, workerModelAfterSwitch } from "./worker-settings.js";
 import { reviewPatch, modelOptions, fixerChoices, modelAfterSwitch } from "./review-settings.js";
 import { $, $$, LS, PROFILES, PROFILE_LABELS, state, api, toast, localTime, httpErrorMessage, trapFocus, releaseFocus } from "./core.js";
 
@@ -70,6 +71,21 @@ function switchProvider(kind) {
   paintModels(kind);
 }
 
+function paintWorker() {
+  const provs = loadedReview.providers;
+  const id = $("#s-worker").value;
+  $("#s-worker-models").innerHTML = modelOptions(provs, id).map(m => opt(m, m)).join("");
+  $("#s-worker-model").placeholder = workerPlaceholder(id);
+  $("#s-worker-hint").textContent = workerHint(provs, id);
+}
+
+// A person picked another worker CLI: the model field is emptied.
+function switchWorker() {
+  const input = $("#s-worker-model");
+  input.value = workerModelAfterSwitch(input.value);
+  paintWorker();
+}
+
 function paintKey(name) {
   const input = $(`#s-${name}-key`);
   input.value = "";
@@ -83,6 +99,10 @@ function paintReview() {
   const provs = r.providers;
   $("#s-reviewer").innerHTML = provs.map(p => opt(p.id, p.name)).join("");
   $("#s-fixer").innerHTML = fixerChoices(provs).map(p => opt(p.id, p.name)).join("");
+  $("#s-worker").innerHTML = workerChoices(provs).map(p => opt(p.id, p.name)).join("");
+  $("#s-worker").value = r.worker || "claude";
+  $("#s-worker-model").value = r.worker_model || "";
+  paintWorker();
   $("#s-reviewer").value = r.reviewer;
   $("#s-fixer").value = r.fixer;
   $("#s-reviewer-model").value = r.reviewer_model || "";
@@ -261,7 +281,11 @@ export async function saveSettings() {
   if (!loadedSettings || pace !== !!loadedSettings.usage_pace) body.usage_pace = pace;
   const auto = $("#s-auto-agents").checked;
   if (!loadedSettings || auto !== !!loadedSettings.auto_agents) body.auto_agents = auto;
-  const review = loadedReview ? reviewPatch(reviewForm(), loadedReview) : {};
+  const review = loadedReview ? {
+    ...workerPatch({ worker: $("#s-worker").value, worker_model: $("#s-worker-model").value },
+      { worker: loadedReview.worker || "claude", worker_model: loadedReview.worker_model }),
+    ...reviewPatch(reviewForm(), loadedReview),
+  } : {};
   if (Object.keys(body).length === 0 && Object.keys(review).length === 0) { closeSettings(); return; }
   try {
     if (Object.keys(body).length) loadedSettings = await api("PATCH", "/api/settings", body);
@@ -315,6 +339,7 @@ export function initSettings() {
   $("#btn-settings").addEventListener("click", openSettings);
   $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
   $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#s-worker").addEventListener("change", switchWorker);
   $("#s-reviewer").addEventListener("change", () => switchProvider("reviewer"));
   $("#s-fixer").addEventListener("change", () => switchProvider("fixer"));
   $("#btn-groq-clear").addEventListener("click", () => clearKey("groq"));

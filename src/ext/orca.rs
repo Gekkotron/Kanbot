@@ -18,6 +18,7 @@ use super::orca_parse::{
 use super::se::{AGENT_TIMEOUT, CREATE_TIMEOUT, WORKTREE_TIMEOUT, tool_path};
 use super::se_errors::KILLED;
 use crate::domain::model_id;
+use crate::domain::provider::Provider;
 
 /// The `--limit` of `orca worktree list`: every worktree, not Orca's first 200.
 const LIST_LIMIT: &str = "100000";
@@ -210,23 +211,25 @@ impl<'a> Orca<'a> {
             .map(|r| created_worktree(&r))
     }
 
-    /// `orca agent launch --agent claude --worktree path:<worktree> [--model <m>] --prompt
+    /// `orca agent launch --agent <provider> --worktree path:<worktree> [--model <m>] --prompt
     /// <prompt> [--retry-launch <operation>] --json`, as a chat or a terminal per the
     /// person's Orca setting. A model is first mapped to an id of `orca agent models --agent
-    /// claude` ([`model_id::resolve`]). `retry` is the operation id of an earlier launch
+    /// <provider>` ([`model_id::resolve`]). `retry` is the operation id of an earlier launch
     /// whose reply was lost: Orca then replays that launch's outcome instead of starting
     /// another agent.
     pub fn agent_launch(
         &self,
         worktree: &str,
+        provider: Provider,
         model: Option<&str>,
         label: &str,
         prompt: &str,
         retry: Option<&str>,
     ) -> Result<Created, String> {
-        let model = model.and_then(|m| self.catalog_model(m, label));
+        let model = model.and_then(|m| self.catalog_model(provider, m, label));
         let sel = format!("path:{worktree}");
-        let mut args = vec!["agent", "launch", "--agent", "claude", "--worktree", &sel];
+        let agent = provider.as_str();
+        let mut args = vec!["agent", "launch", "--agent", agent, "--worktree", &sel];
         if let Some(m) = model.as_deref() {
             args.extend(["--model", m]);
         }
@@ -237,9 +240,9 @@ impl<'a> Orca<'a> {
         self.call(&args, WORKTREE_TIMEOUT).map(|r| launched(&r))
     }
 
-    /// `model` as Orca accepts it for Claude: `orca agent models --agent claude --json`.
-    fn catalog_model(&self, model: &str, label: &str) -> Option<String> {
-        let args = ["agent", "models", "--agent", "claude"];
+    /// `model` as Orca accepts it for `provider`: `orca agent models --agent <provider> --json`.
+    fn catalog_model(&self, provider: Provider, model: &str, label: &str) -> Option<String> {
+        let args = ["agent", "models", "--agent", provider.as_str()];
         let catalog = self
             .call(&args, AGENT_TIMEOUT)
             .map(|r| models(&r))

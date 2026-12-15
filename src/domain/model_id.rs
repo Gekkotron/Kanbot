@@ -27,6 +27,14 @@ pub fn resolve(model: &str, catalog: &[String]) -> Option<String> {
         .map(|(_, id)| id.clone())
 }
 
+/// A model id that can go after `--model`: no whitespace or control character, and not an
+/// option itself.
+pub fn valid_model(model: &str) -> bool {
+    !model.is_empty()
+        && !model.starts_with('-')
+        && !model.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// `5-5` -> `[5, 5]`; `None` for anything but dash-separated numbers.
 fn version(rest: &str) -> Option<Vec<u32>> {
     rest.split('-').map(|n| n.parse().ok()).collect()

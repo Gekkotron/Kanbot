@@ -1,6 +1,7 @@
 /* The painted sections of the card dialog: worker, links, history. */
 
 import { $, STATUS_TITLE, state, api, escapeHTML, localTime, elapsedLong, AGENT_ICON, CI_ICON, agentStale, safeUrl, canStartNow } from "./core.js";
+import { workerCliLabel } from "./worker-settings.js";
 import { renderImages } from "./images.js";
 import { renderReview } from "./review.js";
 import { wireCommentEdits } from "./comment-edit.js";
@@ -60,6 +61,7 @@ export function renderWorker(a, w) {
   const dl = [
     row("State", `<span class="worker__state worker__state--${escapeHTML(a.state)}">${AGENT_ICON[a.state] || ""} ${escapeHTML(a.state)}</span>`),
     w && w.started ? row("Started", `${escapeHTML(localTime(w.started))} (${escapeHTML(elapsedLong(w.started))} ago)`) : "",
+    workerCliLabel(w) ? row("CLI", escapeHTML(workerCliLabel(w))) : "",
     w && w.branch ? row("Branch", `<code>${escapeHTML(w.branch)}</code>`) : "",
     a.worktree ? row("Worktree", `<code>${escapeHTML(a.worktree)}</code>`) : "",
   ];

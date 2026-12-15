@@ -5,9 +5,11 @@
 
 use std::path::PathBuf;
 
+use super::config::DEFAULT_COAUTHOR;
 use super::discover::ProjectInfo;
 use super::{Ctx, es};
 use crate::domain::comment_route::{BRIEF_COMMENTS_CHARS, brief_comments};
+use crate::domain::provider::Provider;
 use crate::store::{history, tasks};
 
 const TEMPLATE: &str = include_str!("../../templates/worker-brief.md");
@@ -33,7 +35,11 @@ pub struct BriefInput<'a> {
     pub target: &'a str,
     pub git_name: Option<&'a str>,
     pub git_email: Option<&'a str>,
-    pub coauthor: &'a str,
+    /// The `Co-Authored-By` value; `None` (`KANBAN_COAUTHOR` unset) is Claude's default, and
+    /// no trailer for the other CLIs.
+    pub coauthor: Option<&'a str>,
+    /// The CLI the worker runs on: its actor prefix, PR footer and trailer.
+    pub provider: Provider,
     pub gh_user: Option<&'a str>,
     /// The card's human comments, oldest first; the brief carries the newest ones.
     pub comments: &'a [String],
@@ -57,7 +63,12 @@ fn value(input: &BriefInput, key: &str) -> String {
         ),
         "size_line" => format!("Size: {}", input.size.trim()),
         "target" => input.target.into(),
-        "coauthor" => input.coauthor.into(),
+        "actor_prefix" => input.provider.as_str().into(),
+        "pr_footer" => pr_footer(input.provider).into(),
+        "coauthor_step" => match coauthor(input) {
+            Some(c) => format!(", with a message ending with `Co-Authored-By: {c}`"),
+            None => String::new(),
+        },
         "acceptance" if input.acceptance.trim().is_empty() => {
             "none given: define it in your plan".into()
         }
@@ -84,6 +95,24 @@ fn value(input: &BriefInput, key: &str) -> String {
             .map(|u| format!(" with `GH_TOKEN=$(gh auth token --user {u})`"))
             .unwrap_or_default(),
         _ => String::new(),
+    }
+}
+
+/// The line that ends a PR body.
+fn pr_footer(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "🤖 Generated with Codex",
+        Provider::Gemini => "🤖 Generated with Gemini CLI",
+        _ => "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+    }
+}
+
+/// The trailer value: the configured one, else Claude's default for Claude, else none.
+fn coauthor<'a>(input: &BriefInput<'a>) -> Option<&'a str> {
+    match (input.coauthor, input.provider) {
+        (Some(c), _) => Some(c),
+        (None, Provider::Claude) => Some(DEFAULT_COAUTHOR),
+        (None, _) => None,
     }
 }
 
@@ -147,7 +176,12 @@ pub fn render(input: &BriefInput) -> String {
 }
 
 /// Write the brief to `<data dir>/briefs/<card>.md`.
-pub fn write(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<PathBuf, String> {
+pub fn write(
+    ctx: &Ctx,
+    project: &ProjectInfo,
+    card: &tasks::Task,
+    provider: Provider,
+) -> Result<PathBuf, String> {
     let images: Vec<String> = card.attachments.iter().map(|a| a.path.clone()).collect();
     let comments: Vec<String> = ctx
         .store
@@ -172,7 +206,8 @@ pub fn write(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<Pat
         target: &project.target,
         git_name: cfg.git_name.as_deref(),
         git_email: cfg.git_email.as_deref(),
-        coauthor: &cfg.coauthor,
+        coauthor: cfg.coauthor.as_deref(),
+        provider,
         gh_user: cfg.gh_user.as_deref(),
         comments: &comments,
     });
@@ -184,135 +219,5 @@ pub fn write(ctx: &Ctx, project: &ProjectInfo, card: &tasks::Task) -> Result<Pat
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn input<'a>(images: &'a [String]) -> BriefInput<'a> {
-        BriefInput {
-            card_id: "T-012",
-            project_name: "Demo",
-            board_url: "http://127.0.0.1:7777",
-            board_id: "demo",
-            goal: "ship the thing",
-            title: "Add {{target}} support",
-            priority: "high",
-            size: "M",
-            description: "Do it.\nCarefully.",
-            acceptance: "It works.",
-            images,
-            target: "main",
-            git_name: Some("Bot Name"),
-            git_email: Some("bot@example.test"),
-            coauthor: "Claude <noreply@anthropic.com>",
-            gh_user: Some("bot"),
-            comments: &[],
-        }
-    }
-
-    #[test]
-    fn fills_the_card_project_and_target() {
-        let imgs = vec!["/att/a.png".to_string(), "/att/b.png".to_string()];
-        let b = render(&input(&imgs));
-        assert!(b.starts_with(
-            "You are a worker on kanban card T-012 from the Demo board (http://127.0.0.1:7777, project `demo`).\n\
-             Project goal: ship the thing (keep the change in line with it)\n"
-        ));
-        assert!(b.contains("`X-Kanban-Actor: claude:T-012`"));
-        assert!(
-            b.contains("Card title: Add {{target}} support\n"),
-            "values are not re-scanned"
-        );
-        assert!(b.contains(
-            "Priority: high\nSize: M\nDescription:\nDo it.\nCarefully.\nAcceptance:\nIt works.\n"
-        ));
-        assert!(b.contains("Images (open each with your Read tool):\n/att/a.png\n/att/b.png\n"));
-        assert!(b.contains("POST /api/tasks/T-012/links {\"type\":\"pr\",\"value\":url}"));
-        assert!(b.contains("check target_branch is main."));
-        assert!(b.contains("`gh pr create --base main`"));
-        assert!(b.contains("never push to main"));
-        assert!(!b.contains("{{goal_line}}") && !b.contains("{{coauthor}}"));
-    }
-
-    #[test]
-    fn an_unsized_card_asks_the_worker_to_size_it() {
-        let mut i = input(&[]);
-        i.size = " ";
-        let b = render(&i);
-        assert!(b.contains(
-            "Size: not set yet: size it in step 1 (S, M, L or XL) with PATCH /api/tasks/T-012 {\"size\"}.\n"
-        ));
-        assert!(
-            b.contains("PATCH /api/tasks/T-012 {\"size\"};"),
-            "listed in the board API"
-        );
-        assert!(b.contains("set the card's size if it has none"));
-    }
-
-    #[test]
-    fn identity_comes_from_the_variables() {
-        let b = render(&input(&[]));
-        assert!(b.contains("`Co-Authored-By: Claude <noreply@anthropic.com>`"));
-        assert!(b.contains(
-            "Commit as Bot Name <bot@example.test>: `git -c user.name=Bot Name -c user.email=bot@example.test commit`."
-        ));
-        assert!(b.contains(
-            "`git push -u origin <branch>` with `GH_TOKEN=$(gh auth token --user bot)` (the upstream must be set) and open a PR"
-        ));
-    }
-
-    #[test]
-    fn missing_identity_leaves_the_lines_out() {
-        let mut i = input(&[]);
-        i.git_name = None;
-        i.gh_user = None;
-        i.goal = "  ";
-        i.acceptance = "";
-        let b = render(&i);
-        assert!(
-            !b.contains("Commit as"),
-            "no identity line without a git name"
-        );
-        assert!(b.contains("`git push -u origin <branch>` (the upstream must be set) and open a PR with `gh pr create"));
-        assert!(!b.contains("GH_TOKEN"));
-        assert!(!b.contains("Project goal"));
-        assert!(!b.contains("Images"));
-        assert!(b.contains("Acceptance:\nnone given: define it in your plan\n"));
-        // the dropped optional lines leave no blank line behind
-        assert!(b.contains("`demo`).\nWork only in this worktree"), "{b}");
-    }
-
-    #[test]
-    fn the_human_comments_come_after_the_acceptance_with_the_history_pointer() {
-        let comments = vec![
-            "first".to_string(),
-            "new test results: 3 fail\n".to_string(),
-        ];
-        let mut i = input(&[]);
-        i.comments = &comments;
-        let b = render(&i);
-        assert!(b.contains(
-            "Acceptance:\nIt works.\nComments from the human on this card, oldest first (read the \
-             whole history with the `kanban_get` MCP tool or GET http://127.0.0.1:7777/api/tasks/T-012):\n\
-             ---\nfirst\n---\nnew test results: 3 fail\n---\n\n"
-        ), "{b}");
-        let many: Vec<String> = (0..4).map(|n| format!("{n}").repeat(2000)).collect();
-        i.comments = &many;
-        let b = render(&i);
-        assert!(b.contains("(1 older comment(s) not shown)\n---\n111"));
-        assert!(!b.contains(&"0".repeat(2000)));
-    }
-
-    #[test]
-    fn no_comments_leave_no_line() {
-        let b = render(&input(&[]));
-        assert!(!b.contains("Comments from the human"));
-        assert!(b.contains("Acceptance:\nIt works.\n\nBoard API"), "{b}");
-    }
-
-    #[test]
-    fn the_template_has_no_home_paths_or_personal_names() {
-        for bad in ["/Users/", "/home/", "Gekkotron"] {
-            assert!(!TEMPLATE.contains(bad), "{bad}");
-        }
-    }
-}
+#[path = "brief_tests.rs"]
+mod tests;

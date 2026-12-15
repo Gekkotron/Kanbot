@@ -232,7 +232,7 @@ fn without_a_github_user_the_note_says_so_once() {
             cfg,
             fx.dir.path().join("att"),
             crate::load::LoadGate::idle(),
-            crate::usage::UsageGate::off(),
+            crate::usage_gates::UsageGates::off(),
         )
     };
     let id = blocked_pr_card(&fx, REVIEW_ACTOR, TIMEOUT);

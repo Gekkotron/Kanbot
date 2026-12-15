@@ -32,7 +32,7 @@ fn usage(f: &Fixture, p5: f64, in5: i64) {
         .store
         .read(|c| Ok((settings::current(c)?, crate::usage::running_agents(c)?)))
         .unwrap();
-    f.ctx.usage.refresh(&st, agents);
+    f.ctx.usage.claude.refresh(&st, agents);
 }
 
 /// The back-off or the reset has passed: the stored try is due a minute ago.

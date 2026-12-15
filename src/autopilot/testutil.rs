@@ -18,6 +18,7 @@ use crate::store::task_ops::{self, NewTask};
 use crate::store::workers::{self, NewWorker};
 use crate::store::{DefaultProject, OpenMode, Store};
 use crate::usage::UsageGate;
+use crate::usage_gates::UsageGates;
 
 /// Counts the hook calls the autopilot makes.
 #[derive(Default)]
@@ -41,6 +42,8 @@ pub struct Fixture {
     pub load: Arc<FakeLoad>,
     /// The Claude usage as the gate reads it: unreadable unless a test sets it.
     pub usage: Arc<FakeUsage>,
+    /// The Codex usage as its gate reads it: unreadable unless a test sets it.
+    pub codex_usage: Arc<FakeUsage>,
 }
 
 impl Fixture {
@@ -62,7 +65,16 @@ impl Fixture {
         let hooks = Arc::new(RecordingHooks::default());
         let load = Arc::new(FakeLoad::new(Some(0.0), 8));
         let usage = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
-        let ctx = Self::ctx(store, &fake, &hooks, &load, &usage, Arc::new(cfg), &dir);
+        let codex_usage = Arc::new(FakeUsage::new(Err("usage is not read here".into())));
+        let ctx = Self::ctx(
+            store,
+            &fake,
+            &hooks,
+            &load,
+            [&usage, &codex_usage],
+            Arc::new(cfg),
+            &dir,
+        );
         Fixture {
             dir,
             ctx,
@@ -70,6 +82,7 @@ impl Fixture {
             hooks,
             load,
             usage,
+            codex_usage,
         }
     }
 
@@ -78,7 +91,7 @@ impl Fixture {
         fake: &Arc<FakeCmd>,
         hooks: &Arc<RecordingHooks>,
         load: &Arc<FakeLoad>,
-        usage: &Arc<FakeUsage>,
+        usage: [&Arc<FakeUsage>; 2],
         cfg: Arc<AutopilotConfig>,
         dir: &TempDir,
     ) -> Ctx {
@@ -94,10 +107,15 @@ impl Fixture {
             backoff: Arc::default(),
             cleanup_retry: Arc::default(),
             forced: Arc::default(),
+            provider_holds: Arc::default(),
             // Never a real assertion: the cmd is a fake, and the os is pinned.
             awake: Arc::new(crate::autopilot::awake::Awake::new("macos", 1)),
             load: Arc::new(LoadGate::new(load.clone(), hub.clone())),
-            usage: Arc::new(UsageGate::new(usage.clone(), hub)),
+            usage: Arc::new(UsageGates {
+                claude: Arc::new(UsageGate::new(usage[0].clone(), hub.clone())),
+                codex: Arc::new(UsageGate::new(usage[1].clone(), hub)),
+                gemini: UsageGate::off(),
+            }),
         }
     }
 
@@ -117,7 +135,7 @@ impl Fixture {
             &self.fake,
             &self.hooks,
             &self.load,
-            &self.usage,
+            [&self.usage, &self.codex_usage],
             cfg,
             &self.dir,
         );
