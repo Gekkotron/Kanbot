@@ -285,11 +285,14 @@ impl<'a> Orca<'a> {
     }
 
     /// The live terminals of `worktree`: `orca terminal list --worktree path:<worktree>
-    /// --limit 1000 --json`.
+    /// --limit 1000 --json`. A list Orca says it cut short is an error, as in
+    /// [`Orca::lists`]: an old agent's terminal past the last row would be left running.
     pub fn terminal_list(&self, worktree: &str) -> Result<Vec<TerminalRow>, String> {
         let sel = format!("path:{worktree}");
         let args = ["terminal", "list", "--worktree", &sel, "--limit", "1000"];
-        self.call(&args, AGENT_TIMEOUT).map(|r| terminals(&r))
+        let r = self.call(&args, AGENT_TIMEOUT)?;
+        whole(&r, "terminals").map_err(|w| format!("orca terminal list failed (0): {w}"))?;
+        Ok(terminals(&r))
     }
 
     /// `orca terminal close --terminal <handle> --json`: that one pane, not its tab nor the

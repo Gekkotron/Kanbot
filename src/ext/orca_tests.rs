@@ -285,3 +285,34 @@ fn send_reaches_chats_and_says_false_for_a_terminal_or_unknown_agent() {
 
 #[path = "orca_work_tests.rs"]
 mod work;
+
+#[test]
+fn a_relaunch_refuses_a_truncated_terminal_list() {
+    let fake = FakeCmd::new();
+    fake.on(
+        &format!("{BIN} agent list"),
+        CmdOutput::ok(sample("agent-list-mixed.json")),
+    );
+    // Every listed row is the old agent's; one more may run past Orca's 1000th row.
+    fake.on(
+        &format!("{BIN} terminal list"),
+        CmdOutput::ok(
+            r#"{"ok":true,"result":{"terminals":[
+              {"handle":"term_claude","tabId":"tab-1","leafId":"11111111-1111-4111-8111-111111111111"}
+            ],"totalCount":1001,"truncated":true}}"#,
+        ),
+    );
+    let e = orca(&fake)
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap_err();
+    assert_eq!(
+        e,
+        "orca terminal list failed (0): [list_truncated] Orca listed 1 of 1001 terminals"
+    );
+    assert_eq!(
+        fake.calls()[1..],
+        [format!(
+            "{BIN} terminal list --worktree path:/srv/wt/kb-t-1-x --limit 1000 --json"
+        )]
+    );
+}
