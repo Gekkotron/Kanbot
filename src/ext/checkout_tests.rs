@@ -311,6 +311,12 @@ fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
             ("protocol.ext.allow", "never"),
             ("protocol.file.allow", "never"),
             ("protocol.git.allow", "never"),
+            // Local programs a fetch runs outside the transport: the fsmonitor hook (the
+            // fetch reads the index for its submodule check), the alternates' ref lister
+            // (once `objects/info/alternates` is written), and no submodule fetch at all.
+            ("core.fsmonitor", "false"),
+            ("core.alternateRefsCommand", "true"),
+            ("fetch.recurseSubmodules", "false"),
         ];
         let pinned: Vec<(String, String)> = pinned
             .into_iter()
@@ -348,7 +354,7 @@ fn fetch_and_push_pin_the_users_own_ssh_command_and_password_prompt() {
         };
         assert_eq!(get("core.sshCommand"), ["ssh -i ~/.ssh/work_key"]);
         assert_eq!(get("core.askPass"), ["/opt/askpass"]);
-        assert_eq!(config.len(), 8);
+        assert_eq!(config.len(), 11);
     }
 }
 

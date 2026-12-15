@@ -1159,7 +1159,7 @@ start():
    PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The PR's lifecycle
    scripts and the fixer run unsandboxed and can write the repo's `.git/config`, and
    anything it makes a fetch or push run would run with the token. So the fetches and the
-   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT=8`,
+   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT=11`,
    `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`; git reads it after the repo's config, so
    it wins, and passes it to its own child processes):
    - `core.hooksPath=/dev/null`: no repo hook. husky's `prepare` points `core.hooksPath`
@@ -1191,6 +1191,11 @@ start():
      `origin` is GitHub over HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own
      environment still wins over every `protocol.*` setting: `scripts/memcheck.sh` sets it
      to `file`, as its scratch `origin` is a local path.
+   - `core.fsmonitor=false`, `core.alternateRefsCommand=true`,
+     `fetch.recurseSubmodules=false`: no other local program a fetch runs. A fetch reads the
+     index for its submodule check, which runs a repo-set fsmonitor program; once
+     `objects/info/alternates` is written it runs `core.alternateRefsCommand` (`true` lists
+     no alternate refs); and it fetches no submodule.
    Not covered: network config in the repo (`http.proxy`, `http.sslVerify`,
    `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
    scripts and the fixer away from `.git/config` closes that.
