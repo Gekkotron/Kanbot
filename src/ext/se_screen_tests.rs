@@ -65,10 +65,76 @@ fn an_old_error_at_the_top_is_not_a_stop() {
     assert_eq!(stop_error(&text), None);
 }
 
+/// A resumed Gemini worker: the stop that paused it, the resume prompt it was sent (echoed
+/// as a `>` line), then `after`.
+fn resumed(after: &str) -> String {
+    gemini(
+        &format!("✕ API Error: Quota exceeded for model\n\n> Resume work on the card.\n\n{after}"),
+        "99%",
+    )
+}
+
+#[test]
+fn a_prompt_echo_ends_the_stop_above_it() {
+    let tools_only = resumed(
+        "╭──────────────────────────╮\n\
+         │ ✔  Shell cargo test       │\n\
+         ╰──────────────────────────╯",
+    );
+    let text = screen_message(&tools_only).unwrap_or_default();
+    assert_eq!(stop_error(&text), None, "{text}");
+    assert!(!text.contains("API Error"), "{text}");
+}
+
+#[test]
+fn a_message_after_the_prompt_echo_is_the_newest() {
+    let answered = resumed("✦ Done: PR opened.");
+    assert_eq!(
+        screen_message(&answered).as_deref(),
+        Some("Done: PR opened.")
+    );
+    let stopped = resumed("✕ API Error: Quota exceeded for model");
+    assert_eq!(
+        stop_error(&screen_message(&stopped).unwrap()),
+        Some("API Error: Quota exceeded for model")
+    );
+}
+
+#[test]
+fn a_quote_inside_a_message_is_not_a_prompt_echo() {
+    let quoted = "✦ QUESTION FOR HUMAN: the card says\n  > use SQLite\n  Which db?";
+    let text = screen_message(&gemini(quoted, "99%")).unwrap();
+    assert_eq!(
+        text,
+        "QUESTION FOR HUMAN: the card says\n> use SQLite\nWhich db?"
+    );
+    assert_eq!(
+        extract_question(&text).as_deref(),
+        Some("the card says\n> use SQLite\nWhich db?")
+    );
+    let last = "✦ QUESTION FOR HUMAN: the card says\n  > use SQLite";
+    assert_eq!(
+        screen_message(&gemini(last, "99%")).as_deref(),
+        Some("QUESTION FOR HUMAN: the card says\n> use SQLite")
+    );
+    let paragraph = "✦ QUESTION FOR HUMAN: the card says\n\n  > use SQLite\n\n  Which db?";
+    assert_eq!(
+        screen_message(&gemini(paragraph, "99%")).as_deref(),
+        Some("QUESTION FOR HUMAN: the card says\n\n> use SQLite\n\nWhich db?")
+    );
+    let unindented = "✦ QUESTION FOR HUMAN: the card says\n> use SQLite\nWhich db?";
+    assert_eq!(
+        screen_message(&gemini(unindented, "99%")).as_deref(),
+        Some("QUESTION FOR HUMAN: the card says\n> use SQLite\nWhich db?")
+    );
+}
+
 #[test]
 fn claude_and_codex_prompts_are_chrome() {
     let claude = "⏺ Done.\n\n────────────\n> \n────────────\n  ? for shortcuts\n";
     assert_eq!(screen_message(claude).as_deref(), Some("Done."));
+    let draft = "⏺ Done.\n\n────────────\n> half typed\n────────────\n  ? for shortcuts\n";
+    assert_eq!(screen_message(draft).as_deref(), Some("Done."));
     let codex = "• Done.\n\n▌ Ask Codex to do anything\n⏎ send   ⌃J newline   ⌃C quit\n";
     assert_eq!(screen_message(codex).as_deref(), Some("Done."));
     let codex_new = "• Done.\n\n› Implement {feature}\n\n  100% context left\n";

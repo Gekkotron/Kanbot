@@ -17,16 +17,29 @@ const BULLETS: [char; 9] = ['✦', '⏺', '●', '•', '✕', '✗', '✖', '�
 
 /// The newest message on `screen`: the CLI chrome at the bottom cut off, then the lines from
 /// the last one that starts a message (a bulleted line, a [`MARKER`] line or a stop-error
-/// line), else the last paragraph. Lines are trimmed and lose their bullet. `None` when
-/// nothing is left.
+/// line), else the last paragraph. A prompt echo (see [`echoes_prompt`]) ends any message
+/// above it: only lines after it can be the newest message. Lines are trimmed and lose their
+/// bullet. `None` when nothing is left.
 pub fn screen_message(screen: &str) -> Option<String> {
-    let lines: Vec<&str> = screen.lines().map(str::trim).collect();
-    let lines = &lines[..without_chrome(&lines)];
+    let raw: Vec<&str> = screen.lines().collect();
+    let lines: Vec<&str> = raw.iter().map(|l| l.trim()).collect();
+    let end = without_chrome(&lines);
+    let (raw, lines) = (&raw[..end], &lines[..end]);
     let start = lines
         .iter()
         .rposition(|l| starts_message(l))
         .or_else(|| lines.iter().rposition(|l| l.is_empty()).map(|i| i + 1))
         .unwrap_or(0);
+    let margin = raw
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| indent(l))
+        .min()
+        .unwrap_or(0);
+    let start = match (0..lines.len()).rposition(|i| echoes_prompt(raw, lines, margin, i)) {
+        Some(echo) if echo >= start => echo + 1,
+        _ => start,
+    };
     let text = lines[start..]
         .iter()
         .map(|l| unbullet(l))
@@ -51,7 +64,7 @@ fn without_chrome(lines: &[&str]) -> usize {
         .iter()
         .rposition(|l| opens_chrome(l))
         .map_or(lines.len(), |i| window_top + i);
-    while end > 0 && is_chrome(lines[end - 1]) {
+    while end > 0 && is_chrome(lines, end - 1) {
         end -= 1;
     }
     end
@@ -72,9 +85,34 @@ fn opens_chrome(l: &str) -> bool {
     l.starts_with(['╭', '┌', '▌', '›']) || rule(l)
 }
 
-/// A line of the input area: blank, a rule, a box line, or a prompt.
-fn is_chrome(l: &str) -> bool {
-    l.is_empty() || rule(l) || l.starts_with(|c: char| boxy(c) || matches!(c, '▌' | '›' | '>'))
+/// Whether line `i` of `lines` is part of the input area: blank, a rule, a box line, a
+/// prompt, or a `>` input line (empty, or right under a rule as Claude Code draws it). A
+/// `>` line with text anywhere else is content (a quote in a message, a prompt echo).
+fn is_chrome(lines: &[&str], i: usize) -> bool {
+    let l = lines[i];
+    l.is_empty()
+        || rule(l)
+        || l.starts_with(|c: char| boxy(c) || matches!(c, '▌' | '›'))
+        || l.strip_prefix('>')
+            .is_some_and(|rest| rest.trim().is_empty() || i > 0 && rule(lines[i - 1]))
+}
+
+/// Whether line `i` is a prompt the agent was sent, echoed on screen (Gemini shows the
+/// resume prompt this way): `>` and text, at the screen's left `margin` where the bullets
+/// sit, and first on the screen or after a blank line. A markdown quote inside a message is
+/// none of these: the CLI indents a message's lines under its bullet, and a quote line can
+/// follow a text line. `raw` holds the lines untrimmed, `lines` trimmed.
+fn echoes_prompt(raw: &[&str], lines: &[&str], margin: usize, i: usize) -> bool {
+    lines[i]
+        .strip_prefix('>')
+        .is_some_and(|rest| !rest.trim().is_empty())
+        && indent(raw[i]) == margin
+        && (i == 0 || lines[i - 1].is_empty())
+}
+
+/// How many whitespace characters `l` starts with.
+fn indent(l: &str) -> usize {
+    l.chars().take_while(|c| c.is_whitespace()).count()
 }
 
 /// Whether a line starts a message: a bulleted line, a question, or a stop error.

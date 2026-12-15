@@ -75,6 +75,24 @@ mod tests {
         assert!(!resets_review_budget(Some("gemini:T-1")));
     }
 
+    /// The board's Edit button keeps its own copy of this rule (static/js/comment-edit.js).
+    #[test]
+    fn the_front_end_knows_every_machine_actor() {
+        let js = include_str!("../../static/js/comment-edit.js");
+        for a in MACHINE_ACTORS {
+            assert!(
+                js.contains(&format!("\"{a}\"")),
+                "{a} missing from MACHINES"
+            );
+        }
+        for prefix in ["agent:", "claude", "codex", "gemini"] {
+            assert!(
+                js.contains(&format!("a.startsWith(\"{prefix}\")")),
+                "{prefix} missing from isMachine"
+            );
+        }
+    }
+
     #[test]
     fn people_are_not_machines() {
         assert!(!is_machine_actor(Some("user")));

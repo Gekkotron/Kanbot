@@ -8,11 +8,13 @@ export const EDIT_WINDOW_MS = 60_000;
 // The browser posts without an actor header, so its comments are the server's default.
 export const ME = "user";
 const SENT = new Set(["↪ sent to the worker", "↪ sent to the resumed worker (in its resume prompt)"]);
-const MACHINES = new Set(["automation", "claude", "codex", "plan-import", "maintenance", "inbox", "autopilot"]);
+// Mirrors `is_machine_actor` in src/domain/actor.rs: keep the two in step.
+const MACHINES = new Set(["automation", "claude", "codex", "gemini", "plan-import", "maintenance", "inbox", "autopilot"]);
 
 function isMachine(actor) {
   const a = (actor || "").trim().toLowerCase();
-  return MACHINES.has(a) || a.startsWith("agent:") || a.startsWith("claude") || a.startsWith("codex");
+  return MACHINES.has(a) || a.startsWith("agent:") || a.startsWith("claude") || a.startsWith("codex")
+    || a.startsWith("gemini");
 }
 
 // Map of history id -> milliseconds left to edit it, for comments by `me` posted at most
