@@ -560,8 +560,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   gate of the worker agent (`worker_provider`) only: a held Claude gate does not stop Codex
   workers. A hold of a CLI other than Claude names it in the dispatcher's line: `held: Codex
   5-hour usage 95% >= 90% (N card(s) waiting)`. The paced total counts per CLI: the running and
-  queued reviews subtracted from the worker CLI's cap are the ones whose reviewer is that CLI
-  (a job's ctx `reviewer`, else the review setting), and the running workers on other CLIs take
+  queued reviews subtracted from the worker CLI's cap are the ones whose reviewer or fixer is
+  that CLI (a job's reviewer is its ctx `reviewer`, else the review setting; its fixer is the
+  `fix_provider` setting; a job counts once), and the running workers on other CLIs take
   none of its cap (they still count toward the board total, `max_workers_total`, which also
   bounds it): total = min(ceiling, cap - reviews on the CLI + running workers on other CLIs).
   The Gemini quota is read for the current `worker_model` while the worker agent is Gemini CLI
@@ -569,7 +570,7 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   reviewer, `ctx.reviewer`, wins over the `review_provider` setting; Groq and Nvidia have no
   gate), and the cap that stops it is the reviewer's gate's (the fixer's when the reviewer has no
   CLI). The agents a gate's forecast counts are the running workers on that CLI plus the running
-  reviews whose reviewer is that CLI. The 60 s tick reads the settings once and reads only the
+  reviews whose reviewer or fixer is that CLI (a review runs both; it counts once). The 60 s tick reads the settings once and reads only the
   gates in use: the worker agent, the reviewer, the fixer and the CLIs of running workers. The
   recovery of blocks caused by a usage limit (A.1.5) still looks at the Claude gate. A Gemini
   window is the `day` window (its hold is `usage_hold_5h`, its label `daily`).

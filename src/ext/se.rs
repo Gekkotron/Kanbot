@@ -214,7 +214,8 @@ impl<'a> Se<'a> {
             .and_then(|all| pick_agent(&all, target, label, provider.as_str())))
     }
 
-    /// The worker's last message: `se agent read ... --last 1`.
+    /// The worker's last message: `se agent read ... --last 1`; for a terminal agent without
+    /// a transcript, the newest message on its screen (`super::se_screen`).
     pub fn last_text(&self, worktree: &str, target_id: &str) -> Result<Option<String>, String> {
         let to = format!("id:{target_id}");
         let Some(data) = self.call(&[
@@ -237,12 +238,13 @@ impl<'a> Se<'a> {
             .and_then(|m| m.get("text"))
             .and_then(Value::as_str)
             .map(String::from);
-        // A terminal agent without a recorded transcript answers with its visible screen.
+        // A terminal agent without a recorded transcript answers with its visible screen:
+        // only its newest message counts, without the CLI's input box and footer.
         Ok(message.or_else(|| {
             ["screen", "screen/text", "text"]
                 .iter()
                 .find_map(|k| data.pointer(&format!("/response/targets/0/{k}"))?.as_str())
-                .map(String::from)
+                .and_then(super::se_screen::screen_message)
         }))
     }
 

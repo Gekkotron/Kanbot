@@ -72,18 +72,25 @@ fn running_agents_on_counts_by_provider() {
             Ok(())
         })
         .unwrap();
-    let n = |p, setting| {
+    let n = |p, setting, fixer| {
         store
-            .read(|c| workers::running_agents_on(c, "review", p, setting))
+            .read(|c| workers::running_agents_on(c, "review", p, setting, fixer))
             .unwrap()
     };
+    // With the fixer on Gemini, the reviewer alone splits the reviews between Claude and Codex.
     // Codex: 1 worker + the review whose own reviewer is codex.
-    assert_eq!(n(Codex, Claude), 2);
+    assert_eq!(n(Codex, Claude, Gemini), 2);
     // Claude: 2 workers + the review that follows the setting.
-    assert_eq!(n(Claude, Claude), 3);
+    assert_eq!(n(Claude, Claude, Gemini), 3);
     // With the setting on codex the review without a reviewer counts for codex.
-    assert_eq!(n(Codex, Codex), 3);
-    assert_eq!(n(Gemini, Claude), 0);
+    assert_eq!(n(Codex, Codex, Gemini), 3);
+    assert_eq!(n(Gemini, Claude, Claude), 0);
+    // A review job runs its fixer too: with the fixer on Claude both running reviews count
+    // for Claude, whatever their reviewer, and each counts once.
+    assert_eq!(n(Claude, Codex, Claude), 4);
+    assert_eq!(n(Claude, Claude, Claude), 4);
+    // With the fixer on Gemini both reviews count for Gemini as well.
+    assert_eq!(n(Gemini, Claude, Gemini), 2);
     assert_eq!(
         store.read(workers::running_providers).unwrap(),
         [Claude, Claude, Codex]

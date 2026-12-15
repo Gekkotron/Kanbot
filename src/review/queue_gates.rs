@@ -31,7 +31,8 @@ impl ReviewService {
         let Some(p) = [reviewer, chosen.fixer].into_iter().find(|p| p.is_agent()) else {
             return Ok(false);
         };
-        let agents = workers::running_agents_on(conn, REVIEW_KEY, p, chosen.reviewer)?;
+        let agents =
+            workers::running_agents_on(conn, REVIEW_KEY, p, chosen.reviewer, chosen.fixer)?;
         Ok(self.usage.get(p).full(s, agents))
     }
 }

@@ -83,3 +83,42 @@ fn a_codex_review_takes_its_share_of_the_codex_cap() {
     run_dispatch(&f.ctx);
     assert_eq!(creates(&f).len(), 1);
 }
+
+#[test]
+fn a_review_whose_fixer_is_codex_takes_its_share_of_the_codex_cap() {
+    let f = codex_board();
+    f.ctx
+        .store
+        .write(|tx| {
+            crate::store::settings::set_text_settings(
+                tx,
+                &[
+                    ("review_provider", Some("groq")),
+                    ("fix_provider", Some("codex")),
+                ],
+            )
+        })
+        .unwrap();
+    let reviewed = f.card_in("demo", "rev", "testing", "normal");
+    for i in 0..3 {
+        f.card_in("demo", &format!("c{i}"), "approved", "normal");
+    }
+    f.ctx
+        .store
+        .write(|tx| {
+            crate::store::command_ops::insert_running(
+                tx,
+                crate::review::REVIEW_KEY,
+                &reviewed,
+                "review",
+                "{}",
+            )
+        })
+        .unwrap();
+    run_dispatch(&f.ctx);
+    assert_eq!(
+        creates(&f).len(),
+        1,
+        "the Groq review fixes on Codex, so it fills one slot of the Codex cap"
+    );
+}

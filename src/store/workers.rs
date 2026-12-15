@@ -148,21 +148,25 @@ pub fn running_agents(conn: &Connection, rule_key: &str) -> Result<i64> {
     )?)
 }
 
-/// The agents the usage forecast of `p`'s gate counts: running workers on `p` plus, when
-/// `p` is the reviewer, the running command jobs of `rule_key`. A job's reviewer is its ctx
-/// `reviewer` (the run's own choice) when set, else `reviewer` (the review setting).
+/// The agents the usage forecast of `p`'s gate counts: running workers on `p` plus the
+/// running command jobs of `rule_key` that run on `p`. A job runs its reviewer and its
+/// fixer (`fixer`, the review setting), so it counts when either is `p`, once. A job's
+/// reviewer is its ctx `reviewer` (the run's own choice) when set, else `reviewer` (the
+/// review setting).
 pub fn running_agents_on(
     conn: &Connection,
     rule_key: &str,
     p: Provider,
     reviewer: Provider,
+    fixer: Provider,
 ) -> Result<i64> {
     Ok(conn.query_row(
         "SELECT (SELECT COUNT(*) FROM workers WHERE state = 'running' \
                    AND COALESCE(provider, 'claude') = ?2) \
               + (SELECT COUNT(*) FROM command_jobs WHERE rule_key = ?1 AND state = 'running' \
-                   AND COALESCE(CASE WHEN json_valid(ctx) THEN json_extract(ctx, '$.reviewer') END, ?3) = ?2)",
-        rusqlite::params![rule_key, p.as_str(), reviewer.as_str()],
+                   AND (?4 = ?2 OR COALESCE(CASE WHEN json_valid(ctx) \
+                        THEN json_extract(ctx, '$.reviewer') END, ?3) = ?2))",
+        rusqlite::params![rule_key, p.as_str(), reviewer.as_str(), fixer.as_str()],
         |r| r.get(0),
     )?)
 }

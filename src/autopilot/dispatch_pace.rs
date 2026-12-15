@@ -62,26 +62,30 @@ struct OnProvider {
     workers_elsewhere: i64,
 }
 
-/// The reviews and workers now, split by `p` (the reviewer of a job is its ctx `reviewer`,
-/// else the review setting, like `workers::running_agents_on`); none when the store cannot
-/// say. The review queue runs at most `max_reviewers` at once, so a queued review past that
-/// limit cannot take a slot yet and holds none.
+/// The reviews and workers now, split by `p`: a review is `p`'s when its reviewer or its
+/// fixer runs on `p` (the reviewer of a job is its ctx `reviewer`, else the review setting;
+/// the fixer is the review setting, like `workers::running_agents_on`); none when the store
+/// cannot say. The review queue runs at most `max_reviewers` at once, so a queued review
+/// past that limit cannot take a slot yet and holds none.
 fn on_provider(ctx: &Ctx, p: Provider, max_reviewers: i64) -> OnProvider {
-    let setting = ctx
+    let (setting, fixer) = ctx
         .store
         .read(crate::store::settings::review_settings)
-        .map_or(Provider::Claude, |r| r.reviewer);
+        .map_or((Provider::Claude, Provider::Claude), |r| {
+            (r.reviewer, r.fixer)
+        });
     let jobs = ctx
         .store
         .read(|c| command_ops::list_jobs(c, crate::review::REVIEW_KEY))
         .unwrap_or_default();
     let running_all = jobs.iter().filter(|j| j.running).count() as i64;
     let mine = |ctx_json: &str| {
-        serde_json::from_str::<serde_json::Value>(ctx_json)
-            .ok()
-            .and_then(|v| Provider::parse(v.get("reviewer")?.as_str()?))
-            .unwrap_or(setting)
-            == p
+        fixer == p
+            || serde_json::from_str::<serde_json::Value>(ctx_json)
+                .ok()
+                .and_then(|v| Provider::parse(v.get("reviewer")?.as_str()?))
+                .unwrap_or(setting)
+                == p
     };
     let running = jobs.iter().filter(|j| j.running && mine(&j.ctx)).count() as i64;
     let queued = jobs.iter().filter(|j| !j.running && mine(&j.ctx)).count() as i64;

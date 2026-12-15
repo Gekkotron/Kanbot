@@ -37,6 +37,7 @@ pub mod se_agent;
 pub mod se_errors;
 pub mod se_launch;
 pub mod se_launcher;
+pub mod se_screen;
 pub mod se_workspace;
 pub mod usage;
 pub mod usage_codex;

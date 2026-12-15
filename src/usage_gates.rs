@@ -85,7 +85,7 @@ impl Snapshot {
         for p in UsageGates::in_use(&w, &r, &running) {
             in_use.push((
                 p,
-                workers::running_agents_on(conn, REVIEW_KEY, p, r.reviewer)?,
+                workers::running_agents_on(conn, REVIEW_KEY, p, r.reviewer, r.fixer)?,
             ));
         }
         Ok(Snapshot {
