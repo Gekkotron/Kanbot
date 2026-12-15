@@ -256,3 +256,66 @@ fn a_json_validate_failed_block_keeps_the_cap() {
         Plan::GiveUp { .. }
     ));
 }
+
+#[test]
+fn network_retries_do_not_use_up_the_cap_of_a_later_capped_block() {
+    // Seven network retries, then a block of a capped kind: the cap counts only the retries
+    // of capped blocks, so the capped failure still gets its first try (T-698).
+    let json = "review: network error: Groq: no valid JSON from the model after 3 tries (json_validate_failed)";
+    for capped_block in [json, CHECKOUT_AUTH] {
+        let mut rows = episode(7, NETWORK, t0() + Duration::minutes(8));
+        let at = t0() + Duration::minutes(9);
+        rows.push(row(
+            16,
+            at,
+            "move",
+            Some("testing"),
+            &retry_comment("x", 8, false),
+        ));
+        rows.push(row(17, at, "move", Some("blocked"), capped_block));
+        let Plan::Retry {
+            attempt, capped, ..
+        } = plan(&rows, at + Duration::minutes(1))
+        else {
+            panic!("expected a retry after {capped_block}");
+        };
+        assert_eq!((attempt, capped), (1, true));
+    }
+}
+
+#[test]
+fn only_retries_of_capped_blocks_count_toward_the_cap() {
+    // Capped and network blocks interleaved: the 5 capped retries are spent, the network
+    // ones between them do not count, and the next capped block gives up.
+    let json = "review: network error: Groq: no valid JSON from the model after 3 tries (json_validate_failed)";
+    let mut rows = vec![row(1, t0(), "move", Some("blocked"), json)];
+    let mut id = 1;
+    for i in 0..10 {
+        let at = t0() + Duration::minutes(i + 1);
+        let next = if i % 2 == 0 { NETWORK } else { json };
+        id += 1;
+        rows.push(row(
+            id,
+            at,
+            "move",
+            Some("testing"),
+            &retry_comment("x", 1, false),
+        ));
+        id += 1;
+        rows.push(row(id, at, "move", Some("blocked"), next));
+    }
+    // Retries 1, 3, 5, 7, 9 followed json blocks; the last block is json.
+    assert!(matches!(
+        plan(&rows, t0() + Duration::minutes(12)),
+        Plan::GiveUp { .. }
+    ));
+    rows.truncate(rows.len() - 2);
+    let Plan::Retry {
+        attempt, capped, ..
+    } = plan(&rows, t0() + Duration::minutes(12))
+    else {
+        panic!("expected a retry");
+    };
+    // The last block is a network one: uncapped, numbered over every retry of the episode.
+    assert_eq!((attempt, capped), (10, false));
+}

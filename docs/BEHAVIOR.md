@@ -1740,7 +1740,11 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   block, and a checkout failure that classifies as permanent (for example `HTTP
   401: Bad credentials`) or that nothing matches, keep the cap and the text above. The delay of
   retry N stays 5, 10, 20, 40, then 60 minutes. An uncapped retry moves the card with `review:
-  retrying after a transient failure (<reason>), attempt N` (no `of 5`).
+  retrying after a transient failure (<reason>), attempt N` (no `of 5`). (T-698) The cap
+  counts only the episode's retries of capped blocks (a retry belongs to the latest block
+  before it), and so does N in `attempt N of 5`: uncapped retries made earlier (a run of
+  network errors) do not use it up, so a capped block that follows them still gets its 5
+  retries. N of an uncapped retry counts every retry of the episode.
 - (Kanbot, T-592) An uncapped episode with at least one retry whose first block (the first move
   into `blocked` by `agent:review` after the episode start) is 6 hours old gets, in the sweep
   that finds no comment by `agent:review` starting with `↻ still failing` in the last 6 hours
