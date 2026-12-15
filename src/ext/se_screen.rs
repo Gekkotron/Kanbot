@@ -19,8 +19,7 @@ const BULLETS: [char; 9] = ['✦', '⏺', '●', '•', '✕', '✗', '✖', '�
 /// the last one that starts a message (a bulleted line, a [`MARKER`] line or a stop-error
 /// line), else the last paragraph. A prompt echo (see [`echoes_prompt`] and [`echo_end`])
 /// ends any message above it, and nothing in it starts one: only lines after it can be the
-/// newest message. Lines are trimmed and lose their
-/// bullet. `None` when nothing is left.
+/// newest message. Lines are trimmed and lose their bullet. `None` when nothing is left.
 pub fn screen_message(screen: &str) -> Option<String> {
     let raw: Vec<&str> = screen.lines().collect();
     let lines: Vec<&str> = raw.iter().map(|l| l.trim()).collect();
