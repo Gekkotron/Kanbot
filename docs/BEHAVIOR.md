@@ -1236,10 +1236,56 @@ start():
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
    `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) `GH_TOKEN` (the
    `KANBAN_GH_USER` token read at start) only on the calls that reach `origin`: every `git
-   fetch origin ...` and `git push origin HEAD:<head>`, so gh's credential helper (`gh auth
+   fetch origin ...` and `git push --no-verify origin HEAD:<head>`, so gh's credential helper (`gh auth
    git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
    account. Every other git call and the dependency installs get none: the installs run the
-   PR's lifecycle scripts (A.2.11, child environment). The push's own hooks still run with it.
+   PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The PR's lifecycle
+   scripts and the fixer run unsandboxed and can write the repo's `.git/config`, and
+   anything it makes a fetch or push run would run with the token. So the fetches and the
+   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT=12`,
+   `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`; git reads it after the repo's config, so
+   it wins, and passes it to its own child processes):
+   - `core.hooksPath=/dev/null`: no repo hook. husky's `prepare` points `core.hooksPath`
+     into the PR's own `.husky/`, and a fetch or push runs more than `pre-push`:
+     `reference-transaction` on every ref it updates, `pre-auto-gc` from a fetch's
+     automatic maintenance. The push also adds `--no-verify`. CI checks the pushed commit
+     instead, as it does for every push.
+   - `credential.helper=` (empty), then `credential.helper=!gh auth git-credential`: the
+     empty value drops every helper read before it (the repo's, URL-scoped
+     `credential.<url>.helper`, the user's own), so gh's helper is the only one asked for
+     the password and the only one told it on `store`.
+   - `core.askPass=<user's>` and `core.sshCommand=<user's>`: no repo-chosen password prompt
+     or SSH command, but the user's own one is kept. Read once when the run starts, never
+     from the repo's config: `core.sshCommand` from the user's global config file, else the
+     system one (`git config --global|--system --includes --get`), else `GIT_SSH` from the
+     runner's environment (single-quoted for the shell), else `ssh`; `core.askPass` the same
+     way, else `SSH_ASKPASS`, else empty. This keeps git's own order (`core.sshCommand`
+     before `GIT_SSH`, `core.askPass` before `SSH_ASKPASS`), which a pinned value would
+     otherwise cut short. `GIT_SSH_COMMAND` / `GIT_ASKPASS` in the runner's environment
+     still win over both. A `core.sshCommand` set only in the repo's own `.git/config` (a
+     per-repo key, say) is ignored on these calls; pick the key with an SSH host alias in
+     `~/.ssh/config` (`git@github.com-work:o/r.git`), which plain `ssh` honours, or set the
+     command in the user's global config or `GIT_SSH_COMMAND`. (The read is not run in the
+     repo, so an `includeIf "gitdir:..."` in the global config does not match it.)
+   - `protocol.ext.allow=never`, `protocol.file.allow=never`, `protocol.git.allow=never`:
+     no transport that runs a local program the repo's config picks (`ext::<command>`, a
+     local path's `remote.<name>.uploadpack` / `receivepack`, which are multi-valued with
+     the repo's value first and cannot be pinned, `git://`'s `core.gitProxy`). The review's
+     `origin` is GitHub over HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own
+     environment still wins over every `protocol.*` setting: `scripts/memcheck.sh` sets it
+     to `file`, as its scratch `origin` is a local path.
+   - `core.fsmonitor=false`, `core.alternateRefsCommand=true`,
+     `fetch.recurseSubmodules=false`, `maintenance.auto=false`: no other local program a
+     fetch runs. A fetch reads the index for its submodule check, which runs a repo-set
+     fsmonitor program; once `objects/info/alternates` is written it runs
+     `core.alternateRefsCommand` (`true` lists no alternate refs); it fetches no submodule;
+     and it skips the `git maintenance run --auto` it would end with. That step's `gc
+     --auto`, which the repo's `gc.auto` / `gc.autoPackLimit` can trigger, repacks with
+     `--cruft`, which runs every `gc.recentObjectsHook` through the shell. That key is
+     multi-valued, so it cannot be pinned.
+   Not covered: network config in the repo (`http.proxy`, `http.sslVerify`,
+   `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
+   scripts and the fixer away from `.git/config` closes that.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -1366,8 +1412,9 @@ Block `review: push failed: <tail>`. **Kanbot change:** the push and the depende
 with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
 `git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
 sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
-shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
-hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a push
+rejection's text is not pushed out by colour codes (the push runs no repo hook, so no hook
+output comes back from it). Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
@@ -2873,7 +2920,10 @@ user accounts, one shared token. Off by default.
   Disconnect phones or turning phone access off.
 - **Turning it off** closes the LAN listener at once, ends its WebSocket clients and deletes
   the token; a connection the listener had already accepted is refused from then on, since no
-  token is valid. Disconnect phones ends the LAN WebSocket clients too.
+  token is valid. Disconnect phones ends the LAN WebSocket clients too. (Kanbot, T-585) The
+  gate takes the revoke signal before it checks the token, so a revoke that lands between the
+  gate and the socket's handler still ends that socket at once. A LAN socket the gate did not
+  hand that signal to still ends on the next revoke.
 - **Start.** When `kanbot serve` starts with phone access on, the LAN listener starts with the
   stored token (a new one if none is stored). A failure (no address, bind error, non-loopback
   host) is logged and shown in Settings, never retried; the loopback board starts anyway.

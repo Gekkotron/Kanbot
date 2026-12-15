@@ -11,8 +11,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
+use tokio::sync::watch;
 
 use super::{ApiError, AppState, base_routes, finish};
+use crate::phone::control::PhoneAccess;
 use crate::phone::token;
 
 /// The 401 text, as a page for navigations and as `detail` for API calls.
@@ -37,20 +39,57 @@ fn phone_access_path(path: &str) -> bool {
     path == "/api/phone-access" || path.starts_with("/api/phone-access/")
 }
 
-/// The token check in front of every LAN route but `/pair`. `/ws` is checked here too,
-/// before the upgrade is accepted.
-pub async fn gate(State(state): State<AppState>, req: Request, next: Next) -> Response {
+/// A LAN WebSocket's view of phone access: it ends when the epoch moves past the one the
+/// gate saw, so a revoke between the gate and the handler is not missed.
+#[derive(Clone)]
+pub struct Revocation(pub watch::Receiver<u64>);
+
+/// What the gate decides for one LAN request.
+pub enum Admission {
+    /// `/pair`: no token needed.
+    Pairing,
+    /// No valid token: 401.
+    Refused,
+    /// A phone-access route: 404 on the LAN.
+    NotFound,
+    /// Served. `/ws` carries its [`Revocation`].
+    Admitted { revocation: Option<Revocation> },
+}
+
+/// The gate's decision for `req`. The epoch receiver is taken before the token is checked:
+/// a rotate or turn-off that lands after that point moves the epoch past this receiver's
+/// mark, so the socket sees it even when it lands before the WebSocket handler runs.
+pub fn admit(phone: &PhoneAccess, req: &Request) -> Admission {
     let path = req.uri().path();
     if path == "/pair" {
-        return next.run(req).await;
+        return Admission::Pairing;
     }
-    if !state.phone.accepts(token::presented(req.headers())) {
-        return not_paired(req.headers());
+    let closed = Revocation(phone.closed());
+    if !phone.accepts(token::presented(req.headers())) {
+        return Admission::Refused;
     }
     if phone_access_path(path) {
-        return ApiError::not_found("Not Found").into_response();
+        return Admission::NotFound;
     }
-    next.run(req).await
+    Admission::Admitted {
+        revocation: (path == "/ws").then_some(closed),
+    }
+}
+
+/// The token check in front of every LAN route but `/pair`. `/ws` is checked here too,
+/// before the upgrade is accepted.
+pub async fn gate(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    match admit(&state.phone, &req) {
+        Admission::Pairing => next.run(req).await,
+        Admission::Refused => not_paired(req.headers()),
+        Admission::NotFound => ApiError::not_found("Not Found").into_response(),
+        Admission::Admitted { revocation } => {
+            if let Some(revocation) = revocation {
+                req.extensions_mut().insert(revocation);
+            }
+            next.run(req).await
+        }
+    }
 }
 
 /// Whether the request is a page load (it accepts HTML), not an API call.

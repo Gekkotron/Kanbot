@@ -20,7 +20,11 @@ fn a_fixer_whose_edits_the_runner_commits_gets_add_commit_then_push() {
             .position(|c| c.contains(needle))
             .unwrap_or_else(|| panic!("no call with {needle}: {calls:?}"))
     };
-    let (add, commit, push) = (pos("add -A"), pos(" commit -m "), pos(" push origin"));
+    let (add, commit, push) = (
+        pos("add -A"),
+        pos(" commit -m "),
+        pos(" push --no-verify origin"),
+    );
     assert!(add < commit && commit < push, "{calls:?}");
     assert!(calls[commit].contains("fix: review findings, round 1 (Codex)"));
     assert!(calls[commit].contains("Co-Authored-By: Codex <noreply@openai.com>"));
@@ -60,7 +64,7 @@ fn a_fixer_that_cannot_run_git_gets_the_merge_started_by_the_runner() {
         pos(" fetch origin +refs/heads/main:"),
         pos(" merge --no-edit origin/main"),
         pos(" commit -m "),
-        pos(" push origin"),
+        pos(" push --no-verify origin"),
     );
     assert!(
         fetch < merge && merge < commit && commit < push,

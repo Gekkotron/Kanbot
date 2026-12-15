@@ -1,7 +1,8 @@
 //! `git` as the review runner uses it (docs/BEHAVIOR.md, A.2.3 and A.4): a detached
 //! worktree of the PR branch in the run dir, its head, push and refresh. Every call carries
 //! the review's git identity and a `PATH` that finds node and the package managers; only the
-//! calls that reach `origin` (fetch, push) also carry the GitHub token.
+//! calls that reach `origin` (fetch, push) also carry the GitHub token, with the config
+//! that could run a repo-chosen program pinned (hooks, credential helpers, transports).
 
 use std::ffi::OsString;
 use std::io;
@@ -11,9 +12,46 @@ use std::time::Duration;
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use super::plain::{NO_COLOR_ENV, head};
+use super::remote_tools::RemoteTools;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const ERROR_CHARS: usize = 300;
+
+/// Config pinned on every call that carries the token (fetch, push). The PR's lifecycle
+/// scripts and the fixer run unsandboxed and can write the repo's `.git/config`; anything
+/// it makes git run would run with `GH_TOKEN` in its environment. Command-line config is
+/// read last, so each entry wins over the repo's value:
+/// - no repo hook (`reference-transaction`, `pre-auto-gc`, `pre-push`);
+/// - the empty `credential.helper` drops every helper read before it (the repo's, the
+///   URL-scoped ones, the user's), so gh's helper is the only one asked for the password
+///   and the only one told it on `store`;
+/// - `core.askPass` and `core.sshCommand` (between these entries, see [`Self::remote_env`])
+///   are pinned to the user's own [`RemoteTools`], not the repo's;
+/// - no transport that runs a local program the repo's config picks: `ext::<cmd>`, a local
+///   path's `remote.<name>.uploadpack`/`receivepack` (multi-valued with the repo's value
+///   first, so not pinnable), `git://`'s `core.gitProxy`. The review's origin is GitHub over
+///   HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own environment still wins (memcheck
+///   sets it for its local-path origin);
+/// - no other local program a fetch runs: `core.fsmonitor` (the fetch reads the index for
+///   its submodule check), `core.alternateRefsCommand` (once `objects/info/alternates` is
+///   written; `true` lists no alternate refs), no submodule fetch at all, and no
+///   auto-maintenance after it (`maintenance.auto`): its `gc --auto` can repack with
+///   `--cruft`, which runs every `gc.recentObjectsHook`, a multi-valued key that cannot be
+///   pinned.
+const REMOTE_CONFIG_HEAD: [(&str, &str); 3] = [
+    ("core.hooksPath", "/dev/null"),
+    ("credential.helper", ""),
+    ("credential.helper", "!gh auth git-credential"),
+];
+const REMOTE_CONFIG_TAIL: [(&str, &str); 7] = [
+    ("protocol.ext.allow", "never"),
+    ("protocol.file.allow", "never"),
+    ("protocol.git.allow", "never"),
+    ("core.fsmonitor", "false"),
+    ("core.alternateRefsCommand", "true"),
+    ("fetch.recurseSubmodules", "false"),
+    ("maintenance.auto", "false"),
+];
 
 /// The refspec that mirrors a remote branch into `refs/remotes/origin`.
 fn refspec(head: &str) -> String {
@@ -73,6 +111,7 @@ pub struct ReviewGit<'a> {
     run_dir: PathBuf,
     env: Vec<(String, String)>,
     token: Option<String>,
+    tools: RemoteTools,
 }
 
 impl<'a> ReviewGit<'a> {
@@ -82,6 +121,7 @@ impl<'a> ReviewGit<'a> {
             run_dir: run_dir.to_path_buf(),
             env,
             token: None,
+            tools: RemoteTools::default(),
         }
     }
 
@@ -94,13 +134,39 @@ impl<'a> ReviewGit<'a> {
         self
     }
 
-    /// The token env of a call that reaches `origin`.
-    fn remote_env(&self) -> Vec<(&str, &str)> {
-        self.token
-            .as_deref()
-            .map(|t| ("GH_TOKEN", t))
+    /// Pin `tools` as the SSH command and password prompt of fetch and push instead of plain
+    /// `ssh` and none (see [`RemoteTools::resolve`]): the user's own, never the repo's.
+    pub fn with_remote_tools(mut self, tools: RemoteTools) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    /// The command-line config of a call that reaches `origin`, in order: see
+    /// [`REMOTE_CONFIG_HEAD`].
+    fn remote_config(&self) -> Vec<(&str, &str)> {
+        let tools = [
+            ("core.askPass", self.tools.ask_pass.as_str()),
+            ("core.sshCommand", self.tools.ssh_command.as_str()),
+        ];
+        REMOTE_CONFIG_HEAD
             .into_iter()
+            .chain(tools)
+            .chain(REMOTE_CONFIG_TAIL)
             .collect()
+    }
+
+    /// The env of a call that reaches `origin`: the token, and [`Self::remote_config`] as
+    /// command-line config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`),
+    /// which git reads after the repo's config and passes on to its own child processes.
+    fn remote_env(&self) -> Vec<(String, String)> {
+        let config = self.remote_config();
+        let mut env = vec![("GIT_CONFIG_COUNT".into(), config.len().to_string())];
+        for (i, (k, v)) in config.iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{i}"), k.to_string()));
+            env.push((format!("GIT_CONFIG_VALUE_{i}"), v.to_string()));
+        }
+        env.extend(self.token.clone().map(|t| ("GH_TOKEN".into(), t)));
+        env
     }
 
     /// Run any program with the review's environment and colour off, in `cwd`.
@@ -131,7 +197,7 @@ impl<'a> ReviewGit<'a> {
     }
 
     /// [`Self::git`] with `extra` set on top of the review's environment.
-    fn git_with(&self, dir: &Path, args: &[&str], extra: &[(&str, &str)]) -> (bool, String) {
+    fn git_with(&self, dir: &Path, args: &[&str], extra: &[(String, String)]) -> (bool, String) {
         let mut spec = CmdSpec::new("git")
             .arg("-C")
             .arg(dir)
@@ -204,13 +270,17 @@ impl<'a> ReviewGit<'a> {
             .collect())
     }
 
-    /// `git push origin HEAD:<head>` with colour off (its pre-push hook prints the output
-    /// a failure quotes): success and the trimmed output.
+    /// `git push --no-verify origin HEAD:<head>` with colour off: success and the trimmed
+    /// output. No repo hook or credential helper runs (see [`REMOTE_CONFIG_HEAD`]; `--no-verify`
+    /// says so for `pre-push` too). CI runs the same checks on the pushed commit.
     pub fn push(&self, wt: &Path, head: &str) -> (bool, String) {
         let refspec = format!("HEAD:{head}");
-        let mut extra = NO_COLOR_ENV.to_vec();
+        let mut extra: Vec<(String, String)> = NO_COLOR_ENV
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         extra.extend(self.remote_env());
-        let (ok, text) = self.git_with(wt, &["push", "origin", &refspec], &extra);
+        let (ok, text) = self.git_with(wt, &["push", "--no-verify", "origin", &refspec], &extra);
         (ok, text.trim().to_string())
     }
 

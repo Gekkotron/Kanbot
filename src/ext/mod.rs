@@ -31,6 +31,7 @@ pub mod orca_launcher;
 pub mod orca_parse;
 pub mod picker;
 pub mod plain;
+pub mod remote_tools;
 pub mod se;
 pub mod se_agent;
 pub mod se_errors;
