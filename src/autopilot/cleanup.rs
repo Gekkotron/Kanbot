@@ -52,23 +52,64 @@ pub fn item_merged(item: &WorktreeItem) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("merged"))
 }
 
-/// Delete the worktree, or close it keeping the files, and why. `merged_on_github` is only
-/// asked when the item itself does not say the PR is merged.
+/// What the card's PR says. [`decide`] asks only when the item does not say it is merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardPr {
+    /// The card's PR is merged on GitHub.
+    Merged,
+    /// The card's PR is not merged, or GitHub could not say.
+    NotMerged,
+    /// The card has no PR at all. `Ok` when the worktree's HEAD is already on the target
+    /// branch; `Err` is why the files are kept.
+    NoPr(Result<(), String>),
+}
+
+/// The launcher's item says a PR exists for the worktree (a state, not an empty string).
+pub fn has_pr_state(item: &WorktreeItem) -> bool {
+    item.pr_state.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+/// Delete the worktree, or close it keeping the files, and why. `pr` is only asked when the
+/// item does not itself say its PR is merged.
 pub fn decide(
     card_status: &str,
     item: &WorktreeItem,
-    merged_on_github: impl FnOnce() -> bool,
+    pr: impl FnOnce(&WorktreeItem) -> CardPr,
 ) -> (Action, String) {
     if card_status != "done" {
         return (Action::Close, format!("card {card_status}"));
     }
-    if !(item_merged(item) || merged_on_github()) {
-        return (Action::Close, "PR not merged".into());
+    if item_merged(item) {
+        return delete_if_clean(item);
     }
-    if !is_clean(item) {
-        return (Action::Close, "uncommitted or unpushed work".into());
+    match pr(item) {
+        CardPr::Merged => delete_if_clean(item),
+        CardPr::NotMerged => (Action::Close, "PR not merged".into()),
+        CardPr::NoPr(landed) => delete_without_pr(item, landed),
     }
-    (Action::Delete, String::new())
+}
+
+fn delete_if_clean(item: &WorktreeItem) -> (Action, String) {
+    if is_clean(item) {
+        (Action::Delete, String::new())
+    } else {
+        (Action::Close, "uncommitted or unpushed work".into())
+    }
+}
+
+/// A card with no PR: the work is safe to delete when the tree is clean and HEAD is already
+/// on the target branch (`landed`). The unpushed count is not used: a commit that is not on
+/// the target branch fails `landed`.
+fn delete_without_pr(item: &WorktreeItem, landed: Result<(), String>) -> (Action, String) {
+    match item.uncommitted {
+        Some(0) => {}
+        Some(_) => return (Action::Close, "no PR and uncommitted work".into()),
+        None => return (Action::Close, "no PR and uncommitted count unknown".into()),
+    }
+    match landed {
+        Ok(()) => (Action::Delete, String::new()),
+        Err(why) => (Action::Close, why),
+    }
 }
 
 /// What a cleanup attempt comes to before any `se` call.
@@ -93,7 +134,7 @@ pub fn evaluate(
     items: &Result<Vec<WorktreeItem>, String>,
     card_status: &str,
     seen: Option<&str>,
-    merged_on_github: impl FnOnce() -> bool,
+    pr: impl FnOnce(&WorktreeItem) -> CardPr,
 ) -> Outcome {
     let items = match items {
         Ok(i) => i,
@@ -115,7 +156,7 @@ pub fn evaluate(
     if item.is_primary {
         return Outcome::Result("failed", "primary worktree, left alone".into());
     }
-    let (action, reason) = decide(card_status, item, merged_on_github);
+    let (action, reason) = decide(card_status, item, pr);
     if seen == Some("closed") && action == Action::Close {
         return Outcome::Result("closed", reason);
     }

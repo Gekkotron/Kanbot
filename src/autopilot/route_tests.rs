@@ -330,3 +330,27 @@ fn a_gone_worker_of_a_launcher_not_read_this_run_waits_instead_of_being_blocked(
     assert_eq!(f.status(&se_card), "in_progress");
     assert_eq!(f.worker_row(se_row).state, WorkerState::Running);
 }
+
+#[test]
+fn a_clean_orca_worktree_of_a_card_without_a_pr_on_the_target_is_removed() {
+    let (f, card, wt) = orca_cleanup("", "abc123");
+    // the card has no PR: the worker row's PR goes
+    f.ctx
+        .store
+        .write(|tx| {
+            tx.execute("UPDATE workers SET pr=NULL", [])?;
+            Ok(())
+        })
+        .unwrap();
+    f.fake.on(
+        &format!("git -C {wt} rev-list --count origin/main..HEAD"),
+        CmdOutput::ok("0\n"),
+    );
+    let out = cleanup_released(&f.ctx, &f.ctx.gh(), NOW, &[]).unwrap();
+    assert_eq!(out, [(card, "wt-1".into(), "deleted".into())]);
+    assert!(
+        orca_calls(&f).contains(&format!("{ORCA} worktree rm --worktree id:r1::{wt} --json")),
+        "{:?}",
+        orca_calls(&f)
+    );
+}
