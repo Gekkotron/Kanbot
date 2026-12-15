@@ -2,8 +2,8 @@
 //!
 //! git redraws its progress with `\r` (`Updating files:  39%`), so the head of its stderr is
 //! often progress, and the cause sits on a later line. [`error_detail`] drops the progress
-//! and keeps the lines that say what failed: `fatal:`/`error:` first, then the latest lines
-//! that still fit in 200 characters.
+//! and keeps the lines that say what failed: `fatal:`/`error:` (any case) first, then the
+//! latest lines that still fit in 200 characters.
 
 use std::sync::OnceLock;
 
@@ -21,9 +21,13 @@ fn progress() -> &'static Regex {
     })
 }
 
-/// A line git or a tool prints for the failure itself.
+/// A line git or a tool prints for the failure itself: `fatal:`/`error:` in any case, so a
+/// Rust-style `Error: ...` head line from `se` stays too (T-679).
 fn is_priority(seg: &str) -> bool {
-    seg.starts_with("fatal:") || seg.starts_with("error:")
+    ["fatal:", "error:"].iter().any(|p| {
+        seg.get(..p.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(p))
+    })
 }
 
 /// The detail of a failed command's stderr, at most [`CAP`] characters, one line.
