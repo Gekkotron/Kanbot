@@ -163,6 +163,7 @@ Order:
    **Kanbot change:** a card whose `_process` fails is skipped for this pass as before, and is
    also counted: the `failed` part (only when M > 0) names the first one with its error on one
    line, cut to 200 characters (`…`), and makes the pass an error for `last_error` (A.1.2).
+   **Kanbot change (T-673):** the detail of a failed `se` or `git` call (`se <cmd> failed (<code>): <detail>`, `git <cmd> failed: <detail>`) is its stderr without the `\r`-redrawn progress segments (`Updating files:  39%`); the `fatal:`/`error:` lines are kept first, then the latest other lines that fit; cut to 200 characters, no ellipsis (`src/ext/error_text.rs`). The text shape is unchanged.
    **Kanbot change:** when a card's `_process` fails because super.engineering stopped
    answering after the preflight (an `se` error saying `could not configure socket`, `could not
    verify app instance`, `connection refused`/`reset`, `broken pipe` or `timed out`, or `se`
