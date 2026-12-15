@@ -235,3 +235,59 @@ fn a_removal_must_say_removed() {
         "[worktree_not_removed] A checkout is still at the path."
     );
 }
+
+#[test]
+fn a_truncated_list_is_refused() {
+    assert_eq!(whole(&result("worktree-list.json"), "worktrees"), Ok(()));
+    assert_eq!(whole(&result("repo-list.json"), "repos"), Ok(()));
+    let cut = json!({"worktrees": [{"id": "a"}], "totalCount": 250, "truncated": true});
+    assert_eq!(
+        whole(&cut, "worktrees").unwrap_err(),
+        "[list_truncated] Orca listed 1 of 250 worktrees"
+    );
+    let cut = json!({"repos": [], "truncated": true});
+    assert_eq!(
+        whole(&cut, "repos").unwrap_err(),
+        "[list_truncated] Orca listed only the first 0 repos"
+    );
+}
+
+#[test]
+fn an_agent_keeps_the_leaf_of_its_pane() {
+    let all = agents(&result("agent-list.json"));
+    assert_eq!(
+        all[1].leaf.as_deref(),
+        Some("cff81553-d8ae-41e9-b275-a1bbe6607b60")
+    );
+    let bare = json!({"agents": [{"kind": "terminal"}, {"kind": "terminal", "paneKey": "x"}]});
+    assert!(agents(&bare).iter().all(|a| a.leaf.is_none()));
+}
+
+#[test]
+fn terminals_are_found_by_the_leaf_of_their_pane() {
+    let list = terminals(&result("terminal-list.json"));
+    let claude = "11111111-1111-4111-8111-111111111111";
+    let at = |leaf: &str| -> Vec<&str> {
+        list.iter()
+            .filter(|t| t.at(leaf))
+            .map(|t| t.handle.as_str())
+            .collect()
+    };
+    assert_eq!(at(claude), ["term_claude"]);
+    assert!(at("99999999-9999-4999-8999-999999999999").is_empty());
+    assert!(terminals(&json!({})).is_empty());
+}
+
+#[test]
+fn an_orphaned_terminal_is_found_by_its_recorded_pane_key() {
+    let list = json!({"terminals": [
+        {"handle": "term_orphan", "tabId": "pty:p-1", "leafId": "pty:p-1",
+         "recordedPaneKey": "tab-1:11111111-1111-4111-8111-111111111111", "orphaned": true},
+        {"leafId": "no-handle"}
+    ]});
+    let rows = terminals(&list);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].handle, "term_orphan");
+    assert!(rows[0].at("11111111-1111-4111-8111-111111111111"));
+    assert!(rows[0].at("pty:p-1"));
+}

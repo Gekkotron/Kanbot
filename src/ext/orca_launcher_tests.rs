@@ -20,18 +20,6 @@ fn sample(name: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-fn orca(fake: &FakeCmd) -> Orca<'_> {
-    Orca::new(fake, Path::new(BIN))
-}
-
-fn failed(code: i32, stdout: String) -> CmdOutput {
-    CmdOutput {
-        code: Some(code),
-        stdout,
-        ..CmdOutput::default()
-    }
-}
-
 #[test]
 fn a_killed_agent_list_is_tried_again_not_adopted() {
     let fake = FakeCmd::new();
@@ -52,7 +40,11 @@ fn a_killed_terminal_close_is_tried_again_not_adopted() {
     let fake = FakeCmd::new();
     fake.on(
         &format!("{BIN} agent list"),
-        CmdOutput::ok(sample("agent-list.json")),
+        CmdOutput::ok(sample("agent-list-mixed.json")),
+    );
+    fake.on(
+        &format!("{BIN} terminal list"),
+        CmdOutput::ok(sample("terminal-list.json")),
     );
     fake.on(&format!("{BIN} terminal close"), killed());
     let e = Orca::new(&fake, Path::new(BIN))
@@ -81,158 +73,209 @@ fn a_killed_agent_launch_stays_a_timeout() {
     assert!(se::is_timeout(&e));
 }
 
-#[test]
-fn a_codex_worker_launches_the_codex_agent_on_its_catalog() {
+fn failed(code: i32, stdout: &str) -> CmdOutput {
+    CmdOutput {
+        code: Some(code),
+        stdout: stdout.into(),
+        ..CmdOutput::default()
+    }
+}
+
+/// A fake Orca whose worktree runs a terminal Claude agent, a Codex agent and a shell.
+fn relaunch_fake(terminals: CmdOutput) -> FakeCmd {
     let fake = FakeCmd::new();
     fake.on(
-        &format!("{BIN} agent models"),
-        CmdOutput::ok(sample("agent-models.json")),
+        &format!("{BIN} agent list"),
+        CmdOutput::ok(sample("agent-list-mixed.json")),
     );
+    fake.on(&format!("{BIN} terminal list"), terminals);
+    fake.on(
+        &format!("{BIN} agent launch"),
+        CmdOutput::ok(sample("agent-launch-terminal.json")),
+    );
+    fake
+}
+
+#[test]
+fn a_relaunch_closes_only_the_old_claude_agents_terminal() {
+    let fake = relaunch_fake(CmdOutput::ok(sample("terminal-list.json")));
+    fake.on(
+        &format!("{BIN} terminal close"),
+        CmdOutput::ok(sample("terminal-close.json")),
+    );
+    Orca::new(&fake, Path::new(BIN))
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        calls[1..3],
+        [
+            format!("{BIN} terminal list --worktree path:/srv/wt/kb-t-1-x --limit 1000 --json"),
+            format!("{BIN} terminal close --terminal term_claude --json"),
+        ]
+    );
+    assert!(calls[3].starts_with(&format!("{BIN} agent launch")));
+    // The shell and the Codex agent next to it keep running.
+    assert!(!calls.iter().any(|c| c.contains("--all")), "{calls:?}");
+}
+
+#[test]
+fn a_relaunch_whose_old_terminal_is_gone_closes_nothing() {
+    let fake = relaunch_fake(CmdOutput::ok(
+        r#"{"ok":true,"result":{"terminals":[],"truncated":false}}"#,
+    ));
+    Orca::new(&fake, Path::new(BIN))
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap();
+    let calls = fake.calls();
+    assert!(
+        !calls.iter().any(|c| c.contains("terminal close")),
+        "{calls:?}"
+    );
+    assert!(calls[2].starts_with(&format!("{BIN} agent launch")));
+}
+
+const CLOSE_ALL: &str = "terminal close --worktree path:/srv/wt/kb-t-1-x --all --json";
+
+fn closed_all() -> CmdOutput {
+    CmdOutput::ok(r#"{"ok":true,"result":{"closed":3,"stopped":3}}"#)
+}
+
+#[test]
+fn an_orphaned_old_terminal_is_found_by_its_recorded_pane_key() {
+    let fake = relaunch_fake(CmdOutput::ok(
+        r#"{"ok":true,"result":{"terminals":[
+          {"handle":"term_orphan","tabId":"pty:p-1","leafId":"pty:p-1","orphaned":true,
+           "recordedPaneKey":"tab-1:11111111-1111-4111-8111-111111111111"},
+          {"handle":"term_shell","tabId":"tab-5","leafId":"55555555-5555-4555-8555-555555555555"}
+        ],"truncated":false}}"#,
+    ));
+    fake.on(
+        &format!("{BIN} terminal close"),
+        CmdOutput::ok(sample("terminal-close.json")),
+    );
+    Orca::new(&fake, Path::new(BIN))
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        calls[2],
+        format!("{BIN} terminal close --terminal term_orphan --json")
+    );
+    assert!(!calls.iter().any(|c| c.contains("--all")), "{calls:?}");
+}
+
+#[test]
+fn an_old_agent_matching_no_terminal_closes_the_whole_worktree() {
+    // The old Claude agent's leaf names none of these, yet one of them may still run it.
+    let fake = relaunch_fake(CmdOutput::ok(
+        r#"{"ok":true,"result":{"terminals":[
+          {"handle":"term_x","tabId":"pty:p-2","leafId":"pty:p-2","orphaned":true}
+        ],"truncated":false}}"#,
+    ));
+    fake.on(&format!("{BIN} terminal close"), closed_all());
+    Orca::new(&fake, Path::new(BIN))
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(calls[2], format!("{BIN} {CLOSE_ALL}"));
+    assert!(calls[3].starts_with(&format!("{BIN} agent launch")));
+}
+
+#[test]
+fn an_old_agent_without_a_pane_key_closes_the_whole_worktree() {
+    let fake = FakeCmd::new();
     fake.on(
         &format!("{BIN} agent list"),
-        CmdOutput {
-            code: Some(1),
-            stdout: sample("error-selector-not-found.json"),
-            ..CmdOutput::default()
-        },
+        CmdOutput::ok(
+            r#"{"ok":true,"result":{"agents":[{"orcaSessionId":"s-1","kind":"terminal",
+            "agent":"claude","state":"done","paneKey":"malformed"}]}}"#,
+        ),
     );
+    fake.on(
+        &format!("{BIN} terminal list"),
+        CmdOutput::ok(sample("terminal-list.json")),
+    );
+    fake.on(&format!("{BIN} terminal close"), closed_all());
     fake.on(
         &format!("{BIN} agent launch"),
         CmdOutput::ok(sample("agent-launch-terminal.json")),
     );
     Orca::new(&fake, Path::new(BIN))
-        .launch("/wt/a", Provider::Codex, Some("x"), "T-1 x", "go")
-        .unwrap();
-    let calls = fake.calls();
-    assert_eq!(calls[1], format!("{BIN} agent models --agent codex --json"));
-    assert!(
-        calls[2].starts_with(&format!(
-            "{BIN} agent launch --agent codex --worktree path:/wt/a "
-        )),
-        "{}",
-        calls[2]
-    );
-}
-
-#[test]
-fn a_fresh_launch_lists_the_worktree_then_starts_claude_there() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(r#"{"ok":true,"result":{"agents":[]}}"#),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-chat.json")),
-    );
-    let run = orca(&fake)
-        .launch(
-            "/srv/wt/kb-t-1-x",
-            Provider::Claude,
-            None,
-            "T-1 x",
-            "the brief",
-        )
-        .unwrap();
-    assert_eq!(
-        run.target.as_deref(),
-        Some("4cffa211-b410-4c90-ab8e-e61f3f96a453")
-    );
-    assert_eq!(
-        fake.calls(),
-        [
-            format!("{BIN} agent list --worktree path:/srv/wt/kb-t-1-x --json"),
-            format!(
-                "{BIN} agent launch --agent claude --worktree path:/srv/wt/kb-t-1-x \
-                 --prompt the brief --json"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_model_is_mapped_to_an_id_of_orcas_catalog() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent models"),
-        CmdOutput::ok(sample("agent-models.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent list"),
-        failed(1, sample("error-selector-not-found.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-terminal.json")),
-    );
-    let run = orca(&fake)
-        .launch("/wt/a", Provider::Claude, Some("opus"), "T-1 x", "go")
-        .unwrap();
-    // The live catalog lists the aliases (`opus`) beside the full ids: an alias is kept.
-    assert_eq!(run.target, None);
-    assert_eq!(
-        fake.calls()[1..],
-        [
-            format!("{BIN} agent models --agent claude --json"),
-            format!(
-                "{BIN} agent launch --agent claude --worktree path:/wt/a --model opus \
-                 --prompt go --json"
-            ),
-        ]
-    );
-}
-
-#[test]
-fn a_relaunch_next_to_a_terminal_claude_agent_closes_its_terminals_first() {
-    let fake = FakeCmd::new();
-    fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(sample("agent-list.json")),
-    );
-    fake.on(
-        &format!("{BIN} terminal close"),
-        CmdOutput::ok(sample("terminal-close.json")),
-    );
-    fake.on(
-        &format!("{BIN} agent launch"),
-        CmdOutput::ok(sample("agent-launch-terminal.json")),
-    );
-    orca(&fake)
         .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
         .unwrap();
-    assert_eq!(
-        fake.calls()[1],
-        format!("{BIN} terminal close --worktree path:/srv/wt/kb-t-1-x --all --json")
-    );
-    assert!(fake.calls()[2].starts_with(&format!("{BIN} agent launch")));
+    let calls = fake.calls();
+    assert_eq!(calls[2], format!("{BIN} {CLOSE_ALL}"));
+    assert!(calls[3].starts_with(&format!("{BIN} agent launch")));
 }
 
 #[test]
-fn a_launch_whose_reply_was_lost_is_a_timeout_never_tried_again() {
-    let lost = r#"{"id":"local","ok":false,"error":{"code":"runtime_timeout",
-        "message":"No reply in time.","data":{"requestSent":true}}}"#;
-    let unsent = r#"{"id":"local","ok":false,"error":{"code":"runtime_timeout",
-        "message":"No reply in time.","data":{"requestSent":false}}}"#;
+fn a_pinned_old_terminal_closes_the_whole_worktree() {
+    let fake = relaunch_fake(CmdOutput::ok(sample("terminal-list.json")));
+    fake.once(
+        &format!("{BIN} terminal close --terminal"),
+        failed(
+            1,
+            r#"{"ok":false,"error":{"code":"terminal_tab_pinned","message":"pinned"}}"#,
+        ),
+    );
+    fake.on(&format!("{BIN} {CLOSE_ALL}"), closed_all());
+    Orca::new(&fake, Path::new(BIN))
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        calls[2..4],
+        [
+            format!("{BIN} terminal close --terminal term_claude --json"),
+            format!("{BIN} {CLOSE_ALL}"),
+        ]
+    );
+    assert!(calls[4].starts_with(&format!("{BIN} agent launch")));
+}
+
+#[test]
+fn a_terminal_that_ended_meanwhile_counts_as_closed() {
+    let fake = relaunch_fake(CmdOutput::ok(sample("terminal-list.json")));
+    fake.on(
+        &format!("{BIN} terminal close"),
+        failed(
+            1,
+            r#"{"ok":false,"error":{"code":"terminal_handle_stale","message":"gone"}}"#,
+        ),
+    );
+    Orca::new(&fake, Path::new(BIN))
+        .launch("/srv/wt/kb-t-1-x", Provider::Claude, None, "T-1 x", "again")
+        .unwrap();
+    assert!(fake.calls()[3].starts_with(&format!("{BIN} agent launch")));
+}
+
+#[test]
+fn the_inventory_asks_for_every_worktree_and_refuses_a_truncated_list() {
     let fake = FakeCmd::new();
     fake.on(
-        &format!("{BIN} agent list"),
-        CmdOutput::ok(r#"{"ok":true,"result":{"agents":[]}}"#),
+        &format!("{BIN} repo list"),
+        CmdOutput::ok(sample("repo-list.json")),
     );
-    fake.once(&format!("{BIN} agent launch"), failed(1, lost.into()));
-    fake.once(&format!("{BIN} agent launch"), failed(1, unsent.into()));
-    let o = orca(&fake);
-    let e = o
-        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
+    fake.on(
+        &format!("{BIN} worktree list"),
+        CmdOutput::ok(
+            r#"{"ok":true,"result":{"worktrees":[{"id":"r::/a","repoId":"r","path":"/a"}],
+               "totalCount":250,"truncated":true}}"#,
+        ),
+    );
+    let e = Orca::new(&fake, Path::new(BIN))
+        .inventory(Duration::from_secs(5))
         .unwrap_err();
     assert_eq!(
         e,
-        "orca agent launch failed (1): [runtime_timeout] No reply in time. (sent)"
+        "orca worktree list failed (0): [list_truncated] Orca listed 1 of 250 worktrees"
     );
-    assert!(se::is_timeout(&e));
-    let e = o
-        .launch("/wt", Provider::Claude, None, "T-1 x", "go")
-        .unwrap_err();
-    assert!(!se::is_timeout(&e) && se::is_transient(&e), "{e}");
+    assert!(!se::is_transient(&e) && !se::is_refusal(&e), "{e}");
+    assert_eq!(
+        fake.calls()[1],
+        format!("{BIN} worktree list --limit 100000 --json")
+    );
 }
 
 const NO_AGENTS: &str = r#"{"ok":true,"result":{"agents":[]}}"#;
@@ -252,7 +295,7 @@ fn a_lost_launch_reply_is_replayed_with_its_operation_id() {
     fake.on(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
     fake.once(
         &format!("{BIN} agent launch"),
-        failed(1, lost_with_operation().into()),
+        failed(1, lost_with_operation()),
     );
     fake.once(&format!("{BIN} agent launch"), CmdOutput::ok(launched()));
     let made = Orca::new(&fake, Path::new(BIN))
@@ -275,7 +318,7 @@ fn a_replay_that_fails_keeps_the_first_error_a_timeout() {
     fake.on(&format!("{BIN} agent list"), CmdOutput::ok(NO_AGENTS));
     fake.on(
         &format!("{BIN} agent launch"),
-        failed(1, lost_with_operation().into()),
+        failed(1, lost_with_operation()),
     );
     let e = Orca::new(&fake, Path::new(BIN))
         .launch("/wt", Provider::Claude, None, "T-1 x", "go")

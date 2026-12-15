@@ -714,8 +714,8 @@ the review runner, an agent) does not wake it: only a person or an outside clien
    cannot create worktrees for this project (<value>)`).
    **Kanbot (T-642):** the run reads one inventory per launcher used by those projects
    (super.engineering alone when there are none): `se workspace list`, or `orca repo list
-   --json` then `orca worktree list --json` (an Orca repo is a project, its id also the
-   workspace). Each project is looked up in its own launcher's, and the texts name it: `repo
+   --json` then `orca worktree list --limit 100000 --json` (an Orca repo is a project, its id
+   also the workspace; a list Orca marks `truncated` fails the read with `[list_truncated]`). Each project is looked up in its own launcher's, and the texts name it: `repo
    not registered in Orca`, `Orca cannot create worktrees for this project (<value>)`. When no
    launcher answers, the run returns `"skip: <Name> not reachable (<error>)"` (joined with `;
    ` when several fail; `skip: super.engineering not reachable (...)` on a board on it alone,
@@ -1032,7 +1032,13 @@ id order. Writes use the actor `autopilot`.
   new worker instead (below). Kanbot (T-642): on Orca, a wake sends to a chat agent with
   `orca agent send --id <id> --text <text> --json`; Orca cannot send to a terminal agent, so
   the comment then goes to a new session in the same worktree (the Orca backend first closes
-  the worktree's terminals when a terminal Claude agent is listed there).
+  the terminal of each terminal agent of the worker's CLI (T-611) listed there, found by its pane in `orca terminal
+  list --worktree path:<p> --limit 1000 --json` (the row's `leafId`, or its `recordedPaneKey`
+  for an orphaned PTY) and closed with `orca terminal close --terminal <handle> --json`; the
+  worktree's other terminals, a person's shells included, keep running. When such an agent's
+  pane matches no row while other terminals are listed, or Orca refuses the close with
+  `terminal_tab_pinned`, it closes them all with `orca terminal close --worktree path:<p> --all
+  --json` instead, so two workers never share the worktree).
 - **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
   within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a
@@ -1316,10 +1322,56 @@ start():
    `KANBAN_GIT_NAME` / `KANBAN_GIT_EMAIL` (no default; see A.1.1); PATH appended with
    `~/.local/bin:/opt/homebrew/bin:/usr/local/bin`. (Kanbot) `GH_TOKEN` (the
    `KANBAN_GH_USER` token read at start) only on the calls that reach `origin`: every `git
-   fetch origin ...` and `git push origin HEAD:<head>`, so gh's credential helper (`gh auth
+   fetch origin ...` and `git push --no-verify origin HEAD:<head>`, so gh's credential helper (`gh auth
    git-credential`) authenticates an HTTPS `origin` as that user rather than as gh's active
    account. Every other git call and the dependency installs get none: the installs run the
-   PR's lifecycle scripts (A.2.11, child environment). The push's own hooks still run with it.
+   PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The PR's lifecycle
+   scripts and the fixer run unsandboxed and can write the repo's `.git/config`, and
+   anything it makes a fetch or push run would run with the token. So the fetches and the
+   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT=12`,
+   `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`; git reads it after the repo's config, so
+   it wins, and passes it to its own child processes):
+   - `core.hooksPath=/dev/null`: no repo hook. husky's `prepare` points `core.hooksPath`
+     into the PR's own `.husky/`, and a fetch or push runs more than `pre-push`:
+     `reference-transaction` on every ref it updates, `pre-auto-gc` from a fetch's
+     automatic maintenance. The push also adds `--no-verify`. CI checks the pushed commit
+     instead, as it does for every push.
+   - `credential.helper=` (empty), then `credential.helper=!gh auth git-credential`: the
+     empty value drops every helper read before it (the repo's, URL-scoped
+     `credential.<url>.helper`, the user's own), so gh's helper is the only one asked for
+     the password and the only one told it on `store`.
+   - `core.askPass=<user's>` and `core.sshCommand=<user's>`: no repo-chosen password prompt
+     or SSH command, but the user's own one is kept. Read once when the run starts, never
+     from the repo's config: `core.sshCommand` from the user's global config file, else the
+     system one (`git config --global|--system --includes --get`), else `GIT_SSH` from the
+     runner's environment (single-quoted for the shell), else `ssh`; `core.askPass` the same
+     way, else `SSH_ASKPASS`, else empty. This keeps git's own order (`core.sshCommand`
+     before `GIT_SSH`, `core.askPass` before `SSH_ASKPASS`), which a pinned value would
+     otherwise cut short. `GIT_SSH_COMMAND` / `GIT_ASKPASS` in the runner's environment
+     still win over both. A `core.sshCommand` set only in the repo's own `.git/config` (a
+     per-repo key, say) is ignored on these calls; pick the key with an SSH host alias in
+     `~/.ssh/config` (`git@github.com-work:o/r.git`), which plain `ssh` honours, or set the
+     command in the user's global config or `GIT_SSH_COMMAND`. (The read is not run in the
+     repo, so an `includeIf "gitdir:..."` in the global config does not match it.)
+   - `protocol.ext.allow=never`, `protocol.file.allow=never`, `protocol.git.allow=never`:
+     no transport that runs a local program the repo's config picks (`ext::<command>`, a
+     local path's `remote.<name>.uploadpack` / `receivepack`, which are multi-valued with
+     the repo's value first and cannot be pinned, `git://`'s `core.gitProxy`). The review's
+     `origin` is GitHub over HTTPS or SSH. `GIT_ALLOW_PROTOCOL` in the runner's own
+     environment still wins over every `protocol.*` setting: `scripts/memcheck.sh` sets it
+     to `file`, as its scratch `origin` is a local path.
+   - `core.fsmonitor=false`, `core.alternateRefsCommand=true`,
+     `fetch.recurseSubmodules=false`, `maintenance.auto=false`: no other local program a
+     fetch runs. A fetch reads the index for its submodule check, which runs a repo-set
+     fsmonitor program; once `objects/info/alternates` is written it runs
+     `core.alternateRefsCommand` (`true` lists no alternate refs); it fetches no submodule;
+     and it skips the `git maintenance run --auto` it would end with. That step's `gc
+     --auto`, which the repo's `gc.auto` / `gc.autoPackLimit` can trigger, repacks with
+     `--cruft`, which runs every `gc.recentObjectsHook` through the shell. That key is
+     multi-valued, so it cannot be pinned.
+   Not covered: network config in the repo (`http.proxy`, `http.sslVerify`,
+   `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
+   scripts and the fixer away from `.git/config` closes that.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
@@ -1446,8 +1498,9 @@ Block `review: push failed: <tail>`. **Kanbot change:** the push and the depende
 with `NO_COLOR=1` and `FORCE_COLOR=0`, and every quoted command output (push and install tails,
 `git` errors, the merge refusal, CI failed logs) goes through `ext::plain` first: terminal escape
 sequences and control chars stripped, `\r` overwrites resolved, box-drawing rules over 3 chars
-shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a pre-push
-hook's failing test is not pushed out by colour codes. Rounds are numbered across both budgets (`🔧 fix round 3`,
+shortened, blank runs collapsed, trimmed; the tail or head is cut after that, so a push
+rejection's text is not pushed out by colour codes (the push runs no repo hook, so no hook
+output comes back from it). Rounds are numbered across both budgets (`🔧 fix round 3`,
 `fix-3.json` after two merge rounds). **Kanbot change from the Python runner**: agent-kanban
 counted conflict, CI and review fixes together (`rounds >= 2` -> Block `review: still not clean
 after 2 fix rounds:\n<remaining>`), so on a busy repo two base merges used up the budget and a
@@ -1663,7 +1716,9 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - (Kanbot, T-592) The cap of 5 applies by block kind. A block whose class (`domain::transient`)
   is recoverable has no cap: `review: network error` (its text classified, an unmatched one being network; an HTTP 503 is an outage, `HTTP 401: Bad credentials` is permanent and capped), `review: CI never got a GitHub
   runner` (API outage), and a checkout failure whose text classifies as network, outage or usage
-  limit. A timeout block, and a checkout failure that classifies as permanent (for example `HTTP
+  limit. (T-681) A `review: network error` block ending with `(json_validate_failed)` is capped:
+  a diff the model cannot answer in JSON fails every retry, each one 3 paid calls. A timeout
+  block, and a checkout failure that classifies as permanent (for example `HTTP
   401: Bad credentials`) or that nothing matches, keep the cap and the text above. The delay of
   retry N stays 5, 10, 20, 40, then 60 minutes. An uncapped retry moves the card with `review:
   retrying after a transient failure (<reason>), attempt N` (no `of 5`).
@@ -1959,11 +2014,12 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
     (`s` rounded up), else `rate limited, <first x-ratelimit-reset-* header as name: value>`,
     else `rate limited`.
   - 400 whose body has `error.code == "json_validate_failed"` (Groq: the model wrote no valid
-    JSON in `json_object` mode; T-674): when `error.failed_generation` holds a JSON object, it
-    is the answer, read as a `content`. Otherwise call again at once (no sleep), at most 3
+    JSON in `json_object` mode; T-674): when `error.failed_generation` holds a JSON object with
+    a `findings` array (T-681: one cut off inside the array is not, even when a finding parses
+    alone), it is the answer, read as a `content`. Otherwise call again at once (no sleep), at most 3
     calls; the third such 400 -> network error `<Name>: no valid JSON from the model after 3
-    tries (json_validate_failed)`, so the review is retried by A.2.8 instead of blocking on an
-    unreadable verdict.
+    tries (json_validate_failed)`, so the review is retried by A.2.8 (capped, T-681) instead of
+    blocking on an unreadable verdict.
   - 5xx, no HTTP status, a curl failure (stderr tail 200 chars, else `<Name>: curl failed`):
     network error. Any other status: `is_error` answer `HTTP <code>: <message>`.
 - Failures of a non-Claude agent, in `kanbot review` (a Claude reviewer keeps A.2.3/A.2.4; its
@@ -2968,7 +3024,10 @@ user accounts, one shared token. Off by default.
   Disconnect phones or turning phone access off.
 - **Turning it off** closes the LAN listener at once, ends its WebSocket clients and deletes
   the token; a connection the listener had already accepted is refused from then on, since no
-  token is valid. Disconnect phones ends the LAN WebSocket clients too.
+  token is valid. Disconnect phones ends the LAN WebSocket clients too. (Kanbot, T-585) The
+  gate takes the revoke signal before it checks the token, so a revoke that lands between the
+  gate and the socket's handler still ends that socket at once. A LAN socket the gate did not
+  hand that signal to still ends on the next revoke.
 - **Start.** When `kanbot serve` starts with phone access on, the LAN listener starts with the
   stored token (a new one if none is stored). A failure (no address, bind error, non-loopback
   host) is logged and shown in Settings, never retried; the loopback board starts anyway.

@@ -244,10 +244,130 @@ fn head_subjects_push_refresh_and_remove() {
     g.remove(Path::new("/repo"), Path::new("/wt"));
     let calls = fake.calls();
     assert!(calls.contains(&"git -C /wt log --first-parent --format=%s old..HEAD".to_string()));
-    assert!(calls.contains(&"git -C /wt push origin HEAD:feat/x".to_string()));
+    assert!(calls.contains(&"git -C /wt push --no-verify origin HEAD:feat/x".to_string()));
     assert!(calls.contains(&"git -C /wt checkout --detach origin/feat/x".to_string()));
     assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
     assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
+}
+
+fn env_of(spec: &CmdSpec, key: &str) -> Option<String> {
+    spec.env
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.to_string_lossy().into_owned())
+}
+
+/// The command-line config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`)
+/// a spec carries, in order.
+fn command_line_config(spec: &CmdSpec) -> Vec<(String, String)> {
+    let count: usize = env_of(spec, "GIT_CONFIG_COUNT").map_or(0, |c| c.parse().unwrap());
+    (0..count)
+        .map(|i| {
+            let key = env_of(spec, &format!("GIT_CONFIG_KEY_{i}")).unwrap();
+            (key, env_of(spec, &format!("GIT_CONFIG_VALUE_{i}")).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let g = git(&fake).with_token("tok");
+    let (repo, wt) = (Path::new("/repo"), Path::new("/wt"));
+    g.checkout(repo, "feat/x").unwrap();
+    g.refresh(wt, "feat/x").unwrap();
+    g.start_merge(wt, "main").unwrap();
+    let (ok, _) = g.push(wt, "feat/x");
+    assert!(ok);
+    let remote: Vec<CmdSpec> = fake
+        .specs()
+        .into_iter()
+        .filter(|s| {
+            let line = s.line();
+            line.contains(" fetch origin ") || line.contains(" push --no-verify origin ")
+        })
+        .collect();
+    assert_eq!(remote.len(), 4, "{:?}", fake.calls());
+    for spec in &remote {
+        let line = spec.line();
+        assert_eq!(env_of(spec, "GH_TOKEN").as_deref(), Some("tok"), "{line}");
+        // Command-line config is read after the repo's config, so it wins, and it reaches
+        // git's own children.
+        let pinned: Vec<(&str, &str)> = vec![
+            // No repo hook: `reference-transaction`, `pre-auto-gc`, `pre-push`.
+            ("core.hooksPath", "/dev/null"),
+            // The empty value drops every helper read before it, the repo's own and the
+            // URL-scoped ones included; then gh's helper is the only one asked or told.
+            ("credential.helper", ""),
+            ("credential.helper", "!gh auth git-credential"),
+            // No repo-chosen program for a password prompt or an SSH origin: the user's
+            // own (`RemoteTools`), here the defaults.
+            ("core.askPass", ""),
+            ("core.sshCommand", "ssh"),
+            // Transports that run a local program the repo's config picks: `ext::<cmd>`,
+            // a local path's `remote.<name>.uploadpack` / `receivepack` (multi-valued, the
+            // repo's comes first, so it cannot be pinned), `git://`'s `core.gitProxy`.
+            ("protocol.ext.allow", "never"),
+            ("protocol.file.allow", "never"),
+            ("protocol.git.allow", "never"),
+            // Local programs a fetch runs outside the transport: the fsmonitor hook (the
+            // fetch reads the index for its submodule check), the alternates' ref lister
+            // (once `objects/info/alternates` is written), and no submodule fetch at all.
+            ("core.fsmonitor", "false"),
+            ("core.alternateRefsCommand", "true"),
+            ("fetch.recurseSubmodules", "false"),
+            // No auto-maintenance after a fetch: its `gc --auto` can run a cruft repack,
+            // which runs every `gc.recentObjectsHook` (multi-valued, so not pinnable).
+            ("maintenance.auto", "false"),
+        ];
+        let pinned: Vec<(String, String)> = pinned
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(command_line_config(spec), pinned, "{line}");
+    }
+}
+
+#[test]
+fn fetch_and_push_pin_the_users_own_ssh_command_and_password_prompt() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let tools = RemoteTools {
+        ssh_command: "ssh -i ~/.ssh/work_key".into(),
+        ask_pass: "/opt/askpass".into(),
+    };
+    let g = git(&fake).with_token("tok").with_remote_tools(tools);
+    g.checkout(Path::new("/repo"), "feat/x").unwrap();
+    g.push(Path::new("/wt"), "feat/x");
+    let remote: Vec<CmdSpec> = fake
+        .specs()
+        .into_iter()
+        .filter(|s| s.line().contains(" origin "))
+        .collect();
+    assert_eq!(remote.len(), 2, "{:?}", fake.calls());
+    for spec in &remote {
+        let config = command_line_config(spec);
+        let get = |key: &str| -> Vec<&str> {
+            config
+                .iter()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.as_str())
+                .collect()
+        };
+        assert_eq!(get("core.sshCommand"), ["ssh -i ~/.ssh/work_key"]);
+        assert_eq!(get("core.askPass"), ["/opt/askpass"]);
+        assert_eq!(config.len(), 12);
+    }
+}
+
+#[test]
+fn local_git_calls_keep_the_repo_config() {
+    let fake = FakeCmd::new();
+    fake.on("", CmdOutput::ok(""));
+    let g = git(&fake).with_token("tok");
+    g.head_sha(Path::new("/wt")).unwrap();
+    assert_eq!(env_of(&fake.specs()[0], "GIT_CONFIG_COUNT"), None);
 }
 
 #[test]
@@ -266,12 +386,8 @@ fn only_the_calls_that_reach_origin_carry_the_token() {
     g.exec("npm", ["ci"], wt, GIT_TIMEOUT).unwrap();
     for spec in fake.specs() {
         let line = spec.line();
-        let remote = line.contains(" fetch origin ") || line.contains(" push origin ");
-        let token = spec
-            .env
-            .iter()
-            .find(|(k, _)| k == "GH_TOKEN")
-            .map(|(_, v)| v.to_string_lossy().into_owned());
+        let remote = line.contains(" fetch origin ") || line.contains(" push --no-verify origin ");
+        let token = env_of(&spec, "GH_TOKEN");
         if remote {
             assert_eq!(token.as_deref(), Some("tok"), "{line}");
         } else {
@@ -281,7 +397,7 @@ fn only_the_calls_that_reach_origin_carry_the_token() {
     let remotes = fake
         .calls()
         .iter()
-        .filter(|c| c.contains(" fetch origin ") || c.contains(" push origin "))
+        .filter(|c| c.contains(" fetch origin ") || c.contains(" push --no-verify origin "))
         .count();
     assert_eq!(remotes, 6, "{:?}", fake.calls());
 }

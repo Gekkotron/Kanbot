@@ -339,13 +339,30 @@ fn a_failed_generation_holding_json_is_the_verdict() {
 }
 
 #[test]
+fn a_failed_generation_cut_off_inside_the_findings_is_retried() {
+    // The first finding parses on its own, but the whole verdict does not (T-681).
+    let body = r#"{"error":{"message":"Failed to validate JSON.","code":"json_validate_failed","failed_generation":"{\"findings\":[{\"severity\":\"nit\",\"file\":\"a\",\"summary\":\"x\"},{\"severity\":\"important\",\"summary\":\"regex"}}"#;
+    let (r, sleeps, calls, _d) = run(
+        vec![(400, "", body), (200, "HTTP/2 200\r\n\r\n", VERDICT)],
+        Some("k"),
+    );
+    assert_eq!(
+        core::parse_verdict(&r.unwrap().value),
+        core::Verdict::Findings(vec![])
+    );
+    assert!(sleeps.is_empty());
+    assert_eq!(calls, 2);
+}
+
+#[test]
 fn repeated_json_validate_failures_are_a_transient_error() {
     let (r, sleeps, calls, _d) = run(vec![(400, "", JSON_FAILED); 3], Some("k"));
     let Err(AgentError::Network(t)) = r else {
         panic!("{r:?}");
     };
     assert!(t.contains("json_validate_failed"), "{t}");
-    // The review's transient-block retry (A.2.8) must not read it as a permanent failure.
+    // No permanent pattern (`400`, `invalid_request_error`) is in the text: it classifies as
+    // `unknown`, which the review's retry (A.2.8) reads as a capped json_validate_failed block.
     assert_eq!(
         crate::domain::transient::classify(&t).class,
         crate::domain::transient::Class::Permanent

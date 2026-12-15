@@ -200,8 +200,11 @@ impl Agent for ChatApi<'_> {
                 return Err(AgentError::TooLarge(http::message(&body)));
             }
             if let Some(generated) = http::json_validate_failed(code, &body) {
-                // A verdict with a slip around it is still a verdict.
-                if json_in(&generated).is_some() {
+                // A verdict with a slip around it is still a verdict; a generation cut off
+                // inside the findings is not, even when its first finding parses alone.
+                if json_in(&generated)
+                    .is_some_and(|v| v.get("findings").is_some_and(Value::is_array))
+                {
                     let reply = json!({"choices": [{"message": {"content": generated}}]});
                     return Ok(self.answer(&reply.to_string(), tail(&out.stderr, 2000)));
                 }

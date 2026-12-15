@@ -12,4 +12,7 @@ list/read/send`, `terminal close`, `worktree rm`). Home and scratch paths were r
 
 Answers a live run did not give are inline in the tests, marked as built from Orca's runtime
 code: `worktree rm` with `removing: true` or a kept checkout, and an agent without a session id.
+Two files are built the same way, not captured: `agent-list-mixed.json` (a terminal Claude
+agent, a terminal Codex agent and two chats in one worktree) and `terminal-list.json` (their
+terminals plus a shell, matched to the agents by the leaf of their `paneKey`).
 To refresh: start Orca, repeat the commands above, then replace the paths.
