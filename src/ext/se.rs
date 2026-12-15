@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
+use super::error_text::error_detail;
 use crate::domain::provider::Provider;
 
 /// Timeout of the agent calls and of the preflight.
@@ -121,7 +122,7 @@ impl<'a> Se<'a> {
         } else {
             reply.out.stdout.clone()
         };
-        let detail: String = raw.trim().chars().take(200).collect();
+        let detail = error_detail(&raw);
         let code = reply
             .out
             .code

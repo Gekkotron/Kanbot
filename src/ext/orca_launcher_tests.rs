@@ -134,7 +134,10 @@ fn a_fresh_launch_lists_the_worktree_then_starts_claude_there() {
             "the brief",
         )
         .unwrap();
-    assert_eq!(run.target.as_deref(), Some("chat-0003"));
+    assert_eq!(
+        run.target.as_deref(),
+        Some("4cffa211-b410-4c90-ab8e-e61f3f96a453")
+    );
     assert_eq!(
         fake.calls(),
         [
@@ -165,13 +168,14 @@ fn a_model_is_mapped_to_an_id_of_orcas_catalog() {
     let run = orca(&fake)
         .launch("/wt/a", Provider::Claude, Some("opus"), "T-1 x", "go")
         .unwrap();
+    // The live catalog lists the aliases (`opus`) beside the full ids: an alias is kept.
     assert_eq!(run.target, None);
     assert_eq!(
         fake.calls()[1..],
         [
             format!("{BIN} agent models --agent claude --json"),
             format!(
-                "{BIN} agent launch --agent claude --worktree path:/wt/a --model claude-opus-5-5 \
+                "{BIN} agent launch --agent claude --worktree path:/wt/a --model opus \
                  --prompt go --json"
             ),
         ]

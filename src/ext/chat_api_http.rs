@@ -66,6 +66,23 @@ pub fn too_large(status: u16, body: &str) -> bool {
         .any(|p| b.contains(p))
 }
 
+/// Groq's 400 `json_validate_failed`: in `json_object` mode the model wrote no valid JSON,
+/// which another call usually fixes. `Some(failed_generation)`, empty when the model wrote
+/// nothing, when the answer is one.
+pub fn json_validate_failed(status: u16, body: &str) -> Option<String> {
+    if status != 400 {
+        return None;
+    }
+    let v = serde_json::from_str::<Value>(body).ok()?;
+    let e = v.get("error")?;
+    (e.get("code").and_then(Value::as_str) == Some("json_validate_failed")).then(|| {
+        e.get("failed_generation")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    })
+}
+
 /// The provider's own message (`error.message`), else the start of the body.
 pub fn message(body: &str) -> String {
     let msg = serde_json::from_str::<Value>(body).ok().and_then(|v| {
@@ -107,6 +124,23 @@ mod tests {
         assert!(too_large(429, "Request Too Large for model"));
         assert!(!too_large(500, "request too large"));
         assert!(!too_large(400, "bad json"));
+    }
+
+    #[test]
+    fn json_validate_failed_reads_groq_s_code_on_a_400_only() {
+        let body = r#"{"error":{"code":"json_validate_failed","failed_generation":"{\"a\":1}"}}"#;
+        assert_eq!(
+            json_validate_failed(400, body).as_deref(),
+            Some("{\"a\":1}")
+        );
+        let empty = r#"{"error":{"code":"json_validate_failed"}}"#;
+        assert_eq!(json_validate_failed(400, empty).as_deref(), Some(""));
+        assert_eq!(json_validate_failed(500, body), None);
+        assert_eq!(
+            json_validate_failed(400, r#"{"error":{"code":"other"}}"#),
+            None
+        );
+        assert_eq!(json_validate_failed(400, "not json"), None);
     }
 
     #[test]

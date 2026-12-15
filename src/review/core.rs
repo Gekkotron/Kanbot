@@ -137,6 +137,18 @@ fn text_of(claude: &Value) -> String {
         .collect()
 }
 
+/// Why an answer that is a JSON object without a `findings` list is no verdict.
+fn not_a_verdict<'a>(keys: impl Iterator<Item = &'a String>) -> String {
+    let mut keys: Vec<String> = keys.map(|k| k.chars().take(30).collect()).collect();
+    keys.sort();
+    keys.truncate(5);
+    format!(
+        "the reviewer answered with a JSON object without a `findings` list (keys: {}), \
+not a verdict",
+        keys.join(", ")
+    )
+}
+
 /// Read the JSON claude printed. Strict: a failed run, a missing `findings` list or any
 /// bad item makes the whole verdict unreadable. A boolean is not a line number.
 pub fn parse_verdict(claude: &Value) -> Verdict {
@@ -155,12 +167,17 @@ pub fn parse_verdict(claude: &Value) -> Verdict {
     {
         return Verdict::Unreadable(err);
     }
-    let Some(raw) = claude
-        .get("structured_output")
+    let out = claude.get("structured_output");
+    let Some(raw) = out
         .and_then(|o| o.get("findings"))
         .and_then(Value::as_array)
     else {
-        return Verdict::Unreadable(err);
+        return Verdict::Unreadable(match out.and_then(Value::as_object) {
+            // An object with no `findings` at all is no verdict (T-675: a reviewer without
+            // tools answered with the arguments of a file read). Name the keys, not the values.
+            Some(o) if !o.contains_key("findings") => not_a_verdict(o.keys()),
+            _ => err,
+        });
     };
     let mut findings = Vec::new();
     for item in raw {

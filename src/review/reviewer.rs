@@ -123,6 +123,33 @@ impl Run<'_> {
         }
     }
 
+    /// The review and its findings. An answer that is no verdict (not a failed run) is asked
+    /// for once more, then blocks the card with what it was (T-675). The first answer is
+    /// kept in `runner.log`: the retry writes the same raw files.
+    pub(super) fn review_findings(
+        &mut self,
+        number: i64,
+        base: &str,
+        prompt: &str,
+        rereview: Option<Rescope>,
+    ) -> Flow<Vec<core::Finding>> {
+        let mut retried = false;
+        loop {
+            let out = self.review_step(number, base, prompt, rereview)?;
+            let why = match core::parse_verdict(&out.value) {
+                core::Verdict::Findings(f) => return Ok(f),
+                core::Verdict::Unreadable(why) => why,
+            };
+            if retried || out.failed() {
+                return Err(Stop::Block(format!(
+                    "review: could not read the review verdict: {why}"
+                )));
+            }
+            self.log(&format!("review: verdict unreadable, asking again: {why}"));
+            retried = true;
+        }
+    }
+
     fn cannot_review(p: Provider, why: &str) -> Stop {
         Stop::Block(format!(
             "review: {} could not review: {why}. Pick another reviewer in the Review & merge menu to review it now.",

@@ -1,3 +1,29 @@
-{ "id": "rpc-11", "ok": true, "result": { "status": "accepted", "receipt": { "v": 1,
-  "kind": "chat", "orcaSessionId": "chat-0001", "requestId": "req-1",
-  "delivery": "admitted_queued" } }, "_meta": { "runtimeId": "rt-1" } }
+{
+  "id": "3606d4a5-8711-4920-8f4b-da02ca0752f6",
+  "ok": true,
+  "result": {
+    "status": "accepted",
+    "receipt": {
+      "v": 1,
+      "kind": "chat",
+      "orcaSessionId": "4cffa211-b410-4c90-ab8e-e61f3f96a453",
+      "requestId": "2f3b203e-8488-41e4-8671-9f70ab1264a5",
+      "delivery": "admitted_queued",
+      "chat": {
+        "sessionId": "4cffa211-b410-4c90-ab8e-e61f3f96a453",
+        "operationId": "1797278784195-2dcd783efd75b68777f6858c764569ba",
+        "fingerprint": "146e6f35a2cc743c790a1019c474c63335d6d5fe6aca3703e8644bc43915cc53",
+        "epoch": "fed9ddc9-19b5-4a94-bcfc-94c39017f89c",
+        "fence": 4,
+        "commandFingerprint": "5af1102aaacf3915e511c2c9c8770a50afa733c357305fe51a2959491cb98ff6"
+      }
+    },
+    "mutation": {
+      "requestId": "2f3b203e-8488-41e4-8671-9f70ab1264a5",
+      "replayed": false
+    }
+  },
+  "_meta": {
+    "runtimeId": "ee26c13d-1a17-44a9-bac3-c766ffbbf50a"
+  }
+}

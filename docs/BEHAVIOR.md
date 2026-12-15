@@ -166,6 +166,7 @@ Order:
    **Kanbot change:** a card whose `_process` fails is skipped for this pass as before, and is
    also counted: the `failed` part (only when M > 0) names the first one with its error on one
    line, cut to 200 characters (`…`), and makes the pass an error for `last_error` (A.1.2).
+   **Kanbot change (T-673):** the detail of a failed `se` or `git` call (`se <cmd> failed (<code>): <detail>`, `git <cmd> failed: <detail>`) is its stderr without the `\r`-redrawn progress segments (`Updating files:  39%`); the `fatal:`/`error:` lines are kept first, then the latest other lines that fit; cut to 200 characters, no ellipsis (`src/ext/error_text.rs`). The text shape is unchanged.
    **Kanbot change:** when a card's `_process` fails because super.engineering stopped
    answering after the preflight (an `se` error saying `could not configure socket`, `could not
    verify app instance`, `connection refused`/`reset`, `broken pipe` or `timed out`, or `se`
@@ -1404,7 +1405,8 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
 5. Review: `reviewed = HEAD sha`; `reviews += 1`; run claude (A.2.4) with the full review
    prompt, or (Kanbot, T-529) the re-review prompt when the review before asked for a fix
    round (step 6) and no merge round came since; usage-limit detect;
-   `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`.
+   `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`
+   (Kanbot, T-675: a reply that is not a failed run is asked for once more first).
    Comment `findings_comment(n, findings)`: `🔍 review round N: clean` or `🔍 review round N:` +
    lines `[important|nit] file[:line] — summary`.
 6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
@@ -1568,7 +1570,9 @@ again within a minute).
 - VERDICT_SCHEMA: `{"type":"object","required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","required":["severity","file","summary"],"properties":{"severity":{"enum":["important","nit"]},"file":{"type":"string"},"line":{"type":["integer","null"]},"summary":{"type":"string"}}}}}}`.
   `parse_verdict`: `is_error` -> fail with `result[:300]` (or "no structured_output");
   `structured_output.findings` must be a list and every item valid (strict; any bad item fails
-  the whole verdict); bool is not a line number.
+  the whole verdict); bool is not a line number. Kanbot (T-675): `structured_output` an object
+  with no `findings` key -> `the reviewer answered with a JSON object without a \`findings\`
+  list (keys: <sorted, up to 5>), not a verdict` (never the raw values).
 - Fix: `claude -p "<findings_text>\n\nFix only these. Run the repo's checks; its dependencies are
   already installed when it has a lockfile, so install nothing else. Run checks in the foreground
   and wait for them to finish: no background tasks or monitors, and do not end your turn while
@@ -1954,6 +1958,12 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
     calls; longer, missing or the third 429 -> limit, reason `rate limited, retry in <s> s`
     (`s` rounded up), else `rate limited, <first x-ratelimit-reset-* header as name: value>`,
     else `rate limited`.
+  - 400 whose body has `error.code == "json_validate_failed"` (Groq: the model wrote no valid
+    JSON in `json_object` mode; T-674): when `error.failed_generation` holds a JSON object, it
+    is the answer, read as a `content`. Otherwise call again at once (no sleep), at most 3
+    calls; the third such 400 -> network error `<Name>: no valid JSON from the model after 3
+    tries (json_validate_failed)`, so the review is retried by A.2.8 instead of blocking on an
+    unreadable verdict.
   - 5xx, no HTTP status, a curl failure (stderr tail 200 chars, else `<Name>: curl failed`):
     network error. Any other status: `is_error` answer `HTTP <code>: <message>`.
 - Failures of a non-Claude agent, in `kanbot review` (a Claude reviewer keeps A.2.3/A.2.4; its
@@ -1964,8 +1974,8 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   - Rejected -> Block `review: <Name> rejected the request: <why>` (`<why>` is `HTTP 401`,
     `HTTP 403`, `no API key: set it in Settings or <GROQ_API_KEY|NVIDIA_API_KEY>` or `the API key
     has spaces, quotes or control characters: set it again in Settings`). Not retried.
-  - Network (5xx, curl failure, no HTTP status) -> Block `review: network error: <text>`,
-    whatever the text, retried by A.2.8.
+  - Network (5xx, curl failure, no HTTP status, three `json_validate_failed`) -> Block
+    `review: network error: <text>`, whatever the text, retried by A.2.8.
   - Limit or too large, as a reviewer: see the fallback. A non-Claude fixer's limit: comment
     `review: <Name> usage limit reached, click Review & merge to retry`, exit 75 (not counted).
     A reviewer that fails with `is_error` and a usage-limit text counts as a limit too.

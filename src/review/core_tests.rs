@@ -173,6 +173,23 @@ fn unreadable_verdicts_say_why() {
 }
 
 #[test]
+fn a_tool_call_payload_is_named_not_echoed() {
+    // T-373: a reviewer without tools answered with the arguments of a file read.
+    let call = r#"{"owner":"o","repo":"r","path":"docs/ARCHITECTURE.md"}"#;
+    let v = parse_verdict(&json!({
+        "is_error": false,
+        "result": call,
+        "structured_output": serde_json::from_str::<serde_json::Value>(call).unwrap(),
+    }));
+    let Verdict::Unreadable(why) = v else {
+        panic!("{v:?}")
+    };
+    assert!(why.contains("without a `findings` list"), "{why}");
+    assert!(why.contains("owner, path, repo"), "{why}");
+    assert!(!why.contains("ARCHITECTURE"), "{why}");
+}
+
+#[test]
 fn comments_list_findings_and_blocking_ones_are_important() {
     let fs = [
         finding("important", "a.rs", Some(4), "boom"),

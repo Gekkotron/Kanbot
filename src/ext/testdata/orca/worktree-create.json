@@ -1,16 +1,75 @@
 {
-  "id": "rpc-3",
+  "id": "56d07197-d3e7-4109-b8ff-6b162571c211",
   "ok": true,
   "result": {
     "worktree": {
-      "id": "repo-1::/srv/wt/kb-t-2-y", "repoId": "repo-1", "path": "/srv/wt/kb-t-2-y",
-      "head": "abc123", "branch": "refs/heads/kb-t-2-y", "isBare": false,
-      "isMainWorktree": false, "displayName": "kb-t-2-y", "comment": "T-2 y",
-      "git": { "path": "/srv/wt/kb-t-2-y", "head": "abc123", "branch": "refs/heads/kb-t-2-y",
-               "isBare": false, "isMainWorktree": false }
+      "id": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e::/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+      "identity": {
+        "key": "wt2:local:52643cb9-c65a-4da3-941d-a003ef7885ba",
+        "executionHostId": "local",
+        "instanceId": "52643cb9-c65a-4da3-941d-a003ef7885ba"
+      },
+      "instanceId": "52643cb9-c65a-4da3-941d-a003ef7885ba",
+      "repoId": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e",
+      "projectId": "repo:940f4c17-4a1e-415c-b3f8-cdc2dcfe250e",
+      "hostId": "local",
+      "projectHostSetupId": "940f4c17-4a1e-415c-b3f8-cdc2dcfe250e",
+      "creatorProvenance": {
+        "kind": "host"
+      },
+      "path": "/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+      "head": "6af5dffde6c47880920c036bfac3a4acfb6ebfb5",
+      "branch": "refs/heads/kb-t-1-cap",
+      "isBare": false,
+      "isMainWorktree": false,
+      "displayName": "kb-t-1-cap",
+      "displayNameMode": "fixed",
+      "comment": "T-1 cap",
+      "linkedIssue": null,
+      "linkedPR": null,
+      "linkedLinearIssue": null,
+      "linkedLinearIssueWorkspaceId": null,
+      "linkedLinearIssueOrganizationUrlKey": null,
+      "linkedGitLabMR": null,
+      "linkedGitLabIssue": null,
+      "linkedBitbucketPR": null,
+      "linkedAzureDevOpsPR": null,
+      "linkedGiteaPR": null,
+      "linkedWorkItem": null,
+      "linkedTaskSourceContext": null,
+      "isArchived": false,
+      "isUnread": false,
+      "isPinned": false,
+      "sortOrder": 1797278735824,
+      "lastActivityAt": 1797278735824,
+      "createdAt": 1797278735824,
+      "cliProvenance": {
+        "kind": "created-by-cli",
+        "createdAt": 1797278735318
+      },
+      "baseRef": "main",
+      "workspaceStatus": "in-progress",
+      "parentWorktreeId": null,
+      "childWorktreeIds": [],
+      "lineage": null,
+      "workspaceLineage": null,
+      "git": {
+        "path": "/srv/orca/workspaces/scratch-repo/kb-t-1-cap",
+        "head": "6af5dffde6c47880920c036bfac3a4acfb6ebfb5",
+        "branch": "refs/heads/kb-t-1-cap",
+        "isBare": false,
+        "isMainWorktree": false
+      }
     },
-    "setup": { "policy": "skip" },
-    "startupTerminal": { "spawned": true, "handle": "term_s1", "surface": "terminal" }
+    "lineage": null,
+    "workspaceLineage": null,
+    "warnings": [],
+    "catalogVersion": {
+      "epoch": "305df9aa-85c2-4204-bd97-ed613c75e3a0",
+      "sequence": 6
+    }
   },
-  "_meta": { "runtimeId": "rt-1" }
+  "_meta": {
+    "runtimeId": "86cfdc2e-51b4-40b7-bd22-5e6aac24cf25"
+  }
 }
