@@ -403,3 +403,7 @@ mod stop_tests;
 #[cfg(test)]
 #[path = "sync_nudge_tests.rs"]
 mod nudge_tests;
+
+#[cfg(test)]
+#[path = "sync_branch_tests.rs"]
+mod branch_tests;

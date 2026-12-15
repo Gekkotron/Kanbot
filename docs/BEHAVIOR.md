@@ -227,7 +227,10 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
    `pr`; card `links[]` with `type=="pr"`; the agent status `pr_url`; else `gh pr list --head
    <branch> --json url --limit 1` (cwd=worktree), first for the branch checked out in the
    worktree (`git -C <worktree> rev-parse --abbrev-ref HEAD`, run only when no URL is known:
-   a worker may switch to a branch of its own; skipped when git fails or `HEAD` is detached),
+   a worker may switch to a branch of its own; skipped when git fails, `HEAD` is detached, or
+   it is a shared branch other than the row's `branch`: `main`, `master`, `develop`, or the
+   repo's target branch (`git -C <worktree> symbolic-ref --short refs/remotes/origin/HEAD`,
+   asked only then); a shared branch's PR is the repo's release PR, not the card's),
    then, if that found no PR and it differs, for the row's `branch` (the PR may have been
    opened there before the switch); no branch at all, no lookup. A worktree that is not a
    directory on disk (deleted while its card is still tracked) gets no git call and no
