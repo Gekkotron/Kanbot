@@ -11,6 +11,13 @@ use crate::ext::plain::head;
 
 const LIMIT_KEPT: usize = 200;
 
+/// Who reviews: the configured reviewer, or the fixer standing in for it (`Fallback::Fixer`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    Reviewer,
+    Fixer,
+}
+
 /// The stop for an agent error that is not a limit or a too large diff of a non-Claude
 /// agent; Claude's texts are the ones the runner always had.
 fn stop_for(p: Provider, e: AgentError) -> Stop {
@@ -124,8 +131,9 @@ impl Run<'_> {
     }
 
     /// The review and its findings. An answer that is no verdict (not a failed run) is asked
-    /// for once more, then blocks the card with what it was (T-675). The first answer is
-    /// kept in `runner.log`: the retry writes the same raw files.
+    /// for once more, then blocks the card with what it was (T-675). The retry asks the agent
+    /// that answered: after a fallback, the fixer again, not the limited reviewer (T-683).
+    /// The first answer is kept in `runner.log`: the retry writes the same raw files.
     pub(super) fn review_findings(
         &mut self,
         number: i64,
@@ -133,9 +141,10 @@ impl Run<'_> {
         prompt: &str,
         rereview: Option<Rescope>,
     ) -> Flow<Vec<core::Finding>> {
+        let mut by = By::Reviewer;
         let mut retried = false;
         loop {
-            let out = self.review_step(number, base, prompt, rereview)?;
+            let (out, answered) = self.review_step(by, number, base, prompt, rereview)?;
             let why = match core::parse_verdict(&out.value) {
                 core::Verdict::Findings(f) => return Ok(f),
                 core::Verdict::Unreadable(why) => why,
@@ -146,7 +155,7 @@ impl Run<'_> {
                 )));
             }
             self.log(&format!("review: verdict unreadable, asking again: {why}"));
-            retried = true;
+            (by, retried) = (answered, true);
         }
     }
 
@@ -157,36 +166,40 @@ impl Run<'_> {
         ))
     }
 
-    /// The review of the PR with the configured reviewer; `base` is the PR's base branch,
-    /// `prompt` the review round's prompt (full review or re-review), `rereview` what a
-    /// re-review checks, for the reviewers that build their own prompt.
-    pub(super) fn review_step(
+    /// The review of the PR with the configured reviewer, or straight with the fixer when
+    /// `by` says it stood in before; `base` is the PR's base branch, `prompt` the review
+    /// round's prompt (full review or re-review), `rereview` what a re-review checks, for the
+    /// reviewers that build their own prompt. Returns the answer and who gave it.
+    fn review_step(
         &mut self,
+        by: By,
         number: i64,
         base: &str,
         prompt: &str,
         rereview: Option<Rescope>,
-    ) -> Flow<AgentOut> {
-        let reviewer = self.t.reviewer;
-        let r = self.call_review(reviewer, number, base, prompt, rereview, false)?;
-        let why = match self.settle(reviewer, r)? {
-            Ok(out) => return Ok(out),
-            Err(why) => why,
-        };
-        let fixer = self.t.fixer;
-        let (rp, fp) = (reviewer.provider(), fixer.provider());
-        if self.cfg.fallback != Fallback::Fixer || fp == rp {
-            return Err(Self::cannot_review(rp, &why));
+    ) -> Flow<(AgentOut, By)> {
+        if by == By::Reviewer {
+            let reviewer = self.t.reviewer;
+            let r = self.call_review(reviewer, number, base, prompt, rereview, false)?;
+            let why = match self.settle(reviewer, r)? {
+                Ok(out) => return Ok((out, By::Reviewer)),
+                Err(why) => why,
+            };
+            let (rp, fp) = (reviewer.provider(), self.t.fixer.provider());
+            if self.cfg.fallback != Fallback::Fixer || fp == rp {
+                return Err(Self::cannot_review(rp, &why));
+            }
+            self.say(&format!(
+                "review: {} could not review ({why}); reviewing with {} instead",
+                rp.name(),
+                fp.name()
+            ));
         }
-        self.say(&format!(
-            "review: {} could not review ({why}); reviewing with {} instead",
-            rp.name(),
-            fp.name()
-        ));
+        let fixer = self.t.fixer;
         let r = self.call_review(fixer, number, base, prompt, rereview, true)?;
         match self.settle(fixer, r)? {
-            Ok(out) => Ok(out),
-            Err(why) => Err(Self::cannot_review(fp, &why)),
+            Ok(out) => Ok((out, By::Fixer)),
+            Err(why) => Err(Self::cannot_review(fixer.provider(), &why)),
         }
     }
 }

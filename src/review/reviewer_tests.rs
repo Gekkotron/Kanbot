@@ -190,6 +190,32 @@ fn a_limit_with_the_fixer_fallback_reviews_with_the_fixer() {
     assert_eq!(*fixer.stems.borrow(), ["review-1-fallback"]);
 }
 
+/// The unreadable-verdict retry asks the agent that answered (T-683): not the limited
+/// reviewer again, and the fallback comment is posted once.
+#[test]
+fn an_unreadable_fallback_verdict_is_asked_again_of_the_fixer_only() {
+    let mut h = Harness::new();
+    h.cfg.fallback = Fallback::Fixer;
+    let groq = FakeAgent::failing(Provider::Groq, AgentError::Limited("slow down".into()));
+    let tool_call =
+        out(r#"{"result":"{\"path\":\"docs/A.md\"}","structured_output":{"path":"docs/A.md"}}"#);
+    let fixer = FakeAgent::new(Provider::Claude, vec![Ok(tool_call), Ok(out(CLEAN))]);
+    assert_eq!(h.run_with_agents(Mode::Auto, None, &groq, &fixer), 0);
+    assert_eq!(
+        h.comments(),
+        [
+            "review: Groq could not review (slow down); reviewing with Claude instead",
+            "🔍 review round 1: clean"
+        ]
+    );
+    assert_eq!(groq.reviews_asked(), 1);
+    assert_eq!(
+        *fixer.stems.borrow(),
+        ["review-1-fallback", "review-1-fallback"]
+    );
+    assert_eq!(h.moves()[0].0, "done");
+}
+
 #[test]
 fn a_fixer_fallback_that_hits_the_claude_limit_retries_later() {
     let mut h = Harness::new();

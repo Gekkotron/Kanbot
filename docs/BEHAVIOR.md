@@ -1459,7 +1459,9 @@ Testing and not archived else comment `review: card left Testing, stopping` exit
    prompt, or (Kanbot, T-529) the re-review prompt when the review before asked for a fix
    round (step 6) and no merge round came since; usage-limit detect;
    `parse_verdict`; unparsable -> Block `review: could not read the review verdict: <err>`
-   (Kanbot, T-675: a reply that is not a failed run is asked for once more first).
+   (Kanbot, T-675: a reply that is not a failed run is asked for once more first, of the
+   agent that gave it: after a fallback (A.2.11), the fixer again, without a second fallback
+   comment; T-683).
    Comment `findings_comment(n, findings)`: `🔍 review round N: clean` or `🔍 review round N:` +
    lines `[important|nit] file[:line] — summary`.
 6. `important` findings -> fix round `Fix these blocking review findings on this PR:\n<[sev]
@@ -2041,7 +2043,9 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
   `review: <Name> could not review: <why>. Pick another reviewer in the Review & merge menu to
   review it now.` `fixer`: comment `review: <Name> could not review (<why>); reviewing with
   <Fixer> instead`, one review by the fixer agent; if that one is limited or too large: Block
-  with the same text naming the fixer.
+  with the same text naming the fixer. (Kanbot, T-683) Codex removes its `<stem>.out` before
+  each call, so a retry with the same stem that writes no reply is read as the failure in its
+  stderr, never as the previous reply.
 
 ## A.3 Agents, live updates and stats
 

@@ -60,6 +60,8 @@ impl<'a> Codex<'a> {
             review,
         } = *run;
         let out_file = run_dir.join(format!("{stem}.out"));
+        // A retry shares the stem: a run that writes no reply must not read the last one's.
+        let _ = fs::remove_file(&out_file);
         args.push("-o".into());
         args.push(out_file.display().to_string());
         if let Some(m) = &self.model {
