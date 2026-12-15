@@ -4,11 +4,19 @@
 // Make `parent`'s children exactly `wanted`, in order, touching as little as
 // possible: a node already in its place is left alone (it keeps focus, scroll
 // and its running animation), a node out of place is moved, a node that is not
-// wanted is removed. `parent` needs firstChild, insertBefore and removeChild;
-// each node needs nextSibling.
+// wanted is removed. An unwanted node at the cursor is removed before comparing,
+// so a card leaving a column does not shift (re-insert) every card below it.
+// `parent` needs firstChild, insertBefore and removeChild; each node needs
+// nextSibling.
 export function reconcileChildren(parent, wanted) {
+  const keep = new Set(wanted);
   let cur = parent.firstChild;
   for (const node of wanted) {
+    while (cur && !keep.has(cur)) {
+      const next = cur.nextSibling;
+      parent.removeChild(cur);
+      cur = next;
+    }
     if (cur === node) { cur = cur.nextSibling; continue; }
     parent.insertBefore(node, cur);
   }

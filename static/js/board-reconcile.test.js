@@ -43,6 +43,27 @@ test("reconcileChildren removes stale nodes in front of kept ones", () => {
   const p = fakeParent(["stale", "a", "b"]);
   reconcileChildren(p, ["a", "b"].map(p.node));
   assert.deepEqual(p.order(), ["a", "b"]);
+  assert.equal(p.ops, 1);
+});
+
+// A card leaving the middle of a column must not move the cards below it: a
+// moved node restarts its CSS animation and loses the shared-clock light.
+test("reconcileChildren removes a node from the middle without moving the rest", () => {
+  const p = fakeParent(["a", "x", "b", "c", "d"]);
+  const inserted = [];
+  const insertBefore = p.insertBefore.bind(p);
+  p.insertBefore = (n, ref) => { inserted.push(n.name); insertBefore(n, ref); };
+  reconcileChildren(p, ["a", "b", "c", "d"].map(p.node));
+  assert.deepEqual(p.order(), ["a", "b", "c", "d"]);
+  assert.deepEqual(inserted, []);
+  assert.equal(p.ops, 1);
+});
+
+test("reconcileChildren removes several scattered stale nodes in one op each", () => {
+  const p = fakeParent(["x", "a", "y", "z", "b", "w"]);
+  reconcileChildren(p, ["a", "b", "n"].map(p.node));
+  assert.deepEqual(p.order(), ["a", "b", "n"]);
+  assert.equal(p.ops, 5);
 });
 
 test("reconcileChildren empties a parent when nothing is wanted", () => {
