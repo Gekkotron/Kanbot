@@ -100,3 +100,12 @@ test("when that card has left the column the old offset is kept", () => {
   assert.equal(restoredScrollTop({ scrollTop: 400, taskId: "T-1", offset: 20 }, 0, null), 400);
   assert.equal(restoredScrollTop({ scrollTop: 400, taskId: null, offset: 0 }, 0, null), 400);
 });
+
+test("cardSignature is stable for an unchanged task and changes with what a card shows", async () => {
+  const { cardSignature } = await import("./board-card.js");
+  const t = { id: "T-1", title: "A", status: "backlog", priority: "normal", size: "S", project_id: "p" };
+  assert.equal(cardSignature(t), cardSignature({ ...t }));
+  assert.notEqual(cardSignature(t), cardSignature({ ...t, title: "B" }));
+  assert.notEqual(cardSignature(t), cardSignature({ ...t, priority: "high" }));
+  assert.notEqual(cardSignature(t), cardSignature({ ...t, size: "M" }));
+});
