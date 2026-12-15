@@ -188,17 +188,37 @@ pub fn lookup(
     }
 }
 
+/// Branch names shared by the whole repo, whatever its target branch: a PR whose head is one
+/// of them is a release PR, never a card's.
+const SHARED_BRANCHES: [&str; 3] = ["main", "master", "develop"];
+
+/// Whether a branch checked out in `wt` is the repo's, not a worker's: one of
+/// [`SHARED_BRANCHES`], or the repo's target branch (`origin/HEAD`, asked only for a branch
+/// that is not the recorded `workers.branch`).
+fn is_shared_branch(ctx: &Ctx, wt: &Path, branch: &str, recorded: Option<&str>) -> bool {
+    if recorded == Some(branch) {
+        return false;
+    }
+    SHARED_BRANCHES.contains(&branch)
+        || git::target_branch(&*ctx.cmd, &ctx.cfg.tool_path(), wt) == branch
+}
+
 /// The branches to look a PR up by, in order: the one checked out in the worktree (a worker
-/// may have switched to a branch of its own; skipped when git fails or `HEAD` is detached),
-/// then the recorded `workers.branch` (the PR may have been opened there before the
-/// switch). Empty names and repeats are dropped.
+/// may have switched to a branch of its own; skipped when git fails, `HEAD` is detached or
+/// it is a shared branch, whose PR is the repo's release PR), then the recorded
+/// `workers.branch` (the PR may have been opened there before the switch). Empty names and
+/// repeats are dropped.
 fn lookup_branches(ctx: &Ctx, w: &Worker) -> Vec<String> {
     let checked_out = w
         .worktree
         .as_deref()
         .filter(|wt| !wt.is_empty())
-        .and_then(|wt| git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), Path::new(wt)).ok())
-        .filter(|b| b != "HEAD");
+        .map(Path::new)
+        .and_then(|wt| {
+            git::current_branch(&*ctx.cmd, &ctx.cfg.tool_path(), wt)
+                .ok()
+                .filter(|b| b != "HEAD" && !is_shared_branch(ctx, wt, b, w.branch.as_deref()))
+        });
     let mut out: Vec<String> = Vec::new();
     for b in checked_out.into_iter().chain(w.branch.clone()) {
         if !b.is_empty() && !out.contains(&b) {
