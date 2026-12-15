@@ -328,11 +328,11 @@ impl UsageGate {
         Some(st.fresh(now)?.five_hour.as_ref()?.resets_at)
     }
 
-    /// When the day window resets (unix seconds), from the last fresh reading: the window
-    /// Gemini limits on. `None` without a fresh reading or without the window.
-    pub fn day_resets_at(&self) -> Option<i64> {
+    /// The day window (how much is used, when it resets), from the last fresh reading: the
+    /// window Gemini limits on. `None` without a fresh reading or without the window.
+    pub fn day_window(&self) -> Option<Window> {
         let st = self.lock();
-        Some(st.fresh(Instant::now())?.day.as_ref()?.resets_at)
+        st.fresh(Instant::now())?.day.clone()
     }
 
     /// The lowered worker total for `total`, from the last reading; no read happens here.

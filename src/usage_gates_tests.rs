@@ -167,7 +167,7 @@ fn refresh_hands_the_current_worker_model_to_the_gemini_source() {
 }
 
 #[test]
-fn limit_resets_at_is_the_five_hour_reset_but_the_day_reset_for_gemini() {
+fn limit_reset_is_the_five_hour_reset_but_the_day_reset_for_gemini() {
     let g = Arc::new(UsageGates {
         claude: UsageGate::off(),
         codex: UsageGate::off(),
@@ -179,9 +179,13 @@ fn limit_resets_at_is_the_five_hour_reset_but_the_day_reset_for_gemini() {
     let s = Settings::defaults(None);
     g.gemini.asked();
     g.gemini.refresh(&s, 0);
-    let at = g.limit_resets_at(Gemini).expect("the day window resets");
-    assert!(at > chrono::Utc::now().timestamp());
+    let r = g.limit_reset(Gemini).expect("the day window resets");
+    assert!(r.at > chrono::Utc::now());
+    // The day window: a failure up to 24 h before its reset is still in it.
+    assert_eq!(r.window_secs, 24 * 3600);
+    // 40% of the day used: not spent, so only a daily-quota failure waits for this reset.
+    assert!(!r.confirmed);
     assert_eq!(g.gemini.five_hour_resets_at(), None);
-    assert_eq!(g.limit_resets_at(Codex), None);
-    assert_eq!(g.limit_resets_at(Claude), None);
+    assert_eq!(g.limit_reset(Codex), None);
+    assert_eq!(g.limit_reset(Claude), None);
 }

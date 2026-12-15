@@ -376,9 +376,15 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     `next_at` is `next_try_at(class, tries, now, usage reset)`: the next try waits 5, 10, 20,
     40, then 60 minutes; the autopilot comments `↻ still failing: ...` when the last note is
     6 hours old.
-  - A usage-limit stop waits for the reset plus 2 minutes: the board's 5-hour reset when it
-    falls within 5 hours after the stop, else the epoch in the line (`usage limit
-    reached|<epoch>`), never less than the back-off. It is also held back while the usage hold
+  - A usage-limit stop waits for the reset plus 2 minutes: the board's reset of the worker
+    CLI's limit (the 5-hour window's; Gemini's day window's, T-736) when it falls within one
+    window (5 hours; 24 hours for Gemini's day window) after the stop, else the epoch in the
+    line (`usage limit reached|<epoch>`), never less than the back-off. Gemini's day reset
+    counts only when the reading shows the day spent (95% used or more) or the failure text
+    names the daily quota (`exhausted your daily quota`, `QUOTA_EXHAUSTED`); a per-minute
+    `Quota exceeded` / `RESOURCE_EXHAUSTED` with quota left waits only the back-off
+    (`UsageReset::for_failure`). This also holds for a start or worker block (A.1.8). It is
+    also held back while the usage hold
     is on (`UsageGate::hold`), and sent once it lifts. A rate limit (kind `rate_limit`: an
     `API Error: 429 ... rate_limit_error`, a per-minute limit) keeps the usage-limit class but
     waits only the back-off (its first try 5 minutes after the stop, or the epoch in the
@@ -1810,9 +1816,13 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
     at the upgrade is not affected. A permanent run is due once it
     ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
     at `next_try_at`: the run's end plus the shared back-off (5, 10, 20, 40, then 60
-    minutes for k = 1, 2, 3, ...); for a usage limit not before the 5-hour reset of the last
-    fresh usage reading (`UsageGate::five_hour_resets_at`, when it is after the run's end,
-    else the reset named in the comment) plus 2 minutes.
+    minutes for k = 1, 2, 3, ...); for a usage limit not before the reset of the reviewer
+    CLI's last fresh usage reading (`UsageGates::limit_reset`: the 5-hour window's reset,
+    Gemini's day window's, T-736), when it is after the run's end and within one window of it
+    (5 hours; 24 hours for Gemini's day window), else the reset named in the comment, plus 2
+    minutes. The comment does not carry the CLI's text, so Gemini's day reset counts only
+    when the reading shows the day spent (95% used or more): a 429 or an overload with quota
+    left waits the back-off.
     The sweep reads the PR head (`gh pr view --json headRefOid,mergeable,baseRefName`; a `gh`
     error waits) the first time it sees the row, records it (`builtin:review-again-head`,
     anchor = head sha), and reads it again when the retry is due. A different head drops the

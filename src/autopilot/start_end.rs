@@ -135,8 +135,8 @@ fn note_wait(
         crate::store::settings::worker_settings(tx).map_or(Provider::Claude, |w| w.provider);
     let reset = ctx
         .usage
-        .limit_resets_at(provider)
-        .and_then(|t| DateTime::from_timestamp(t, 0));
+        .limit_reset(provider)
+        .and_then(|r| r.for_failure(error));
     recovery::failed(
         tx,
         card_id,
