@@ -1050,11 +1050,11 @@ id order. Writes use the actor `autopilot`.
   list --worktree path:<p> --limit 1000 --json` (the row's `leafId`, or its `recordedPaneKey`
   for an orphaned PTY) and closed with `orca terminal close --terminal <handle> --json`; the
   worktree's other terminals, a person's shells included, keep running. When such an agent's
-  pane matches no row while other terminals are listed, or Orca refuses the close with
-  `terminal_tab_pinned`, it closes them all with `orca terminal close --worktree path:<p> --all
-  --json` instead, so two workers never share the worktree. A terminal list Orca says it cut
-  short (`truncated`) fails the launch with `orca terminal list failed (0): [list_truncated]
-  …` before anything is closed or started (T-686)).
+  pane matches no row while other terminals are listed, the terminal list is one Orca says it
+  cut short (`truncated`: a pane may lie past its last row, T-686, T-703), or Orca refuses the
+  close with `terminal_tab_pinned`, it closes them all with `orca terminal close --worktree
+  path:<p> --all --json` instead, so two workers never share the worktree; no pane is closed
+  one at a time off a cut-short list).
 - **New worker** (no worktree on disk: deleted, or the wake failed): a start as in step 4
   within the caps, on the repo's target branch (asked of git before the start, A.1.6), claiming the card from its column (`expected_from` that column,
   comment `autopilot: claimed for a person's comment, starting a worktree`) to Analyst; a
