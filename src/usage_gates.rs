@@ -48,6 +48,15 @@ impl UsageGates {
         }
     }
 
+    /// When a usage limit of `p` lifts (unix seconds), from its last reading: the 5-hour
+    /// window's reset, the day window's for Gemini. `None` when unknown.
+    pub fn limit_resets_at(&self, p: Provider) -> Option<i64> {
+        match p {
+            Provider::Gemini => self.gemini.day_resets_at(),
+            _ => self.get(p).five_hour_resets_at(),
+        }
+    }
+
     /// The CLIs worth reading now: the worker agent first, then the reviewer and the fixer
     /// when they are CLIs, then the CLIs of the running workers; no duplicates.
     pub fn in_use(w: &WorkerSettings, r: &ReviewSettings, running: &[Provider]) -> Vec<Provider> {
