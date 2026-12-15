@@ -91,3 +91,13 @@ fn a_capitalised_error_head_line_survives_a_long_text() {
     assert!(!is_priority("errors: x"));
     assert!(!is_priority("é"));
 }
+
+#[test]
+fn a_priority_prefix_ending_inside_a_multibyte_char_is_not_priority_and_does_not_panic() {
+    // "é" is two bytes at 5..7, so the 6-byte `fatal:`/`error:` slice ends inside it.
+    for line in ["erroré: x", "fatalé: x", "ERRORé: x"] {
+        assert!(!line.is_char_boundary(6), "{line}");
+        assert!(!is_priority(line), "{line}");
+    }
+    assert_eq!(error_detail("erroré: x"), "erroré: x");
+}
