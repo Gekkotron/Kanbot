@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rmcp::ServiceExt;
 
 use super::handler::KanbanServer;
+use super::trim::{self, Activity};
 use super::{Core, Settings, kick};
 use crate::config::Config;
 
@@ -20,10 +21,14 @@ pub async fn run() -> Result<(), String> {
         settings,
         kick,
     ));
+    let activity = Arc::new(Activity::default());
     let service = KanbanServer::stdio(core)
+        .with_activity(Arc::clone(&activity))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| format!("cannot start the MCP server: {e}"))?;
+    // Start-up code stays mapped otherwise: give it back once the server is idle.
+    tokio::spawn(trim::idle_trim(activity));
     service.waiting().await.map_err(|e| e.to_string())?;
     Ok(())
 }
