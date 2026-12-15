@@ -34,19 +34,23 @@ const ERROR_CHARS: usize = 300;
 ///   sets it for its local-path origin);
 /// - no other local program a fetch runs: `core.fsmonitor` (the fetch reads the index for
 ///   its submodule check), `core.alternateRefsCommand` (once `objects/info/alternates` is
-///   written; `true` lists no alternate refs), and no submodule fetch at all.
+///   written; `true` lists no alternate refs), no submodule fetch at all, and no
+///   auto-maintenance after it (`maintenance.auto`): its `gc --auto` can repack with
+///   `--cruft`, which runs every `gc.recentObjectsHook`, a multi-valued key that cannot be
+///   pinned.
 const REMOTE_CONFIG_HEAD: [(&str, &str); 3] = [
     ("core.hooksPath", "/dev/null"),
     ("credential.helper", ""),
     ("credential.helper", "!gh auth git-credential"),
 ];
-const REMOTE_CONFIG_TAIL: [(&str, &str); 6] = [
+const REMOTE_CONFIG_TAIL: [(&str, &str); 7] = [
     ("protocol.ext.allow", "never"),
     ("protocol.file.allow", "never"),
     ("protocol.git.allow", "never"),
     ("core.fsmonitor", "false"),
     ("core.alternateRefsCommand", "true"),
     ("fetch.recurseSubmodules", "false"),
+    ("maintenance.auto", "false"),
 ];
 
 /// The refspec that mirrors a remote branch into `refs/remotes/origin`.

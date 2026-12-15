@@ -293,7 +293,7 @@ fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
         let line = spec.line();
         assert_eq!(env_of(spec, "GH_TOKEN").as_deref(), Some("tok"), "{line}");
         // Command-line config is read after the repo's config, so it wins, and it reaches
-        // git's own children (`gc --auto`, so no `pre-auto-gc` either).
+        // git's own children.
         let pinned: Vec<(&str, &str)> = vec![
             // No repo hook: `reference-transaction`, `pre-auto-gc`, `pre-push`.
             ("core.hooksPath", "/dev/null"),
@@ -317,6 +317,9 @@ fn fetch_and_push_pin_every_command_the_repo_config_could_run_with_the_token() {
             ("core.fsmonitor", "false"),
             ("core.alternateRefsCommand", "true"),
             ("fetch.recurseSubmodules", "false"),
+            // No auto-maintenance after a fetch: its `gc --auto` can run a cruft repack,
+            // which runs every `gc.recentObjectsHook` (multi-valued, so not pinnable).
+            ("maintenance.auto", "false"),
         ];
         let pinned: Vec<(String, String)> = pinned
             .into_iter()
@@ -354,7 +357,7 @@ fn fetch_and_push_pin_the_users_own_ssh_command_and_password_prompt() {
         };
         assert_eq!(get("core.sshCommand"), ["ssh -i ~/.ssh/work_key"]);
         assert_eq!(get("core.askPass"), ["/opt/askpass"]);
-        assert_eq!(config.len(), 11);
+        assert_eq!(config.len(), 12);
     }
 }
 
