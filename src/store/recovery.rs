@@ -20,6 +20,8 @@ pub const PATH_START: &str = "start";
 pub const PATH_WORKER_BLOCK: &str = "worker_block";
 /// A card whose worker stopped on a transient error.
 pub const PATH_WORKER_STOP: &str = "worker_stop";
+/// A card whose idle worker was nudged; `episode` is the `moved_at` of the stay it was nudged in.
+pub const PATH_IDLE_NUDGE: &str = "idle_nudge";
 
 /// One waiting episode of a card on a recovery path.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

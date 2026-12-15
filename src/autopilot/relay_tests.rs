@@ -188,6 +188,28 @@ fn a_human_comment_reaches_an_idle_or_stopped_worker() {
     let worker = live_worker(&s, "idle", "PR opened, waiting.");
     run_sync(&s.f.ctx);
     assert!(sends(&s).is_empty(), "nothing to say yet");
+    // the stay was nudged already: the idle nudge (T-716) is not what this test is about
+    let moved_at =
+        s.f.ctx
+            .store
+            .read(|c| crate::store::tasks::get(c, &s.f.ctx.att_dir, &s.card, Some(0)))
+            .unwrap()
+            .unwrap()
+            .moved_at;
+    s.f.ctx
+        .store
+        .write(|tx| {
+            crate::store::recovery::put(
+                tx,
+                &crate::store::recovery::Episode {
+                    task_id: s.card.clone(),
+                    path: crate::store::recovery::PATH_IDLE_NUDGE.into(),
+                    episode: moved_at,
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
     checkpoint(&s.f.ctx, &s.card, |m| {
         m.q_at = Some("2026-12-01T00:00:00+00:00".into())
     })

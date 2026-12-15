@@ -77,6 +77,8 @@ pub struct Snapshot {
     /// the episode started), if it was.
     pub stop_tried_at: Option<String>,
     pub usage: UsageView,
+    /// The `moved_at` of the stay the idle worker was last nudged in, if it was (A.1.4).
+    pub nudged_stay: Option<String>,
     /// When the card last moved: it identifies the stop episode.
     pub moved_at: String,
 }
@@ -134,6 +136,9 @@ pub struct Send {
     pub resumed: Option<String>,
     /// It resumes a worker after a block recovery: the sync clears `pending` once sent.
     pub block_resume: bool,
+    /// It nudges an idle worker whose card is still in Analyst or In Progress: the card
+    /// comment to leave once it is sent.
+    pub nudge: Option<String>,
     /// The history ids of the comments it carries: they wait again if it is not sent.
     pub ids: Vec<i64>,
 }
@@ -231,6 +236,7 @@ pub fn plan_card(snap: &Snapshot, memo: &SyncMemo, now: &str) -> Actions {
         .filter(|q| snap.state == "question" && !q.is_empty());
     if question.is_some() || snap.state == "idle" {
         plan_waiting(snap, question, &mut m, &mut acts, now);
+        super::plan_nudge::plan_nudge(snap, question.is_some(), &m, &mut acts, now);
         acts.sent = acts.send.as_ref().map(|_| StatusPut {
             state: "working".into(),
             detail: None,
