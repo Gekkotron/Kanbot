@@ -1630,7 +1630,9 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
 - (Kanbot, T-592) The cap of 5 applies by block kind. A block whose class (`domain::transient`)
   is recoverable has no cap: `review: network error` (its text classified, an unmatched one being network; an HTTP 503 is an outage, `HTTP 401: Bad credentials` is permanent and capped), `review: CI never got a GitHub
   runner` (API outage), and a checkout failure whose text classifies as network, outage or usage
-  limit. A timeout block, and a checkout failure that classifies as permanent (for example `HTTP
+  limit. (T-681) A `review: network error` block ending with `(json_validate_failed)` is capped:
+  a diff the model cannot answer in JSON fails every retry, each one 3 paid calls. A timeout
+  block, and a checkout failure that classifies as permanent (for example `HTTP
   401: Bad credentials`) or that nothing matches, keep the cap and the text above. The delay of
   retry N stays 5, 10, 20, 40, then 60 minutes. An uncapped retry moves the card with `review:
   retrying after a transient failure (<reason>), attempt N` (no `of 5`).
@@ -1923,11 +1925,12 @@ Who reviews and who fixes a pull request. Defaults keep A.2.4 exactly: Claude fo
     (`s` rounded up), else `rate limited, <first x-ratelimit-reset-* header as name: value>`,
     else `rate limited`.
   - 400 whose body has `error.code == "json_validate_failed"` (Groq: the model wrote no valid
-    JSON in `json_object` mode; T-674): when `error.failed_generation` holds a JSON object, it
-    is the answer, read as a `content`. Otherwise call again at once (no sleep), at most 3
+    JSON in `json_object` mode; T-674): when `error.failed_generation` holds a JSON object with
+    a `findings` array (T-681: one cut off inside the array is not, even when a finding parses
+    alone), it is the answer, read as a `content`. Otherwise call again at once (no sleep), at most 3
     calls; the third such 400 -> network error `<Name>: no valid JSON from the model after 3
-    tries (json_validate_failed)`, so the review is retried by A.2.8 instead of blocking on an
-    unreadable verdict.
+    tries (json_validate_failed)`, so the review is retried by A.2.8 (capped, T-681) instead of
+    blocking on an unreadable verdict.
   - 5xx, no HTTP status, a curl failure (stderr tail 200 chars, else `<Name>: curl failed`):
     network error. Any other status: `is_error` answer `HTTP <code>: <message>`.
 - Failures of a non-Claude agent, in `kanbot review` (a Claude reviewer keeps A.2.3/A.2.4; its
