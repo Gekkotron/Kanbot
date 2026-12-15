@@ -99,5 +99,13 @@ fn a_priority_prefix_ending_inside_a_multibyte_char_is_not_priority_and_does_not
         assert!(!line.is_char_boundary(6), "{line}");
         assert!(!is_priority(line), "{line}");
     }
-    assert_eq!(error_detail("erroré: x"), "erroré: x");
+    // Through error_detail: the `\r` progress segment skips the short-text early return, so
+    // every kept segment goes through is_priority (T-708).
+    assert_eq!(error_detail("Updating files:  1%\rerroré: x"), "erroré: x");
+    // Not priority, so it is dropped to fit the cap; a priority line would have been kept.
+    let last = "y".repeat(195);
+    assert_eq!(
+        error_detail(&format!("erroré: x\nUpdating files:  1%\r{last}")),
+        last
+    );
 }
