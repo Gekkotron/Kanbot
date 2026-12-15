@@ -10,8 +10,8 @@
 //!   CLI listed there, so two workers never share it. Only those panes: a person's shells,
 //!   dev servers and other agents in the worktree keep running, unless an old agent's pane
 //!   matches no listed terminal while others run, Orca cut the terminal list short, or its
-//!   tab is pinned; then every terminal of the worktree is closed. The relay, which also gets `false`, kills nothing and tries again on
-//!   a later pass.
+//!   tab is pinned; then every terminal of the worktree is closed. The relay, which also gets
+//!   `false`, kills nothing and tries again on a later pass.
 
 use std::path::Path;
 use std::time::Duration;
