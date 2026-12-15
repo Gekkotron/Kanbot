@@ -1342,9 +1342,11 @@ start():
    PR's lifecycle scripts (A.2.11, child environment). (Kanbot, T-585) The PR's lifecycle
    scripts and the fixer run unsandboxed and can write the repo's `.git/config`, and
    anything it makes a fetch or push run would run with the token. So the fetches and the
-   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT=12`,
+   push carry this command-line config, in this order (passed as `GIT_CONFIG_COUNT`,
    `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`; git reads it after the repo's config, so
-   it wins, and passes it to its own child processes):
+   it wins, and passes it to its own child processes). (T-687) Command-line config already
+   in the runner's environment (read once when the run starts) is kept: its entries come
+   first, unchanged, and these 12 are numbered after them, so they still win:
    - `core.hooksPath=/dev/null`: no repo hook. husky's `prepare` points `core.hooksPath`
      into the PR's own `.husky/`, and a fetch or push runs more than `pre-push`:
      `reference-transaction` on every ref it updates, `pre-auto-gc` from a fetch's
@@ -1355,18 +1357,19 @@ start():
      `credential.<url>.helper`, the user's own), so gh's helper is the only one asked for
      the password and the only one told it on `store`.
    - `core.askPass=<user's>` and `core.sshCommand=<user's>`: no repo-chosen password prompt
-     or SSH command, but the user's own one is kept. Read once when the run starts, never
-     from the repo's config: `core.sshCommand` from the user's global config file, else the
-     system one (`git config --global|--system --includes --get`), else `GIT_SSH` from the
-     runner's environment (single-quoted for the shell), else `ssh`; `core.askPass` the same
-     way, else `SSH_ASKPASS`, else empty. This keeps git's own order (`core.sshCommand`
+     or SSH command, but the user's own one is kept. Read once, at the run's first fetch,
+     never from the repo's config: `core.sshCommand` from the user's global config file,
+     else the system one (`git config --global|--system --includes --get`, run in the
+     project's repo, so a global `includeIf "gitdir:..."` matches it as in the fetch itself;
+     T-687), else `GIT_SSH` from the runner's environment (single-quoted for the shell),
+     else `ssh`; `core.askPass` the same way, else `SSH_ASKPASS`, else empty. This keeps git's own order (`core.sshCommand`
      before `GIT_SSH`, `core.askPass` before `SSH_ASKPASS`), which a pinned value would
      otherwise cut short. `GIT_SSH_COMMAND` / `GIT_ASKPASS` in the runner's environment
      still win over both. A `core.sshCommand` set only in the repo's own `.git/config` (a
      per-repo key, say) is ignored on these calls; pick the key with an SSH host alias in
      `~/.ssh/config` (`git@github.com-work:o/r.git`), which plain `ssh` honours, or set the
-     command in the user's global config or `GIT_SSH_COMMAND`. (The read is not run in the
-     repo, so an `includeIf "gitdir:..."` in the global config does not match it.)
+     command in the user's global config (an `includeIf "gitdir:..."` there works) or
+     `GIT_SSH_COMMAND`.
    - `protocol.ext.allow=never`, `protocol.file.allow=never`, `protocol.git.allow=never`:
      no transport that runs a local program the repo's config picks (`ext::<command>`, a
      local path's `remote.<name>.uploadpack` / `receivepack`, which are multi-valued with

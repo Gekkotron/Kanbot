@@ -7,12 +7,13 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use super::Cmd;
 use super::cmd::{CmdOutput, CmdSpec};
 use super::plain::{NO_COLOR_ENV, head};
-use super::remote_tools::RemoteTools;
+use super::remote_tools::{RemoteTools, RunnerEnv};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const ERROR_CHARS: usize = 300;
@@ -25,7 +26,7 @@ const ERROR_CHARS: usize = 300;
 /// - the empty `credential.helper` drops every helper read before it (the repo's, the
 ///   URL-scoped ones, the user's), so gh's helper is the only one asked for the password
 ///   and the only one told it on `store`;
-/// - `core.askPass` and `core.sshCommand` (between these entries, see [`Self::remote_env`])
+/// - `core.askPass` and `core.sshCommand` (between these entries, see [`ReviewGit::remote_env`])
 ///   are pinned to the user's own [`RemoteTools`], not the repo's;
 /// - no transport that runs a local program the repo's config picks: `ext::<cmd>`, a local
 ///   path's `remote.<name>.uploadpack`/`receivepack` (multi-valued with the repo's value
@@ -111,7 +112,9 @@ pub struct ReviewGit<'a> {
     run_dir: PathBuf,
     env: Vec<(String, String)>,
     token: Option<String>,
-    tools: RemoteTools,
+    /// `None`: plain `ssh`, no prompt and no inherited command-line config.
+    runner: Option<RunnerEnv>,
+    tools: OnceLock<RemoteTools>,
 }
 
 impl<'a> ReviewGit<'a> {
@@ -121,7 +124,8 @@ impl<'a> ReviewGit<'a> {
             run_dir: run_dir.to_path_buf(),
             env,
             token: None,
-            tools: RemoteTools::default(),
+            runner: None,
+            tools: OnceLock::new(),
         }
     }
 
@@ -134,37 +138,36 @@ impl<'a> ReviewGit<'a> {
         self
     }
 
-    /// Pin `tools` as the SSH command and password prompt of fetch and push instead of plain
-    /// `ssh` and none (see [`RemoteTools::resolve`]): the user's own, never the repo's.
-    pub fn with_remote_tools(mut self, tools: RemoteTools) -> Self {
-        self.tools = tools;
+    /// Pin the user's own SSH command and password prompt on fetch and push instead of plain
+    /// `ssh` and none, never the repo's: [`RemoteTools::resolve`], run once in the dir of the
+    /// first call that reaches `origin` (the checkout's fetch, in the project's repo). Keep
+    /// `env`'s own command-line config on those calls too.
+    pub fn with_runner_env(mut self, env: RunnerEnv) -> Self {
+        self.runner = Some(env);
         self
     }
 
-    /// The command-line config of a call that reaches `origin`, in order: see
-    /// [`REMOTE_CONFIG_HEAD`].
-    fn remote_config(&self) -> Vec<(&str, &str)> {
-        let tools = [
-            ("core.askPass", self.tools.ask_pass.as_str()),
-            ("core.sshCommand", self.tools.ssh_command.as_str()),
-        ];
-        REMOTE_CONFIG_HEAD
+    /// The env of a call that reaches `origin` from `dir`: the token, and
+    /// [`REMOTE_CONFIG_HEAD`], the user's [`RemoteTools`] and [`REMOTE_CONFIG_TAIL`] as
+    /// command-line config after the runner's own ([`RunnerEnv::config_env`]); git reads it
+    /// after the repo's config and passes it on to its own child processes.
+    fn remote_env(&self, dir: &Path) -> Vec<(String, String)> {
+        let tools = self.tools.get_or_init(|| match &self.runner {
+            Some(env) => RemoteTools::resolve(self.cmd, dir, env),
+            None => RemoteTools::default(),
+        });
+        let pinned: Vec<(&str, &str)> = REMOTE_CONFIG_HEAD
             .into_iter()
-            .chain(tools)
+            .chain([
+                ("core.askPass", tools.ask_pass.as_str()),
+                ("core.sshCommand", tools.ssh_command.as_str()),
+            ])
             .chain(REMOTE_CONFIG_TAIL)
-            .collect()
-    }
-
-    /// The env of a call that reaches `origin`: the token, and [`Self::remote_config`] as
-    /// command-line config (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`),
-    /// which git reads after the repo's config and passes on to its own child processes.
-    fn remote_env(&self) -> Vec<(String, String)> {
-        let config = self.remote_config();
-        let mut env = vec![("GIT_CONFIG_COUNT".into(), config.len().to_string())];
-        for (i, (k, v)) in config.iter().enumerate() {
-            env.push((format!("GIT_CONFIG_KEY_{i}"), k.to_string()));
-            env.push((format!("GIT_CONFIG_VALUE_{i}"), v.to_string()));
-        }
+            .collect();
+        let mut env = match &self.runner {
+            Some(r) => r.config_env(&pinned),
+            None => RunnerEnv::default().config_env(&pinned),
+        };
         env.extend(self.token.clone().map(|t| ("GH_TOKEN".into(), t)));
         env
     }
@@ -222,7 +225,7 @@ impl<'a> ReviewGit<'a> {
     /// `git fetch origin <refspec of branch>`, authenticated (see [`Self::with_token`]).
     fn fetch(&self, dir: &Path, branch: &str) -> Result<(), String> {
         let args = ["fetch", "origin", &refspec(branch)];
-        checked(&args, self.git_with(dir, &args, &self.remote_env())).map(drop)
+        checked(&args, self.git_with(dir, &args, &self.remote_env(dir))).map(drop)
     }
 
     /// The GitHub `owner/repo` of the repo's `origin` remote; `None` when it cannot be read
@@ -279,7 +282,7 @@ impl<'a> ReviewGit<'a> {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        extra.extend(self.remote_env());
+        extra.extend(self.remote_env(wt));
         let (ok, text) = self.git_with(wt, &["push", "--no-verify", "origin", &refspec], &extra);
         (ok, text.trim().to_string())
     }
@@ -389,3 +392,7 @@ impl<'a> ReviewGit<'a> {
 #[cfg(test)]
 #[path = "checkout_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "checkout_remote_tests.rs"]
+mod remote_tests;

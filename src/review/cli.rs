@@ -25,7 +25,7 @@ use crate::ext::gemini::Gemini;
 use crate::ext::gh::Gh;
 use crate::ext::gh_net::NET_RETRY_PAUSES;
 use crate::ext::no_secrets::NoSecrets;
-use crate::ext::remote_tools::RemoteTools;
+use crate::ext::remote_tools::RunnerEnv;
 use crate::ext::{Cmd, SystemCmd};
 
 /// `<runs dir>/<card>/review-<UTC yyyymmddThhmmssZ>`.
@@ -140,10 +140,10 @@ pub(super) fn run_in(
         .flatten();
     // Fetch and push authenticate as `KANBAN_GH_USER`; the install and local git do not.
     // They pin the user's own SSH command and password prompt, never the repo's.
-    let remote_tools = RemoteTools::resolve(cmd, |k| std::env::var(k).ok());
+    let runner_env = RunnerEnv::read(|k| std::env::var(k).ok());
     let git = ReviewGit::new(cmd, run_dir, cfg.git_env())
         .with_token(&token)
-        .with_remote_tools(remote_tools);
+        .with_runner_env(runner_env);
     let reviewer_model = cfg.model_for(cfg.reviewer, cfg.reviewer_model_env.as_deref());
     let fixer_model = cfg.model_for(cfg.fixer, cfg.fixer_model_env.as_deref());
     let same = cfg.reviewer == cfg.fixer && reviewer_model == fixer_model;
