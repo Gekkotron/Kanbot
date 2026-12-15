@@ -133,7 +133,7 @@ fn launched_model(model: &str) -> Option<String> {
 }
 
 #[test]
-fn a_model_missing_from_orcas_catalog_is_launched_as_another_id() {
+fn a_model_missing_from_orcas_catalog_is_launched_as_another_id_or_the_default() {
     // Not an id of the live catalog: mapped to its newest `claude-sonnet-<version>`.
     assert_eq!(
         launched_model("Sonnet").as_deref(),
