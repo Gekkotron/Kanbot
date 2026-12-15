@@ -2,11 +2,11 @@
 //! review runner blocked a card because claude timed out, the PR branch could not be
 //! checked out (except a branch gone from the remote), CI never got a GitHub runner or a
 //! GitHub network error outlasted the `gh` retries, the card goes back to Testing with a
-//! new review after a growing delay. A timeout or a permanent checkout failure is retried at
-//! most [`MAX_RETRIES`] times per episode (counting only the retries of such blocks); a
-//! recoverable block (network error, runner outage)
-//! never gives up, and says every 6 h that it is still failing. An episode ends when a
-//! person or a worker moves the card to Testing.
+//! new review after a growing delay. A timeout or a permanent checkout failure is retried
+//! at most [`MAX_RETRIES`] times per episode (counting only the retries of such blocks);
+//! a recoverable block (network error, runner outage) never gives up, and says every 6 h
+//! that it is still failing. An episode ends when a person or a worker moves the card to
+//! Testing.
 
 use chrono::{DateTime, Utc};
 
