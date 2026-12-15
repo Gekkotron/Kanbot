@@ -392,3 +392,7 @@ impl<'a> ReviewGit<'a> {
 #[cfg(test)]
 #[path = "checkout_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "checkout_remote_tests.rs"]
+mod remote_tests;
