@@ -101,6 +101,35 @@ fn a_message_after_the_prompt_echo_is_the_newest() {
 }
 
 #[test]
+fn a_quote_inside_a_message_is_not_a_prompt_echo() {
+    let quoted = "✦ QUESTION FOR HUMAN: the card says\n  > use SQLite\n  Which db?";
+    let text = screen_message(&gemini(quoted, "99%")).unwrap();
+    assert_eq!(
+        text,
+        "QUESTION FOR HUMAN: the card says\n> use SQLite\nWhich db?"
+    );
+    assert_eq!(
+        extract_question(&text).as_deref(),
+        Some("the card says\n> use SQLite\nWhich db?")
+    );
+    let last = "✦ QUESTION FOR HUMAN: the card says\n  > use SQLite";
+    assert_eq!(
+        screen_message(&gemini(last, "99%")).as_deref(),
+        Some("QUESTION FOR HUMAN: the card says\n> use SQLite")
+    );
+    let paragraph = "✦ QUESTION FOR HUMAN: the card says\n\n  > use SQLite\n\n  Which db?";
+    assert_eq!(
+        screen_message(&gemini(paragraph, "99%")).as_deref(),
+        Some("QUESTION FOR HUMAN: the card says\n\n> use SQLite\n\nWhich db?")
+    );
+    let unindented = "✦ QUESTION FOR HUMAN: the card says\n> use SQLite\nWhich db?";
+    assert_eq!(
+        screen_message(&gemini(unindented, "99%")).as_deref(),
+        Some("QUESTION FOR HUMAN: the card says\n> use SQLite\nWhich db?")
+    );
+}
+
+#[test]
 fn claude_and_codex_prompts_are_chrome() {
     let claude = "⏺ Done.\n\n────────────\n> \n────────────\n  ? for shortcuts\n";
     assert_eq!(screen_message(claude).as_deref(), Some("Done."));
