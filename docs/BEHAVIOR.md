@@ -673,16 +673,29 @@ Per entry:
 - Decision order: worktree equals repo or item.is_primary -> `failed` "primary worktree, left
   alone"; item missing: path absent on disk -> `gone` (no comment), else `failed` "worktree not
   found in <Name> for this project" (`super.engineering` or `Orca`).
-- `decide`: card.status != done -> close ("card <status>"); not merged -> close ("PR not
-  merged"); `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close
-  ("uncommitted or unpushed work"); else delete.
+- `decide`: card.status != done -> close ("card <status>"); the item's PR state is merged
+  (`item.pr.state` lowercase == "merged") -> the clean check below; else a card with **no PR**
+  (no valid PR url in entry.pr, the card's `pr` links or its agent status, and the item shows
+  no PR state) -> the no-PR check below; else not merged -> close ("PR not merged"). The clean
+  check: `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close ("uncommitted
+  or unpushed work"); else delete.
+- **No-PR check (T-726):** a Done card that needed no PR (a worker concluded "no code change
+  needed"). `local.uncommitted` must be 0: a dirty tree -> close ("no PR and uncommitted work"),
+  an unknown count -> close ("no PR and uncommitted count unknown"). Then HEAD must already be on
+  the target branch: `git -C <item path> rev-list --count origin/<target>..HEAD` == 0, where
+  `<target>` is the repo's target branch (`git::target_branch`, `main` by default). Yes -> delete
+  (the unpushed count does not matter: a commit not on the target branch fails this check).
+  Commits off the target branch -> close ("no PR and unmerged commits"); a git error -> close
+  ("no PR and git could not check the commits: <error>"). The same check verifies the `--force`
+  exception below for such a card.
 - merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
   (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
 - **Kanbot (T-642):** Orca lists no `local` counts. For a `done` card whose item lacks them,
   git gives them before `decide`: uncommitted = the lines of `git -C <item path> status
   --porcelain`; unpushed = 0 when uncommitted is 0 and HEAD is the head commit of one of the
   card's PRs (the check of the `--force` exception below), else unknown. A count git cannot
-  give stays unknown, so the worktree is closed, never deleted. Orca's delete is `orca
+  give stays unknown, so the worktree is closed, never deleted (a card with no PR does not need
+  the unpushed count: see the no-PR check). Orca's delete is `orca
   worktree rm --worktree id:<item.id> [--force] --json`, its close `orca terminal close
   --worktree id:<item.id> --all --json` (it keeps the files).
 - Actions: delete = `se worktree delete <item.id> --json`; if refused fall through to
@@ -691,7 +704,9 @@ Per entry:
 - The one `--force` exception: a delete refused with an error containing `no upstream` (case
   insensitive; the branch was pushed without `-u`) is retried as `se worktree delete <item.id>
   --force --json`, but only when the work is verified to be on GitHub: `git -C <worktree>
-  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` for one of the card's PR urls (worker row, `pr` links, agent status; a card may carry an older PR first). Any
+  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` for one of the card's PR urls
+  (worker row, `pr` links, agent status; a card may carry an older PR first). For a card with
+  no PR the check is the no-PR check above (HEAD on the target branch) instead. Any
   git/gh error or a mismatch means no force: close, reason `delete refused (...); not forced:
   <why>` (e.g. `HEAD <8 chars> is not the PR head <8 chars>`). A forced delete that is refused
   too closes with `...; forced delete refused (...)`. A forced delete that succeeds is `deleted`.
