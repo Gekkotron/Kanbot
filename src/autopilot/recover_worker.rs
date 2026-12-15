@@ -3,7 +3,7 @@
 //! sync's re-open then makes the worker `running` again and resumes it (A.1.4).
 
 use chrono::{DateTime, TimeDelta, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::Ctx;
 use super::caps::Caps;
@@ -136,9 +136,12 @@ pub(super) fn recoverable(
     Ok((live && worker_ok).then_some((block, from, failure)))
 }
 
-/// Whether the card's block is one [`recoverable`] brings back.
-pub fn is_recoverable_block(ctx: &Ctx, id: &str) -> bool {
-    matches!(ctx.store.read(|c| recoverable(c, id)), Ok(Some(_)))
+/// Whether the card's block is one [`recoverable`] brings back. A read error is returned, not
+/// taken for "no": the caller decides what an unknown answer means.
+pub fn is_recoverable_block(ctx: &Ctx, id: &str) -> Result<bool> {
+    ctx.store
+        .read(|c| recoverable(c, id))
+        .map(|found| found.is_some())
 }
 
 /// The status line with the cards taken back from a worker block first.
@@ -158,13 +161,15 @@ pub fn with_worker_blocks(moved: &[String], rest: String) -> String {
 /// moved since the episode began.
 fn end_stale(tx: &Connection) -> Result<()> {
     for e in recovery::list(tx, PATH_WORKER_BLOCK)? {
+        // Only a missing row (gone or archived) ends the wait; a read error propagates and
+        // keeps the episode, its tries and back-off.
         let status: Option<String> = tx
             .query_row(
                 "SELECT status FROM tasks WHERE id=?1 AND archived_at IS NULL",
                 [&e.task_id],
                 |r| r.get(0),
             )
-            .ok();
+            .optional()?;
         let open = matches!(
             status.as_deref(),
             Some("blocked" | "analyst" | "in_progress")

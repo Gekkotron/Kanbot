@@ -287,6 +287,19 @@ fn sql(s: &Setup, stmt: &str) {
 }
 
 #[test]
+fn a_failed_status_read_does_not_end_the_episode() {
+    let s = setup();
+    block(&s, &format!("Blocked: {ERR}"));
+    sweep(&s, 0);
+    let before = row(&s).unwrap();
+    // The card's status cannot be read: that is an error, not a card that is gone.
+    sql(&s, "ALTER TABLE tasks RENAME TO tasks_gone");
+    let res = s.f.ctx.store.write(|tx| end_stale(tx));
+    assert!(res.is_err(), "a real SQL error propagates");
+    assert_eq!(row(&s), Some(before), "tries and back-off are kept");
+}
+
+#[test]
 fn an_old_block_whose_worktree_was_cleaned_up_is_not_moved() {
     let s = setup();
     block(&s, &format!("Blocked: {ERR}"));

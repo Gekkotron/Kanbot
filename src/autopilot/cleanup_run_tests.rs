@@ -321,6 +321,32 @@ fn a_worker_blocked_card_that_comes_back_keeps_its_worktree() {
 }
 
 #[test]
+fn a_read_error_on_a_worker_block_keeps_its_worktree() {
+    let c = worker_blocked(false);
+    // The block's history row cannot be read (a blob where text belongs). The cleanup's own
+    // card read keeps no history rows, so only the check whether the card comes back fails.
+    c.f.ctx
+        .store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE task_history SET actor = x'00' WHERE to_status = 'blocked'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(run(&c, NOW).is_empty());
+    assert!(c.f.worker_row(c.worker).worktree_cleanup.is_none());
+    assert!(
+        !c.f.fake
+            .calls()
+            .iter()
+            .any(|l| l.contains("worktree close")),
+        "a read error must not close the worktree"
+    );
+}
+
+#[test]
 fn an_archived_worker_blocked_card_gets_its_worktree_closed() {
     let c = worker_blocked(true);
     let out = run(&c, NOW);
