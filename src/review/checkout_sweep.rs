@@ -1,19 +1,25 @@
 //! The sweep of review checkouts left by runners that died (docs/BEHAVIOR.md, A.2.3, T-750).
 //! A runner killed partway (a load spike, a restart, a reboot) never reaches the end of its
 //! run, so the `wt` of its run dir stays registered as a worktree of the project repo. At
-//! each start and every 60 s, a `<runs>/<card>/review-*/wt` whose card has no live runner is
-//! removed and pruned. Only the runs dir is looked at, so no worker worktree is ever a
-//! candidate.
+//! each start and every 60 s, a `<runs>/<card>/review-*/wt` whose card has no live runner and
+//! whose run dir has been quiet for [`QUIET_BEFORE_REMOVAL`] is removed and pruned. Only the
+//! runs dir is looked at, so no worker worktree is ever a candidate.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use super::REVIEW_KEY;
-use super::queue::{ReviewService, lock};
+use super::queue::{Liveness, ReviewService, lock};
 use crate::ext::checkout::ReviewGit;
 use crate::store::{Result, command_ops};
+
+/// How long a run dir must have gone unchanged before its checkout may be removed: twice
+/// the longest agent call (30 min), so a runner the queue misread as dead (a `ps` that
+/// failed under load, which also lets the tick finish its job row) keeps its checkout.
+pub const QUIET_BEFORE_REMOVAL: Duration = Duration::from_secs(60 * 60);
 
 /// A review checkout in the runs dir: its card and its `wt` path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +67,27 @@ pub fn orphans(found: Vec<Checkout>, live: &HashSet<String>) -> Vec<Checkout> {
         .collect()
 }
 
+/// The run dir of `wt`, its own `wt` and every other entry in it (`runner.log`, the
+/// reviews) changed within `quiet` of `now`. An mtime that cannot be read counts as recent.
+pub fn recently_active(wt: &Path, now: SystemTime, quiet: Duration) -> bool {
+    let Some(run_dir) = wt.parent() else {
+        return true;
+    };
+    let recent = |p: &Path| match fs::symlink_metadata(p).and_then(|m| m.modified()) {
+        Ok(t) => now.duration_since(t).map_or(true, |age| age < quiet),
+        Err(_) => true,
+    };
+    if recent(run_dir) {
+        return true;
+    }
+    let Ok(entries) = fs::read_dir(run_dir) else {
+        return true;
+    };
+    entries
+        .map(|e| e.map(|e| e.path()))
+        .any(|p| p.map_or(true, |p| recent(&p)))
+}
+
 /// The project repo a checkout belongs to, from the `.git` file git wrote into it
 /// (`gitdir: <repo>/.git/worktrees/<name>`). `None` when the file is missing or not that.
 pub fn repo_of(wt: &Path) -> Option<PathBuf> {
@@ -77,10 +104,10 @@ pub fn repo_of(wt: &Path) -> Option<PathBuf> {
 }
 
 impl ReviewService {
-    /// Remove and prune the review checkouts whose card has no live runner; the number
-    /// removed. Nothing is removed when the job list cannot be read, since then no live
-    /// runner can be told from a dead one. A failed remove is logged and tried again by
-    /// the next sweep.
+    /// Remove and prune the review checkouts whose card has no live runner and whose run dir
+    /// has been quiet for [`QUIET_BEFORE_REMOVAL`]; the number removed. Nothing is removed
+    /// when the job list cannot be read, since then no live runner can be told from a dead
+    /// one. A failed remove is logged and tried again by the next sweep.
     pub fn sweep_orphaned_checkouts(&self) -> usize {
         let (live, found) = {
             let _gate = lock(&self.gate);
@@ -93,8 +120,12 @@ impl ReviewService {
             }
         };
         let git = ReviewGit::new(&*self.cmd, &self.cfg.runs_dir, Vec::new());
+        let now = SystemTime::now();
         let mut removed = 0;
         for c in orphans(found, &live) {
+            if recently_active(&c.wt, now, QUIET_BEFORE_REMOVAL) {
+                continue;
+            }
             let Some(repo) = repo_of(&c.wt) else {
                 tracing::warn!(
                     "review checkout {} is not a worktree of a repo: left alone",
@@ -119,8 +150,9 @@ impl ReviewService {
         removed
     }
 
-    /// The cards whose runner is alive: a running job whose child this process holds and has
-    /// not ended, or else whose pid and start time still match (after a restart).
+    /// The cards whose runner may be alive: a running job whose child this process holds and
+    /// has not ended, or else (after a restart) whose pid and start time still match or
+    /// cannot be checked, since a `ps` that failed or timed out under load proves nothing.
     fn live_cards(&self) -> Result<HashSet<String>> {
         let rows = self.store.read(|c| command_ops::list_jobs(c, REVIEW_KEY))?;
         Ok(rows
@@ -130,7 +162,7 @@ impl ReviewService {
                 let handle = lock(&self.live).get(&r.task_id).cloned();
                 match handle {
                     Some(h) => h.poll().is_none(),
-                    None => self.same_process(r.pid, r.proc_start.as_deref()),
+                    None => self.liveness(r.pid, r.proc_start.as_deref()) != Liveness::Gone,
                 }
             })
             .map(|r| r.task_id)

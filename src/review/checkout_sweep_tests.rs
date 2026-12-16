@@ -5,8 +5,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
-use super::{Checkout, orphans, repo_of, scan};
+use super::{Checkout, QUIET_BEFORE_REMOVAL, orphans, recently_active, repo_of, scan};
 use crate::ext::FakeCmd;
 use crate::ext::cmd::CmdOutput;
 use crate::review::fixture::{Fx, STARTED};
@@ -15,12 +16,26 @@ use crate::review::queue::{ReviewService, Submitted};
 const GITDIR: &str = "gitdir: /repo/.git/worktrees/wt\n";
 const RUN: &str = "review-20261215T173457Z";
 
-/// A review checkout as git leaves it: `<runs>/<card>/<run>/wt` with its `.git` file.
+/// A review checkout as git leaves it: `<runs>/<card>/<run>/wt` with its `.git` file, in a
+/// run dir untouched for two hours.
 fn checkout(runs: &Path, card: &str, run: &str) -> PathBuf {
     let wt = runs.join(card).join(run).join("wt");
     fs::create_dir_all(&wt).unwrap();
     fs::write(wt.join(".git"), GITDIR).unwrap();
+    age(wt.parent().unwrap(), Duration::from_secs(2 * 60 * 60));
     wt
+}
+
+/// Set the mtime of `run_dir` and of every entry in it to `by` ago.
+fn age(run_dir: &Path, by: Duration) {
+    let then = SystemTime::now() - by;
+    for e in fs::read_dir(run_dir).unwrap() {
+        fs::File::open(e.unwrap().path())
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+    fs::File::open(run_dir).unwrap().set_modified(then).unwrap();
 }
 
 fn runs(fx: &Fx) -> PathBuf {
@@ -169,4 +184,98 @@ fn a_failed_remove_is_tried_again_by_the_next_sweep() {
         .filter(|c| c.contains("worktree remove"))
         .count();
     assert_eq!(removes, 2);
+}
+
+#[test]
+fn recently_active_reads_the_run_dir_and_its_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = checkout(tmp.path(), "T-1", RUN);
+    let run_dir = wt.parent().unwrap();
+    let now = SystemTime::now();
+    assert!(!recently_active(&wt, now, QUIET_BEFORE_REMOVAL));
+    // The runner appends to its log: the run dir is active again.
+    fs::write(run_dir.join("runner.log"), "step\n").unwrap();
+    assert!(recently_active(
+        &wt,
+        SystemTime::now(),
+        QUIET_BEFORE_REMOVAL
+    ));
+    age(run_dir, Duration::from_secs(2 * 60 * 60));
+    assert!(!recently_active(
+        &wt,
+        SystemTime::now(),
+        QUIET_BEFORE_REMOVAL
+    ));
+    // Only an entry changed (the run dir itself keeps its old mtime).
+    fs::write(run_dir.join("runner.log"), "step\nstep\n").unwrap();
+    fs::File::open(run_dir)
+        .unwrap()
+        .set_modified(now - Duration::from_secs(2 * 60 * 60))
+        .unwrap();
+    assert!(recently_active(
+        &wt,
+        SystemTime::now(),
+        QUIET_BEFORE_REMOVAL
+    ));
+}
+
+#[test]
+fn a_recently_active_run_is_kept_even_without_a_running_job() {
+    // The tick may already have finished the job row on a misread `ps`: the runner still
+    // writes into its run dir, so its checkout stays.
+    let fx = Fx::new();
+    let wt = checkout(&runs(&fx), "T-2", RUN);
+    fs::write(wt.parent().unwrap().join("runner.log"), "step\n").unwrap();
+    fx.fake.on("git -C /repo worktree", CmdOutput::ok(""));
+    assert_eq!(fx.svc.sweep_orphaned_checkouts(), 0);
+    assert!(worktree_calls(&fx.fake).is_empty());
+    assert!(wt.exists());
+}
+
+#[test]
+fn a_ps_that_cannot_tell_keeps_the_checkout_after_a_restart() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    fx.fake.on("ps -o lstart= -p 4000", CmdOutput::ok(STARTED));
+    assert_eq!(fx.submit("T-1"), Submitted::Started);
+    let wt = checkout(&runs(&fx), "T-1", RUN);
+    let timed_out = CmdOutput {
+        code: None,
+        timed_out: true,
+        ..CmdOutput::default()
+    };
+    let cannot_tell = [
+        None, // `ps` could not start (a fork failure such as EAGAIN)
+        Some(timed_out),
+        Some(CmdOutput::fail(1, "ps: Resource temporarily unavailable\n")),
+        Some(CmdOutput::fail(2, "")),
+    ];
+    for answer in cannot_tell {
+        let fake = Arc::new(FakeCmd::new());
+        match &answer {
+            Some(out) => fake.on("ps -o lstart= -p 4000", out.clone()),
+            None => fake.missing("ps"),
+        };
+        fake.on("git -C /repo worktree", CmdOutput::ok(""));
+        let svc = Fx::service(&fx.store, &fake, &fx.hub, fx.dir.path());
+        assert_eq!(svc.sweep_orphaned_checkouts(), 0, "{answer:?}");
+        assert!(worktree_calls(&fake).is_empty(), "{answer:?}");
+        assert!(wt.exists());
+    }
+}
+
+#[test]
+fn a_ps_that_finds_no_such_pid_removes_the_checkout_after_a_restart() {
+    let fx = Fx::new();
+    fx.card("T-1");
+    fx.fake.on("ps -o lstart= -p 4000", CmdOutput::ok(STARTED));
+    assert_eq!(fx.submit("T-1"), Submitted::Started);
+    checkout(&runs(&fx), "T-1", RUN);
+    // `ps -p` of a pid with no process: exit 1 and no output at all.
+    let fake = Arc::new(FakeCmd::new());
+    fake.on("ps -o lstart= -p 4000", CmdOutput::fail(1, ""));
+    fake.on("git -C /repo worktree", CmdOutput::ok(""));
+    let svc = Fx::service(&fx.store, &fake, &fx.hub, fx.dir.path());
+    assert_eq!(svc.sweep_orphaned_checkouts(), 1);
+    assert_eq!(worktree_calls(&fake).len(), 2);
 }

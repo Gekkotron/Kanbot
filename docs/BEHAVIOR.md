@@ -140,9 +140,12 @@ Kanbot-specific behavior in one place:
   other folder are never looked at. The live set is
   read under the queue's gate: a card is live when it has a running `command_jobs` row and
   either this process holds its child and the child has not ended, or (after a restart) its
-  pid and start time still match (`ps -o lstart=`, as the queue's tick does). A candidate whose
-  card is not live is removed: `git -C <repo> worktree remove --force <wt>` then `worktree
-  prune`, where `<repo>` is read from the `.git` file of the checkout (`gitdir:
+  pid and start time still match (`ps -o lstart=`, as the queue's tick does) or `ps` cannot
+  tell: a `ps` that could not start (EAGAIN), timed out, or failed other than with exit 1 and
+  no output (no such pid) keeps the card live. A candidate whose card is not live is removed
+  only once its run dir, and every entry in it, has gone unchanged for 1 h (twice the longest
+  agent call), so a runner whose row the tick finished on a misread `ps` keeps its checkout:
+  `git -C <repo> worktree remove --force <wt>` then `worktree prune`, where `<repo>` is read from the `.git` file of the checkout (`gitdir:
   <repo>/.git/worktrees/<name>`); a checkout whose `.git` file does not say so is logged and
   left alone. A failed remove is logged (`review checkout <wt> not removed`, with git's
   message) and tried again by the next sweep. A job list that cannot be read removes nothing.

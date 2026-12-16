@@ -79,4 +79,55 @@ impl ReviewService {
         };
         self.proc_start(pid).as_deref() == Some(want)
     }
+
+    /// What `ps` says about the process `pid` started at `proc_start`. A `ps` that could not
+    /// run (fork failure), timed out, or failed in another way gives [`Liveness::Unknown`],
+    /// not [`Liveness::Gone`]: under load that misread must not pass a live runner for dead.
+    pub(in crate::review) fn liveness(
+        &self,
+        pid: Option<i64>,
+        proc_start: Option<&str>,
+    ) -> Liveness {
+        let Some(pid) = pid.and_then(|p| u32::try_from(p).ok()) else {
+            return Liveness::Gone;
+        };
+        let Some(want) = proc_start else {
+            return Liveness::Unknown;
+        };
+        let spec = CmdSpec::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .timeout(PS_TIMEOUT);
+        let Ok(out) = self.cmd.run(&spec) else {
+            return Liveness::Unknown;
+        };
+        let text = out.stdout.trim();
+        if out.success() && !text.is_empty() {
+            return if text == want {
+                Liveness::Same
+            } else {
+                Liveness::Gone
+            };
+        }
+        // `ps -p` of a pid with no process: exit 1, nothing on stdout or stderr.
+        let no_such_pid = !out.timed_out
+            && out.code == Some(1)
+            && text.is_empty()
+            && out.stderr.trim().is_empty();
+        if no_such_pid {
+            Liveness::Gone
+        } else {
+            Liveness::Unknown
+        }
+    }
+}
+
+/// A recorded process as `ps` sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::review) enum Liveness {
+    /// The pid runs and started at the recorded time.
+    Same,
+    /// No process has the pid, or another one does (it was reused), or none was recorded.
+    Gone,
+    /// `ps` could not tell.
+    Unknown,
 }

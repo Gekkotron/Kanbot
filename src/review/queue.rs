@@ -362,6 +362,7 @@ fn mode_of(job: &JobRow) -> Option<Mode> {
 
 #[path = "queue_spawn.rs"]
 mod spawn;
+pub(in crate::review) use spawn::Liveness;
 
 #[cfg(test)]
 #[path = "queue_load_tests.rs"]
