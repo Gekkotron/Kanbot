@@ -1,8 +1,9 @@
 //! The two loops `kanbot serve` runs for the review: following the jobs (ended ones,
 //! re-attached ones, the queue) every 2 s, and every 60 s the sweep of the checkouts of
-//! runners that died (T-750), the retry of reviews blocked by a transient failure, the retry of auto reviews that ended "try again later" or crashed,
-//! the `pr` link of cards whose PR is named only in their description, the merged-PR sweep,
-//! then the GitHub CI sweep. The start also sweeps the checkouts.
+//! runners that died (T-750), the retry of reviews blocked by a transient failure, the
+//! retry of auto reviews that ended "try again later" or crashed, the `pr` link of cards
+//! whose PR is named only in their description, the merged-PR sweep, then the GitHub CI
+//! sweep. The start also sweeps the checkouts.
 
 use std::sync::Arc;
 use std::time::Duration;
