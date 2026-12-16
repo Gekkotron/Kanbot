@@ -133,6 +133,25 @@ Kanbot-specific behavior in one place:
 - Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
   (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
   (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
+  (Kanbot, T-750) Its checkout sweep (`sweep_orphaned_checkouts`, A.2.3 below) runs first, and
+  once more at each server start after the queue is restored.
+- Checkout sweep (Kanbot, T-750; A.2.3 step 8 leaves a checkout behind when its runner died):
+  every `<runs dir>/<card>/review-*/wt` that exists is a candidate; a worker worktree and any
+  other folder are never looked at. The live set is
+  read under the queue's gate: a card is live when it has a running `command_jobs` row and
+  either this process holds its child and the child has not ended, or (after a restart) the
+  queue's tick would keep its row (`runner_may_live`, A.2.2): its pid and start time still
+  match (`ps -o lstart=`), or `ps` cannot tell (could not start, e.g. EAGAIN, timed out, or
+  failed other than with exit 1 and no output, i.e. no such pid) and the run is not more than
+  1 h past `RUN_DEADLINE_SEC`. A candidate whose card is not live is removed only once its
+  run dir, and every entry in it, has also gone unchanged for 1 h (twice the longest agent
+  call):
+  `git -C <repo> worktree remove --force <wt>` then `worktree prune`, where `<repo>` is read from the `.git` file of the checkout (`gitdir:
+  <repo>/.git/worktrees/<name>`); a checkout whose `.git` file does not say so is logged and
+  left alone. A failed remove is logged (`review checkout <wt> not removed`, with git's
+  message) and tried again by the next sweep. A job list that cannot be read removes nothing.
+  A card's running review is never touched, even while an older run dir of the same card is
+  a candidate: that one goes once the card has no live runner.
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`, or (Kanbot) a sync result that reports failed
@@ -1287,8 +1306,15 @@ parts come from variables, not constants:
   `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`. (Kanbot) The same
   transaction notes an `auto` run that ended with exit 75 or a crash for its retry (A.2.8).
 - Restart (`restore`): running rows are re-attached only if the pid is alive AND proc_start
-  matches; the watcher polls `kill(pid,0)` every 2 s. A running row whose process is gone is
-  queued again once when its card is still in `testing` and not archived: the row becomes
+  matches; the watcher polls `kill(pid,0)` every 2 s. (Kanbot, T-750) Restore and the 2 s tick
+  share one check (`runner_may_live`): a row is finished (or, at restore, treated as lost)
+  only when `ps -o lstart= -p <pid>` shows it gone: no pid recorded, no such pid (exit 1, no
+  output), or another start time. When `ps` cannot tell (it could not start, e.g. EAGAIN under
+  load, timed out, or failed otherwise; or no proc_start was recorded and the pid runs), the
+  row is kept until `started_at` is more than `RUN_DEADLINE_SEC` + 1 h ago (the runner checks
+  its deadline between steps, so its last step may run over), then finished. A running row
+  whose process is gone is queued again once when its card is still in `testing` and not
+  archived: the row becomes
   queued (pid, proc_start and started_at cleared, `queued_at` now, `"requeued": true` added to
   its ctx), its run is not counted (`runs - 1`), and the card gets `review: the review was
   interrupted by a restart, queued it again`. A row already requeued once, or whose card left
@@ -1418,6 +1444,8 @@ start():
    `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
    scripts and the fixer away from `.git/config` closes that.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
+   (Kanbot, T-750) A failed remove is logged as a warning with git's message; the sweep below
+   tries it again. A runner that never reaches this step leaves its `wt` behind.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
 Testing and not archived else comment `review: card left Testing, stopping` exit 0; fresh PR):
