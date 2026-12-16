@@ -184,7 +184,8 @@ pub struct AppState {
     pub updater: Arc<Updater>,
     /// The load hold shared by the dispatcher and the review queue (`crate::load`).
     pub load: Arc<LoadGate>,
-    /// The usage gates (one per CLI) shared by the dispatcher and the review queue (`crate::usage`).
+    /// The usage gates (one per CLI) shared by the dispatcher and the review queue
+    /// (`crate::usage`).
     pub usage: Arc<UsageGates>,
     /// Phone access: its switch, token and LAN listener (`crate::phone`).
     pub phone: Arc<PhoneAccess>,

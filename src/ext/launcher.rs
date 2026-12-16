@@ -113,7 +113,8 @@ pub trait Launcher {
     fn still_down(&self, root: &Path) -> bool;
     /// Every agent in `worktree`; `None` when the app has no such worktree.
     fn agents(&self, worktree: &str) -> Result<Option<Vec<Agent>>, String>;
-    /// The worker of `provider` in `worktree` (see [`pick_agent`]); `None` when there is no worktree.
+    /// The worker of `provider` in `worktree` (see [`pick_agent`]); `None` when there is no
+    /// worktree.
     fn agent(
         &self,
         worktree: &str,
