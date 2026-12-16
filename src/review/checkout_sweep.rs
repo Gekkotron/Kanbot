@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::REVIEW_KEY;
@@ -91,9 +91,17 @@ pub fn recently_active(wt: &Path, now: SystemTime, quiet: Duration) -> bool {
 
 /// The project repo a checkout belongs to, from the `.git` file git wrote into it
 /// (`gitdir: <repo>/.git/worktrees/<name>`). `None` when the file is missing or not that.
+/// A relative gitdir (`worktree.useRelativePaths`, git 2.48+) is relative to the checkout.
 pub fn repo_of(wt: &Path) -> Option<PathBuf> {
     let text = fs::read_to_string(wt.join(".git")).ok()?;
-    let gitdir = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    let gitdir = Path::new(text.strip_prefix("gitdir:")?.trim());
+    let gitdir = if gitdir.is_absolute() {
+        gitdir.to_path_buf()
+    } else {
+        // git wrote it from the real path of the checkout, symlinks resolved.
+        let base = fs::canonicalize(wt).unwrap_or_else(|_| wt.to_path_buf());
+        lexical(&base.join(gitdir))
+    };
     let worktrees = gitdir.parent()?;
     let dot_git = worktrees.parent()?;
     if worktrees.file_name() != Some(OsStr::new("worktrees"))
@@ -102,6 +110,21 @@ pub fn repo_of(wt: &Path) -> Option<PathBuf> {
         return None;
     }
     dot_git.parent().map(Path::to_path_buf)
+}
+
+/// `path` with its `.` and `..` parts folded, without reading the disk.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 impl ReviewService {

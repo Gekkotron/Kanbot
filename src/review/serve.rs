@@ -1,8 +1,8 @@
 //! The two loops `kanbot serve` runs for the review: following the jobs (ended ones,
-//! re-attached ones, the queue) every 2 s, and every 60 s the retry of reviews blocked by a
-//! transient failure, the retry of auto reviews that ended "try again later" or crashed,
+//! re-attached ones, the queue) every 2 s, and every 60 s the sweep of the checkouts of
+//! runners that died (T-750), the retry of reviews blocked by a transient failure, the retry of auto reviews that ended "try again later" or crashed,
 //! the `pr` link of cards whose PR is named only in their description, the merged-PR sweep,
-//! then the GitHub CI sweep. The start also sweeps the checkouts of runners that died (T-750).
+//! then the GitHub CI sweep. The start also sweeps the checkouts.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +21,18 @@ async fn blocking(svc: &Arc<ReviewService>, f: impl FnOnce(&ReviewService) + Sen
     }
 }
 
+/// One 60 s sweep (docs/BEHAVIOR.md, A.1.2 Review sweep). The checkout sweep goes first: a
+/// review the retry restarts makes its card live, which would keep the card's dead checkout
+/// until a later sweep.
+pub fn sweep(s: &ReviewService) {
+    s.sweep_orphaned_checkouts();
+    s.retry_transient_blocks();
+    s.try_again_ended_runs();
+    s.link_described_prs();
+    s.sweep_merged_prs();
+    s.sweep_github_ci(None);
+}
+
 /// Restore the queue of a previous process, then follow it and sweep until aborted.
 pub async fn run(svc: Arc<ReviewService>) {
     blocking(&svc, ReviewService::restore).await;
@@ -33,15 +45,7 @@ pub async fn run(svc: Arc<ReviewService>) {
     let sweep = async move {
         loop {
             tokio::time::sleep(SWEEP_EVERY).await;
-            blocking(&sweeper, |s| {
-                s.retry_transient_blocks();
-                s.sweep_orphaned_checkouts();
-                s.try_again_ended_runs();
-                s.link_described_prs();
-                s.sweep_merged_prs();
-                s.sweep_github_ci(None);
-            })
-            .await;
+            blocking(&sweeper, sweep).await;
         }
     };
     let follow = async {

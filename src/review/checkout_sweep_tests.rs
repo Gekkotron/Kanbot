@@ -7,11 +7,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use chrono::{TimeDelta, Utc};
+
 use super::{Checkout, QUIET_BEFORE_REMOVAL, orphans, recently_active, repo_of, scan};
+use crate::domain::actor::REVIEW_ACTOR;
+use crate::domain::time::format_iso;
 use crate::ext::FakeCmd;
 use crate::ext::cmd::CmdOutput;
 use crate::review::fixture::{Fx, STARTED};
 use crate::review::queue::{ReviewService, Submitted};
+use crate::review::serve::sweep;
+use crate::store::task_ops;
+
+const TIMEOUT: &str = "review: claude timed out";
 
 const GITDIR: &str = "gitdir: /repo/.git/worktrees/wt\n";
 const RUN: &str = "review-20261215T173457Z";
@@ -104,6 +112,23 @@ fn repo_of_reads_the_repo_from_the_git_file_of_the_checkout() {
     fs::write(wt.join(".git"), "gitdir: /elsewhere/wt\n").unwrap();
     assert_eq!(repo_of(&wt), None);
     fs::remove_file(wt.join(".git")).unwrap();
+    assert_eq!(repo_of(&wt), None);
+}
+
+#[test]
+fn repo_of_resolves_a_relative_gitdir_against_the_checkout() {
+    // `worktree.useRelativePaths` (git 2.48+) writes the gitdir relative to the checkout.
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = tmp.path().join("runs").join("T-1").join(RUN).join("wt");
+    fs::create_dir_all(&wt).unwrap();
+    fs::write(
+        wt.join(".git"),
+        "gitdir: ../../../../repo/.git/worktrees/wt\n",
+    )
+    .unwrap();
+    let root = fs::canonicalize(tmp.path()).unwrap();
+    assert_eq!(repo_of(&wt), Some(root.join("repo")));
+    fs::write(wt.join(".git"), "gitdir: ../../../../elsewhere/wt\n").unwrap();
     assert_eq!(repo_of(&wt), None);
 }
 
@@ -278,4 +303,31 @@ fn a_ps_that_finds_no_such_pid_removes_the_checkout_after_a_restart() {
     let svc = Fx::service(&fx.store, &fake, &fx.hub, fx.dir.path());
     assert_eq!(svc.sweep_orphaned_checkouts(), 1);
     assert_eq!(worktree_calls(&fake).len(), 2);
+}
+
+#[test]
+fn the_periodic_sweep_removes_a_dead_checkout_before_the_retry_restarts_its_card() {
+    // The retry makes the card live again: a sweep run after it would keep the old checkout.
+    let fx = Fx::new();
+    let id = fx.pr_card("testing");
+    fx.store
+        .write(|tx| {
+            task_ops::move_to(tx, &id, "blocked", REVIEW_ACTOR, Some(TIMEOUT), None, None)?;
+            tx.execute(
+                "UPDATE task_history SET ts=?2 WHERE task_id=?1",
+                rusqlite::params![id, format_iso(Utc::now() - TimeDelta::minutes(10))],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let wt = checkout(&runs(&fx), &id, RUN);
+    fx.fake.hold_detached();
+    fx.fake.on("git -C /repo worktree", CmdOutput::ok(""));
+    sweep(&fx.svc);
+    assert_eq!(fx.spawned(), [format!("/opt/kanbot review {id} button")]);
+    assert_eq!(fx.task(&id).status, "testing");
+    assert_eq!(
+        worktree_calls(&fx.fake)[0],
+        format!("git -C /repo worktree remove --force {}", wt.display())
+    );
 }

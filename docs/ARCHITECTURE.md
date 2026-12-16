@@ -280,7 +280,8 @@ src/
     queue_gates.rs        a review waits on its reviewer's and fixer's usage gates
     queue_spawn.rs        a job's process: spawn, follow by pid and start time
     start.rs              first phase: which card, which PR
-    serve.rs              queue loop, merged-PR and CI sweeps
+    serve.rs              queue loop, checkout, merged-PR and CI sweeps
+    checkout_sweep.rs     remove the review checkouts of runners that died
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     account.rs            the GitHub account of a card's project, for the review's sweeps
@@ -345,6 +346,7 @@ src/
     usage_codex.rs        Codex plan usage: the ChatGPT login, then `curl` the usage endpoint
     usage_gemini.rs       Gemini CLI quota: the Google login, then `curl` Code Assist
     checkout.rs           `git` for the review runner: detached PR checkout
+    checkout_remove.rs    remove and prune a review checkout
     claude.rs             `claude` for the review runner
     claude_usage.rs       the token usage in claude's JSON answer
     claude_auth.rs        binary lookup, auth

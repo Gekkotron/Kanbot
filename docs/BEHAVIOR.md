@@ -133,25 +133,27 @@ Kanbot-specific behavior in one place:
 - Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
   (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
   (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
-  (Kanbot, T-750) Its checkout sweep (`sweep_orphaned_checkouts`, A.2.3 below) runs first, and
-  once more at each server start after the queue is restored.
+  (Kanbot, T-750) Before all of them runs the checkout sweep (`sweep_orphaned_checkouts`,
+  A.2.3 below), so a dead checkout of a card the retry restarts goes in the same sweep; it
+  also runs once at each server start after the queue is restored.
 - Checkout sweep (Kanbot, T-750; A.2.3 step 8 leaves a checkout behind when its runner died):
   every `<runs dir>/<card>/review-*/wt` that exists is a candidate; a worker worktree and any
-  other folder are never looked at. The live set is
-  read under the queue's gate: a card is live when it has a running `command_jobs` row and
-  either this process holds its child and the child has not ended, or (after a restart) the
-  queue's tick would keep its row (`runner_may_live`, A.2.2): its pid and start time still
-  match (`ps -o lstart=`), or `ps` cannot tell (could not start, e.g. EAGAIN, timed out, or
-  failed other than with exit 1 and no output, i.e. no such pid) and the run is not more than
-  1 h past `RUN_DEADLINE_SEC`. A candidate whose card is not live is removed only once its
-  run dir, and every entry in it, has also gone unchanged for 1 h (twice the longest agent
-  call):
-  `git -C <repo> worktree remove --force <wt>` then `worktree prune`, where `<repo>` is read from the `.git` file of the checkout (`gitdir:
-  <repo>/.git/worktrees/<name>`); a checkout whose `.git` file does not say so is logged and
-  left alone. A failed remove is logged (`review checkout <wt> not removed`, with git's
-  message) and tried again by the next sweep. A job list that cannot be read removes nothing.
-  A card's running review is never touched, even while an older run dir of the same card is
-  a candidate: that one goes once the card has no live runner.
+  other folder are never looked at. The live set is read under the queue's gate: a card is
+  live when it has a running `command_jobs` row and either this process holds its child and
+  the child has not ended, or (after a restart) the queue's tick would keep its row
+  (`runner_may_live`, A.2.2): its pid and start time still match (`ps -o lstart=`), or `ps`
+  cannot tell (could not start, e.g. EAGAIN, timed out, or failed other than with exit 1 and
+  no output, i.e. no such pid) and the run is not more than 1 h past `RUN_DEADLINE_SEC`. A
+  candidate whose card is not live is removed only once its run dir, and every entry in it,
+  has also gone unchanged for 1 h (twice the longest agent call):
+  `git -C <repo> worktree remove --force <wt>` then `worktree prune`, where `<repo>` is read
+  from the `.git` file of the checkout (`gitdir: <repo>/.git/worktrees/<name>`; a relative
+  gitdir, as `worktree.useRelativePaths` writes it, is relative to the real path of the
+  checkout); a checkout whose `.git` file does not say so is logged and left alone. A failed
+  remove is logged (`review checkout <wt> not removed`, with git's message) and tried again
+  by the next sweep. A job list that cannot be read removes nothing. A card's running review
+  is never touched, even while an older run dir of the same card is a candidate: that one
+  goes once the card has no live runner.
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`, or (Kanbot) a sync result that reports failed
