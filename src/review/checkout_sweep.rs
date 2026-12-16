@@ -12,13 +12,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::REVIEW_KEY;
-use super::queue::{Liveness, ReviewService, lock};
+use super::queue::{ReviewService, lock};
 use crate::ext::checkout::ReviewGit;
 use crate::store::{Result, command_ops};
 
-/// How long a run dir must have gone unchanged before its checkout may be removed: twice
-/// the longest agent call (30 min), so a runner the queue misread as dead (a `ps` that
-/// failed under load, which also lets the tick finish its job row) keeps its checkout.
+/// How long a run dir must have gone unchanged before its checkout may be removed, on top
+/// of the card having no live runner. The tick keeps the job row of a runner `ps` cannot see
+/// until the run is past its deadline and grace, so this only guards what is left: a row
+/// finished some other way just as its runner was ending. Twice the longest agent call.
 pub const QUIET_BEFORE_REMOVAL: Duration = Duration::from_secs(60 * 60);
 
 /// A review checkout in the runs dir: its card and its `wt` path.
@@ -151,8 +152,8 @@ impl ReviewService {
     }
 
     /// The cards whose runner may be alive: a running job whose child this process holds and
-    /// has not ended, or else (after a restart) whose pid and start time still match or
-    /// cannot be checked, since a `ps` that failed or timed out under load proves nothing.
+    /// has not ended, or else (after a restart) the one the tick keeps too
+    /// ([`ReviewService::runner_may_live`]: a `ps` that failed under load proves nothing).
     fn live_cards(&self) -> Result<HashSet<String>> {
         let rows = self.store.read(|c| command_ops::list_jobs(c, REVIEW_KEY))?;
         Ok(rows
@@ -162,7 +163,7 @@ impl ReviewService {
                 let handle = lock(&self.live).get(&r.task_id).cloned();
                 match handle {
                     Some(h) => h.poll().is_none(),
-                    None => self.liveness(r.pid, r.proc_start.as_deref()) != Liveness::Gone,
+                    None => self.runner_may_live(r),
                 }
             })
             .map(|r| r.task_id)

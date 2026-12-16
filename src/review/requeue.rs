@@ -62,8 +62,9 @@ fn try_requeue(store: &Store, att_dir: &Path, row: &JobRow) -> Result<bool> {
 }
 
 impl ReviewService {
-    /// After a restart: running jobs are kept only when their pid is alive and started at
-    /// the recorded time (the next tick follows them); a lost one of a Testing card is
+    /// After a restart: running jobs are kept when their runner may live (its pid is alive
+    /// and started at the recorded time, or `ps` cannot tell within the run's deadline;
+    /// [`ReviewService::runner_may_live`]) and the next tick follows them; a lost one of a Testing card is
     /// queued again once ([`requeue_lost`]); queued jobs of a deleted or archived card, or older
     /// than seven days, are dropped; then the queue is drained.
     pub fn restore(&self) {
@@ -75,8 +76,7 @@ impl ReviewService {
         let cutoff = chrono::Utc::now() - chrono::Duration::seconds(ORPHAN_TTL_SECS);
         for row in rows {
             let keep = if row.running {
-                self.same_process(row.pid, row.proc_start.as_deref())
-                    || requeue_lost(&self.store, &self.att_dir, &row)
+                self.runner_may_live(&row) || requeue_lost(&self.store, &self.att_dir, &row)
             } else {
                 self.queued_job_is_live(&row, cutoff)
             };

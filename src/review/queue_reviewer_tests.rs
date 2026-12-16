@@ -166,6 +166,7 @@ fn a_requeued_job_keeps_its_reviewer() {
     submit_as(&fx, &id, Some(Provider::Groq));
     let fake = Arc::new(FakeCmd::new());
     fake.hold_detached();
+    fake.on("ps -o lstart=", crate::ext::cmd::CmdOutput::fail(1, ""));
     let svc = Fx::service(&fx.store, &fake, &fx.hub, fx.dir.path());
     svc.restore();
     let row = fx

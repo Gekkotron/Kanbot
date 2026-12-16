@@ -321,7 +321,7 @@ interactive session must move the card out of Blocked, or a person must click Re
                         self.finish(&row.task_id, code, false);
                     }
                 }
-                None if !self.same_process(row.pid, row.proc_start.as_deref()) => {
+                None if !self.runner_may_live(row) => {
                     self.finish(&row.task_id, None, false);
                 }
                 None => {}
@@ -362,11 +362,14 @@ fn mode_of(job: &JobRow) -> Option<Mode> {
 
 #[path = "queue_spawn.rs"]
 mod spawn;
-pub(in crate::review) use spawn::Liveness;
 
 #[cfg(test)]
 #[path = "queue_load_tests.rs"]
 mod load_tests;
+
+#[cfg(test)]
+#[path = "queue_liveness_tests.rs"]
+mod liveness_tests;
 #[cfg(test)]
 #[path = "queue_reviewer_tests.rs"]
 mod reviewer_tests;

@@ -307,6 +307,7 @@ fn a_running_job_is_reattached_after_a_restart_by_pid_and_start_time() {
     // One look at the process in `restore`, one in the tick, then it is gone.
     fake.once("ps -o lstart= -p 4000", CmdOutput::ok(STARTED));
     fake.once("ps -o lstart= -p 4000", CmdOutput::ok(STARTED));
+    fake.on("ps -o lstart= -p 4000", CmdOutput::fail(1, ""));
     svc.restore();
     svc.tick();
     assert_eq!(fx.jobs(), [("T-1".into(), true, None)]);
@@ -319,7 +320,7 @@ fn a_running_job_is_reattached_after_a_restart_by_pid_and_start_time() {
 }
 
 #[test]
-fn a_reused_pid_or_a_missing_start_time_is_not_the_review() {
+fn a_reused_pid_or_a_missing_start_time_with_no_process_is_not_the_review() {
     let fx = Fx::new();
     for id in ["T-1", "T-2"] {
         fx.card(id);
@@ -333,7 +334,7 @@ fn a_reused_pid_or_a_missing_start_time_is_not_the_review() {
         "ps -o lstart= -p 4000",
         CmdOutput::ok("Tue Jan  1 00:00:00 2030\n"),
     );
-    fake.on("ps -o lstart= -p 4001", CmdOutput::ok(STARTED));
+    fake.on("ps -o lstart= -p 4001", CmdOutput::fail(1, ""));
     svc.restore();
     assert!(fx.jobs().is_empty());
 }

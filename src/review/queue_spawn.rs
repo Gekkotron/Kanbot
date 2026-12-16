@@ -3,12 +3,17 @@
 
 use std::sync::Arc;
 
+use chrono::Utc;
+
 use super::{PS_TIMEOUT, ReviewService, lock};
 use crate::domain::provider::Provider;
+use crate::domain::time::parse_iso;
 use crate::ext::cmd::CmdSpec;
+use crate::review::flow::RUN_DEADLINE_SEC;
 use crate::review::job_env::{provider_env, stored_settings};
 use crate::review::{Mode, REVIEW_KEY};
-use crate::store::{command_ops, projects};
+use crate::store::command_ops::{self, JobRow};
+use crate::store::projects;
 
 impl ReviewService {
     /// Start `kanbot review <card> <mode>` in its own session and record its process. A
@@ -83,16 +88,11 @@ impl ReviewService {
     /// What `ps` says about the process `pid` started at `proc_start`. A `ps` that could not
     /// run (fork failure), timed out, or failed in another way gives [`Liveness::Unknown`],
     /// not [`Liveness::Gone`]: under load that misread must not pass a live runner for dead.
-    pub(in crate::review) fn liveness(
-        &self,
-        pid: Option<i64>,
-        proc_start: Option<&str>,
-    ) -> Liveness {
+    /// With no start time recorded (its `ps` failed at spawn), a pid that runs cannot be told
+    /// from a reused one: [`Liveness::Unknown`] too; no such pid is [`Liveness::Gone`].
+    fn liveness(&self, pid: Option<i64>, proc_start: Option<&str>) -> Liveness {
         let Some(pid) = pid.and_then(|p| u32::try_from(p).ok()) else {
             return Liveness::Gone;
-        };
-        let Some(want) = proc_start else {
-            return Liveness::Unknown;
         };
         let spec = CmdSpec::new("ps")
             .args(["-o", "lstart=", "-p", &pid.to_string()])
@@ -102,10 +102,10 @@ impl ReviewService {
         };
         let text = out.stdout.trim();
         if out.success() && !text.is_empty() {
-            return if text == want {
-                Liveness::Same
-            } else {
-                Liveness::Gone
+            return match proc_start {
+                Some(want) if text == want => Liveness::Same,
+                Some(_) => Liveness::Gone,
+                None => Liveness::Unknown,
             };
         }
         // `ps -p` of a pid with no process: exit 1, nothing on stdout or stderr.
@@ -119,15 +119,39 @@ impl ReviewService {
             Liveness::Unknown
         }
     }
+
+    /// The running job `row`, re-attached after a restart (this process holds no child of
+    /// it), may still have its runner: `ps` says it is the same process, or cannot tell and
+    /// the run is not yet [`RUN_OVERRUN_GRACE_SEC`] past the runner's own deadline. The tick,
+    /// the restore and the checkout sweep all ask this, so a `ps` that fails under load never
+    /// finishes the row (nor frees the checkout) of a runner still working.
+    pub(in crate::review) fn runner_may_live(&self, row: &JobRow) -> bool {
+        match self.liveness(row.pid, row.proc_start.as_deref()) {
+            Liveness::Same => true,
+            Liveness::Gone => false,
+            Liveness::Unknown => {
+                let started = row.started_at.as_deref().and_then(parse_iso);
+                started.is_some_and(|t| {
+                    let ran = (Utc::now() - t).num_seconds() as f64;
+                    ran <= RUN_DEADLINE_SEC + RUN_OVERRUN_GRACE_SEC
+                })
+            }
+        }
+    }
 }
+
+/// How long past [`RUN_DEADLINE_SEC`] a runner `ps` cannot see is still waited for: the
+/// runner checks its deadline between steps, so its last step (an agent call, a CI wait) may
+/// run over by up to 30 min. After that its job row is finished.
+const RUN_OVERRUN_GRACE_SEC: f64 = 3600.0;
 
 /// A recorded process as `ps` sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::review) enum Liveness {
+enum Liveness {
     /// The pid runs and started at the recorded time.
     Same,
-    /// No process has the pid, or another one does (it was reused), or none was recorded.
+    /// No process has the pid, or another one does (it was reused), or no pid was recorded.
     Gone,
-    /// `ps` could not tell.
+    /// `ps` could not tell, or the pid runs but no start time was recorded.
     Unknown,
 }
