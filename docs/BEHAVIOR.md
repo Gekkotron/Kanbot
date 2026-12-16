@@ -370,12 +370,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     `next_at` is empty (its try was just sent), or the worker really ran since the last pass
     (the memo's `last_state` is `working`, `approval` or `question`; a `gone` or unknown state
     in between, an agent-state glitch, is not a run, so an idle, gone, idle flicker does not
-    move `next_at`). A new episode
-    (no row of this `moved_at`) is tried at once, except after a usage limit, and the
-    autopilot comments `↻ waiting: <class> — <line>; next try <time>`. A continuing episode's
-    `next_at` is `next_try_at(class, tries, now, usage reset)`: the next try waits 5, 10, 20,
-    40, then 60 minutes; the autopilot comments `↻ still failing: ...` when the last note is
-    6 hours old.
+    move `next_at`). A new episode (no row of this `moved_at`) is tried at once, except after a
+    usage limit, and the autopilot comments `↻ waiting: <class> — <line>; next try <time>`. A
+    continuing episode's `next_at` is `next_try_at(class, tries, now, usage reset)`: the next
+    try waits 5, 10, 20, 40, then 60 minutes; the autopilot comments `↻ still failing: ...`
+    when the last note is 6 hours old.
   - A usage-limit stop waits for the reset plus 2 minutes: the board's reset of the worker
     CLI's limit (the 5-hour window's; Gemini's day window's, T-736) when it falls within one
     window (5 hours; 24 hours for Gemini's day window) after the stop, else the epoch in the
@@ -384,11 +383,11 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     names the daily quota (`exhausted your daily quota`, `QUOTA_EXHAUSTED`); a per-minute
     `Quota exceeded` / `RESOURCE_EXHAUSTED` with quota left waits only the back-off
     (`UsageReset::for_failure`). This also holds for a start or worker block (A.1.8). It is
-    also held back while the usage hold
-    is on (`UsageGate::hold`), and sent once it lifts. A rate limit (kind `rate_limit`: an
-    `API Error: 429 ... rate_limit_error`, a per-minute limit) keeps the usage-limit class but
-    waits only the back-off (its first try 5 minutes after the stop, or the epoch in the
-    line): neither the board's 5-hour reset nor the usage hold applies to it.
+    also held back while the usage hold is on (`UsageGate::hold`), and sent once it lifts. A
+    rate limit (kind `rate_limit`: an `API Error: 429 ... rate_limit_error`, a per-minute
+    limit) keeps the usage-limit class but waits only the back-off (its first try 5 minutes
+    after the stop, or the epoch in the line): neither the board's 5-hour reset nor the usage
+    hold applies to it.
   - When `next_at` has passed (and a usage limit is not held), the sync sends `"Your last turn
     ended on a transient API error. Continue from where you stopped: check git status first,
     then carry on with the task."`, sets `resumed=<kind>`, sets `tries+1` and `next_at` to
@@ -396,8 +395,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     leaves the row as it was, so the next pass plans it again.
   - A turn that ends normally (a question, or idle with a last message that is not a stop line)
     clears `resumed` and ends the row, and so does a permanent stop line. Nothing else ends it:
-    working, approval, gone, unknown and idle with no last message, or an empty or blank one (a glitch), keep the row, so
-    the next pass is the same episode (no second `↻ waiting`, the back-off is kept).
+    working, approval, gone, unknown and idle with no last message, or an empty or blank one (a
+    glitch), keep the row, so the next pass is the same episode (no second `↻ waiting`, the
+    back-off is kept).
   - A usage-limit stop counts toward neither the gone-worker cap (A.1.8, which counts its own
     comments) nor the start back-off.
 - Resume after a worker block (Kanbot, A.1.8): when the card's `worker_block` row is `pending`
