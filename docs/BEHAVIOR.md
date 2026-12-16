@@ -133,6 +133,21 @@ Kanbot-specific behavior in one place:
 - Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
   (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
   (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
+  (Kanbot, T-750) Its checkout sweep (`sweep_orphaned_checkouts`, A.2.3 below) runs first, and
+  once more at each server start after the queue is restored.
+- Checkout sweep (Kanbot, T-750; A.2.3 step 8 leaves a checkout behind when its runner died):
+  every `<runs dir>/<card>/review-*/wt` that exists is a candidate; a worker worktree and any
+  other folder are never looked at. The live set is
+  read under the queue's gate: a card is live when it has a running `command_jobs` row and
+  either this process holds its child and the child has not ended, or (after a restart) its
+  pid and start time still match (`ps -o lstart=`, as the queue's tick does). A candidate whose
+  card is not live is removed: `git -C <repo> worktree remove --force <wt>` then `worktree
+  prune`, where `<repo>` is read from the `.git` file of the checkout (`gitdir:
+  <repo>/.git/worktrees/<name>`); a checkout whose `.git` file does not say so is logged and
+  left alone. A failed remove is logged (`review checkout <wt> not removed`, with git's
+  message) and tried again by the next sweep. A job list that cannot be read removes nothing.
+  A card's running review is never touched, even while an older run dir of the same card is
+  a candidate: that one goes once the card has no live runner.
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`, or (Kanbot) a sync result that reports failed
@@ -1418,6 +1433,8 @@ start():
    `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
    scripts and the fixer away from `.git/config` closes that.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
+   (Kanbot, T-750) A failed remove is logged as a warning with git's message; the sweep below
+   tries it again. A runner that never reaches this step leaves its `wt` behind.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
 Testing and not archived else comment `review: card left Testing, stopping` exit 0; fresh PR):

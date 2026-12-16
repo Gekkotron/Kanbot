@@ -249,3 +249,35 @@ fn head_subjects_push_refresh_and_remove() {
     assert!(calls.contains(&"git -C /repo worktree remove --force /wt".to_string()));
     assert_eq!(calls.last().unwrap(), "git -C /repo worktree prune");
 }
+
+#[test]
+fn a_failed_remove_returns_git_s_message_and_still_prunes() {
+    let fake = FakeCmd::new();
+    fake.once(
+        "git -C /repo worktree remove",
+        CmdOutput::fail(
+            128,
+            "fatal: '/wt' contains modified or untracked files, use --force to delete it\n",
+        ),
+    );
+    fake.on("git -C /repo worktree prune", CmdOutput::ok(""));
+    let err = git(&fake)
+        .try_remove(Path::new("/repo"), Path::new("/wt"))
+        .unwrap_err();
+    assert!(
+        err.contains("contains modified or untracked files"),
+        "{err}"
+    );
+    assert_eq!(fake.calls().last().unwrap(), "git -C /repo worktree prune");
+}
+
+#[test]
+fn a_clean_remove_is_ok() {
+    let fake = FakeCmd::new();
+    fake.on("git -C /repo worktree", CmdOutput::ok(""));
+    assert!(
+        git(&fake)
+            .try_remove(Path::new("/repo"), Path::new("/wt"))
+            .is_ok()
+    );
+}

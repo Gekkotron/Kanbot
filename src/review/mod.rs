@@ -11,6 +11,7 @@ mod account;
 pub mod again;
 pub mod auto;
 pub mod board;
+mod checkout_sweep;
 pub mod ci;
 pub mod cli;
 pub mod clock;
