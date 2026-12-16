@@ -207,8 +207,9 @@ pub(super) fn is_due(row: &Episode, now: DateTime<Utc>, usage_held: bool) -> boo
 }
 
 /// The error of an autopilot start block, from its comment: the text after
-/// `autopilot: could not start a worker: `, `autopilot: could not start a worker 3 times in a row: `
-/// or `… was created but the worker did not start: `.
+/// `autopilot: could not start a worker: `,
+/// `autopilot: could not start a worker 3 times in a row: ` or
+/// `… was created but the worker did not start: `.
 fn start_block_error(comment: &str) -> Option<&str> {
     if let Some(e) = comment.strip_prefix(START_FAILED) {
         return Some(e);

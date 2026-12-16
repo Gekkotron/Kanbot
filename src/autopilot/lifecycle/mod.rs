@@ -3,11 +3,12 @@
 //! super.engineering, GitHub, git and claude ([`world`]). Each step guards a fix that only
 //! had unit tests before:
 //!
-//! | step | guards |
-//! |------|--------|
-//! | [`steps::question_across_a_restart`] | a gone worker keeps its question episode (T-353); an answered question leaves `question` in the same pass (T-411) |
-//! | [`steps::pr_then_back_to_work`] | a card moved back to work gets its released worker again (a9ccd52); a transient API error is resumed (T-398) |
-//! | [`steps::cleanup`] | a worktree pushed without upstream is force-deleted once HEAD is the PR head (T-401) |
+//! - [`steps::question_across_a_restart`]: a gone worker keeps its question episode (T-353);
+//!   an answered question leaves `question` in the same pass (T-411)
+//! - [`steps::pr_then_back_to_work`]: a card moved back to work gets its released worker
+//!   again (a9ccd52); a transient API error is resumed (T-398)
+//! - [`steps::cleanup`]: a worktree pushed without upstream is force-deleted once HEAD is
+//!   the PR head (T-401)
 
 mod orca;
 mod orca_world;

@@ -231,8 +231,9 @@ fn with_retries<T>(
 
 /// A launch that timed out may have started the agent before `se` was killed: launching
 /// again would put a second worker in the same worktree. The one running agent of this card
-/// of the worker's provider that `se` lists there is used ([`pick_launched`]): never an exited agent of an earlier
-/// attempt in a reused worktree, nor another tab. Without one the launch failed.
+/// of the worker's provider that `se` lists there is used ([`pick_launched`]): never an
+/// exited agent of an earlier attempt in a reused worktree, nor another tab. Without one the
+/// launch failed.
 fn adopt(
     se: &dyn Launcher,
     worktree: &str,

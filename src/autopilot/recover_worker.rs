@@ -99,11 +99,11 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
     moved
 }
 
-/// The one test for "this card comes back": its latest block is a recoverable block by its own
-/// worker (`<its CLI>:<id>`, e.g. `claude:<id>`) from Analyst or In progress, the card is not archived, and its newest
-/// worker row is running or can be re-opened (A.1.6). Returns the block, the column it came
-/// from and its failure. The sweep and the worktree cleanup both use it, so a worktree is kept
-/// exactly when the card will return to a worker.
+/// The one test for "this card comes back": its latest block is a recoverable block by its
+/// own worker (`<its CLI>:<id>`, e.g. `claude:<id>`) from Analyst or In progress, the card is
+/// not archived, and its newest worker row is running or can be re-opened (A.1.6). Returns the
+/// block, the column it came from and its failure. The sweep and the worktree cleanup both use
+/// it, so a worktree is kept exactly when the card will return to a worker.
 pub(super) fn recoverable(
     c: &Connection,
     id: &str,
