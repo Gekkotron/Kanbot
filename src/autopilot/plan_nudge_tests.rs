@@ -39,9 +39,21 @@ fn an_idle_worker_in_progress_past_the_threshold_is_nudged_once() {
     let EpisodeChange::Put(e) = acts.episode else {
         panic!("the stay is recorded")
     };
+    // the row docs/BEHAVIOR.md B.1.2 describes for the `idle_nudge` path
     assert_eq!(
-        (e.path.as_str(), e.episode.as_str()),
-        ("idle_nudge", "2026-12-08T08:00:00+00:00")
+        e,
+        Episode {
+            task_id: "T-001".into(),
+            path: "idle_nudge".into(),
+            episode: "2026-12-08T08:00:00+00:00".into(),
+            class: String::new(),
+            tries: 0,
+            error: String::new(),
+            started_at: NOW.into(),
+            next_at: None,
+            noted_at: NOW.into(),
+            pending: false,
+        }
     );
 
     // the same stay is not nudged again

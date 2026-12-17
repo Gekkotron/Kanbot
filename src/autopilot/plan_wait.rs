@@ -8,21 +8,13 @@ use crate::domain::question::{MESSAGE_PREFIX, RELAY_PREFIX, asked_comment, quest
 use crate::domain::retry::{
     EPISODE_GAP_SECS, UsageReset, next_try_at, note_due, still_failing_comment, waiting_comment,
 };
+use crate::domain::status::status_title;
 use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt, stop_error};
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::transient::{Class, Failure, classify};
 use crate::store::history::HistoryRow;
 use crate::store::recovery::{Episode, PATH_WORKER_STOP};
 use crate::store::worker_sync::SyncMemo;
-
-/// The column's name in the block resume prompt.
-fn status_label(status: &str) -> &str {
-    match status {
-        "in_progress" => "In progress",
-        "analyst" => "Analyst",
-        other => other,
-    }
-}
 
 /// A worker that waits: on a question, or idle (finished, or stopped on an error). One
 /// episode per last message: a question is commented once and the human's queued comments
@@ -86,7 +78,7 @@ pub(super) fn plan_waiting(
         .block_resume
         .as_deref()
         .filter(|_| question.is_none())
-        .map(|line| block_resume_prompt(status_label(&snap.card_status), line));
+        .map(|line| block_resume_prompt(status_title(&snap.card_status), line));
     if let Some(prompt) = &block {
         // The stop episode is left as it is: the block resume goes first.
         acts.send = Some(Send {
