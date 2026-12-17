@@ -133,6 +133,27 @@ Kanbot-specific behavior in one place:
 - Review sweep: every 60 s regardless of `autopilot_enabled`, the retry of transient blocks
   (A.2.8), then the merged-PR sweep (`sweep_merged_prs`, A.2.1), then `sweep_github_ci`
   (Auto-merge is a per-project opt-in; each sweep itself honors `automation_paused`).
+  (Kanbot, T-750) Before all of them runs the checkout sweep (`sweep_orphaned_checkouts`,
+  A.2.3 below), so a dead checkout of a card the retry restarts goes in the same sweep; it
+  also runs once at each server start after the queue is restored.
+- Checkout sweep (Kanbot, T-750; A.2.3 step 8 leaves a checkout behind when its runner died):
+  every `<runs dir>/<card>/review-*/wt` that exists is a candidate; a worker worktree and any
+  other folder are never looked at. The live set is read under the queue's gate: a card is
+  live when it has a running `command_jobs` row and either this process holds its child and
+  the child has not ended, or (after a restart) the queue's tick would keep its row
+  (`runner_may_live`, A.2.2): its pid and start time still match (`ps -o lstart=`), or `ps`
+  cannot tell (could not start, e.g. EAGAIN, timed out, or failed other than with exit 1 and
+  no output, i.e. no such pid) and the run is not more than 1 h past `RUN_DEADLINE_SEC`. A
+  candidate whose card is not live is removed only once its run dir, and every entry in it,
+  has also gone unchanged for 1 h (twice the longest agent call):
+  `git -C <repo> worktree remove --force <wt>` then `worktree prune`, where `<repo>` is read
+  from the `.git` file of the checkout (`gitdir: <repo>/.git/worktrees/<name>`; a relative
+  gitdir, as `worktree.useRelativePaths` writes it, is relative to the real path of the
+  checkout); a checkout whose `.git` file does not say so is logged and left alone. A failed
+  remove is logged (`review checkout <wt> not removed`, with git's message) and tried again
+  by the next sweep. A job list that cannot be read removes nothing. A card's running review
+  is never touched, even while an older run dir of the same card is a candidate: that one
+  goes once the card has no live runner.
 - Status per kind: `{last_at (UTC iso secs), last_result, last_error, running}`. Error
   classification of a result string: starts `error:`, or starts `skip:` and contains `not
   reachable`, or starts `open failed`/`send failed`, or (Kanbot) a sync result that reports failed
@@ -383,19 +404,24 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     `next_at` is empty (its try was just sent), or the worker really ran since the last pass
     (the memo's `last_state` is `working`, `approval` or `question`; a `gone` or unknown state
     in between, an agent-state glitch, is not a run, so an idle, gone, idle flicker does not
-    move `next_at`). A new episode
-    (no row of this `moved_at`) is tried at once, except after a usage limit, and the
-    autopilot comments `↻ waiting: <class> — <line>; next try <time>`. A continuing episode's
-    `next_at` is `next_try_at(class, tries, now, usage reset)`: the next try waits 5, 10, 20,
-    40, then 60 minutes; the autopilot comments `↻ still failing: ...` when the last note is
-    6 hours old.
-  - A usage-limit stop waits for the reset plus 2 minutes: the board's 5-hour reset when it
-    falls within 5 hours after the stop, else the epoch in the line (`usage limit
-    reached|<epoch>`), never less than the back-off. It is also held back while the usage hold
-    is on (`UsageGate::hold`), and sent once it lifts. A rate limit (kind `rate_limit`: an
-    `API Error: 429 ... rate_limit_error`, a per-minute limit) keeps the usage-limit class but
-    waits only the back-off (its first try 5 minutes after the stop, or the epoch in the
-    line): neither the board's 5-hour reset nor the usage hold applies to it.
+    move `next_at`). A new episode (no row of this `moved_at`) is tried at once, except after a
+    usage limit, and the autopilot comments `↻ waiting: <class> — <line>; next try <time>`. A
+    continuing episode's `next_at` is `next_try_at(class, tries, now, usage reset)`: the next
+    try waits 5, 10, 20, 40, then 60 minutes; the autopilot comments `↻ still failing: ...`
+    when the last note is 6 hours old.
+  - A usage-limit stop waits for the reset plus 2 minutes: the board's reset of the worker
+    CLI's limit (the 5-hour window's; Gemini's day window's, T-736) when it falls within one
+    window (5 hours; 24 hours for Gemini's day window) after the stop, else the epoch in the
+    line (`usage limit reached|<epoch>`), never less than the back-off. Gemini's day reset
+    counts only when the reading shows the day spent (95% used or more) or the failure text
+    names the daily quota (`exhausted your daily quota`, `QUOTA_EXHAUSTED`); a per-minute
+    `Quota exceeded` / `RESOURCE_EXHAUSTED` with quota left waits only the back-off
+    (`UsageReset::for_failure`). This also holds for a start or worker block (A.1.8). It is
+    also held back while the usage hold is on (`UsageGate::hold`), and sent once it lifts. A
+    rate limit (kind `rate_limit`: an `API Error: 429 ... rate_limit_error`, a per-minute
+    limit) keeps the usage-limit class but waits only the back-off (its first try 5 minutes
+    after the stop, or the epoch in the line): neither the board's 5-hour reset nor the usage
+    hold applies to it.
   - When `next_at` has passed (and a usage limit is not held), the sync sends `"Your last turn
     ended on a transient API error. Continue from where you stopped: check git status first,
     then carry on with the task."`, sets `resumed=<kind>`, sets `tries+1` and `next_at` to
@@ -403,8 +429,9 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
     leaves the row as it was, so the next pass plans it again.
   - A turn that ends normally (a question, or idle with a last message that is not a stop line)
     clears `resumed` and ends the row, and so does a permanent stop line. Nothing else ends it:
-    working, approval, gone, unknown and idle with no last message, or an empty or blank one (a glitch), keep the row, so
-    the next pass is the same episode (no second `↻ waiting`, the back-off is kept).
+    working, approval, gone, unknown and idle with no last message, or an empty or blank one (a
+    glitch), keep the row, so the next pass is the same episode (no second `↻ waiting`, the
+    back-off is kept).
   - A usage-limit stop counts toward neither the gone-worker cap (A.1.8, which counts its own
     comments) nor the start back-off.
 - Resume after a worker block (Kanbot, A.1.8): when the card's `worker_block` row is `pending`
@@ -686,16 +713,29 @@ Per entry:
 - Decision order: worktree equals repo or item.is_primary -> `failed` "primary worktree, left
   alone"; item missing: path absent on disk -> `gone` (no comment), else `failed` "worktree not
   found in <Name> for this project" (`super.engineering` or `Orca`).
-- `decide`: card.status != done -> close ("card <status>"); not merged -> close ("PR not
-  merged"); `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close
-  ("uncommitted or unpushed work"); else delete.
+- `decide`: card.status != done -> close ("card <status>"); the item's PR state is merged
+  (`item.pr.state` lowercase == "merged") -> the clean check below; else a card with **no PR**
+  (no valid PR url in entry.pr, the card's `pr` links or its agent status, and the item shows
+  no PR state) -> the no-PR check below; else not merged -> close ("PR not merged"). The clean
+  check: `local.uncommitted != 0 or local.unpushed != 0` (must both == 0) -> close ("uncommitted
+  or unpushed work"); else delete.
+- **No-PR check (T-726):** a Done card that needed no PR (a worker concluded "no code change
+  needed"). `local.uncommitted` must be 0: a dirty tree -> close ("no PR and uncommitted work"),
+  an unknown count -> close ("no PR and uncommitted count unknown"). Then HEAD must already be on
+  the target branch: `git -C <item path> rev-list --count origin/<target>..HEAD` == 0, where
+  `<target>` is the repo's target branch (`git::target_branch`, `main` by default). Yes -> delete
+  (the unpushed count does not matter: a commit not on the target branch fails this check).
+  Commits off the target branch -> close ("no PR and unmerged commits"); a git error -> close
+  ("no PR and git could not check the commits: <error>"). The same check verifies the `--force`
+  exception below for such a card.
 - merged = `item.pr.state` lowercase == "merged", else `gh pr view <url> --json state` == MERGED
   (gh error => not merged). PR url: entry.pr, else the card pr link (valid url only).
 - **Kanbot (T-642):** Orca lists no `local` counts. For a `done` card whose item lacks them,
   git gives them before `decide`: uncommitted = the lines of `git -C <item path> status
   --porcelain`; unpushed = 0 when uncommitted is 0 and HEAD is the head commit of one of the
   card's PRs (the check of the `--force` exception below), else unknown. A count git cannot
-  give stays unknown, so the worktree is closed, never deleted. Orca's delete is `orca
+  give stays unknown, so the worktree is closed, never deleted (a card with no PR does not need
+  the unpushed count: see the no-PR check). Orca's delete is `orca
   worktree rm --worktree id:<item.id> [--force] --json`, its close `orca terminal close
   --worktree id:<item.id> --all --json` (it keeps the files).
 - Actions: delete = `se worktree delete <item.id> --json`; if refused fall through to
@@ -704,7 +744,9 @@ Per entry:
 - The one `--force` exception: a delete refused with an error containing `no upstream` (case
   insensitive; the branch was pushed without `-u`) is retried as `se worktree delete <item.id>
   --force --json`, but only when the work is verified to be on GitHub: `git -C <worktree>
-  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` for one of the card's PR urls (worker row, `pr` links, agent status; a card may carry an older PR first). Any
+  rev-parse HEAD` equals `gh pr view <url> --json headRefOid` for one of the card's PR urls
+  (worker row, `pr` links, agent status; a card may carry an older PR first). For a card with
+  no PR the check is the no-PR check above (HEAD on the target branch) instead. Any
   git/gh error or a mismatch means no force: close, reason `delete refused (...); not forced:
   <why>` (e.g. `HEAD <8 chars> is not the PR head <8 chars>`). A forced delete that is refused
   too closes with `...; forced delete refused (...)`. A forced delete that succeeds is `deleted`.
@@ -1283,8 +1325,15 @@ parts come from variables, not constants:
   `{"type":"jobs","id":task_id}`. A nonzero rc is recorded in `last_errors`. (Kanbot) The same
   transaction notes an `auto` run that ended with exit 75 or a crash for its retry (A.2.8).
 - Restart (`restore`): running rows are re-attached only if the pid is alive AND proc_start
-  matches; the watcher polls `kill(pid,0)` every 2 s. A running row whose process is gone is
-  queued again once when its card is still in `testing` and not archived: the row becomes
+  matches; the watcher polls `kill(pid,0)` every 2 s. (Kanbot, T-750) Restore and the 2 s tick
+  share one check (`runner_may_live`): a row is finished (or, at restore, treated as lost)
+  only when `ps -o lstart= -p <pid>` shows it gone: no pid recorded, no such pid (exit 1, no
+  output), or another start time. When `ps` cannot tell (it could not start, e.g. EAGAIN under
+  load, timed out, or failed otherwise; or no proc_start was recorded and the pid runs), the
+  row is kept until `started_at` is more than `RUN_DEADLINE_SEC` + 1 h ago (the runner checks
+  its deadline between steps, so its last step may run over), then finished. A running row
+  whose process is gone is queued again once when its card is still in `testing` and not
+  archived: the row becomes
   queued (pid, proc_start and started_at cleared, `queued_at` now, `"requeued": true` added to
   its ctx), its run is not counted (`runs - 1`), and the card gets `review: the review was
   interrupted by a restart, queued it again`. A row already requeued once, or whose card left
@@ -1414,6 +1463,8 @@ start():
    `url.<base>.insteadOf`) still applies to these calls; only keeping the lifecycle
    scripts and the fixer away from `.git/config` closes that.
 8. Always at the end: `git -C <repo> worktree remove --force <wt>` + `worktree prune`.
+   (Kanbot, T-750) A failed remove is logged as a warning with git's message; the sweep below
+   tries it again. A runner that never reaches this step leaves its `wt` behind.
 
 loop() (each iteration checks the 2 h deadline -> Block `review: run exceeded 2 h`; card still
 Testing and not archived else comment `review: card left Testing, stopping` exit 0; fresh PR):
@@ -1792,37 +1843,58 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   - (T-592) The class of the ended run comes from the tail of the row's anchor. Exit 75 is
     recoverable: `usage limit` when the newest comment by `agent:review` of the stay (history
     rows of the card at or after `moved_at`) classifies as a usage limit
-    (`domain::transient`), else `api outage`. Any other exit code and the spawn-failure tail
-    (`spawn`) are `permanent`: the cap of 3 and the delays below, the give-up comment
-    unchanged.
+    (`domain::transient`), else `api outage`. The spawn-failure tail (`spawn`) is recoverable
+    in the same way when the stay has an uncapped retry (a row `builtin:review-again`, anchor
+    `<moved_at>#u1`), so a spawn failure never ends the retries of an exit-75 stay (except
+    right after an upgrade, T-733 below). That holds
+    whichever retry failed to spawn, a crash's capped retry included: the stay is looked at,
+    not the slot, since a queued retry's failed start (T-579) does not know its slot. Any
+    other exit code, and the `spawn` tail otherwise, are `permanent`: the cap of 3 and the
+    delays below, the give-up comment unchanged.
   - Retry k of the stay is the first k in 1.. with no row `builtin:review-again`, anchor
-    `<moved_at>#<k>`; for a permanent run only k in 1..3 count. A permanent run is due once it
+    `<moved_at>#<k>` for a permanent run (only k in 1..3 count) or `<moved_at>#u<k>` for a
+    recoverable one. The two are counted apart: a crash after any number of uncapped retries
+    still has its 3. (T-733) Upgrade from a build before T-599: it recorded the uncapped
+    retries as `<moved_at>#<k>` too, and those rows are not renamed (an unannounced slot of a
+    spawn failure cannot be told capped or not). For a card already in `testing` at the
+    upgrade, they count as the stay's permanent retries: a crash of that stay after 3 of them
+    gives up at once, and so does a spawn failure before its first uncapped retry (there is
+    no `<moved_at>#u1` yet, so the `spawn` tail is `permanent`, though the run that failed to
+    start was an exit-75 retry). Its uncapped retries start again at 1 with the first delay,
+    and the still-failing note's `<n>` counts from 0. That lasts until the card leaves Testing: a new
+    stay starts clean. A database with no `builtin:review-again` row of a card in `testing`
+    at the upgrade is not affected. A permanent run is due once it
     ended 10, 20, then 40 minutes ago (k = 1, 2, 3). A recoverable run has no cap and is due
     at `next_try_at`: the run's end plus the shared back-off (5, 10, 20, 40, then 60
-    minutes for k = 1, 2, 3, ...); for a usage limit not before the 5-hour reset of the last
-    fresh usage reading (`UsageGate::five_hour_resets_at`, when it is after the run's end,
-    else the reset named in the comment) plus 2 minutes.
+    minutes for k = 1, 2, 3, ...); for a usage limit not before the reset of the reviewer
+    CLI's last fresh usage reading (`UsageGates::limit_reset`: the 5-hour window's reset,
+    Gemini's day window's, T-736), when it is after the run's end and within one window of it
+    (5 hours; 24 hours for Gemini's day window), else the reset named in the comment, plus 2
+    minutes. The comment does not carry the CLI's text, so Gemini's day reset counts only
+    when the reading shows the day spent (95% used or more): a 429 or an overload with quota
+    left waits the back-off.
     The sweep reads the PR head (`gh pr view --json headRefOid,mergeable,baseRefName`; a `gh`
     error waits) the first time it sees the row, records it (`builtin:review-again-head`,
     anchor = head sha), and reads it again when the retry is due. A different head drops the
     row: the run that failed was for another commit.
-  - Due: in one transaction, check that no `builtin:review-again` `<moved_at>#<k>` row exists
+  - Due: in one transaction, check that no `builtin:review-again` row of retry k exists
     and no review job of the card is queued or running (either means another sweep or a click
     did it: nothing), drop the row, and read `command_runs.last_reviewer`. Then an `auto`
     review is submitted with that reviewer (no run-budget reset, no `builtin:review-auto`
     change). Only when that submit queues or starts the review (T-575) does the sweep record
-    `builtin:review-again` `<moved_at>#<k>` and comment (actor `agent:review`) `review: trying
+    `builtin:review-again` for retry k and comment (actor `agent:review`) `review: trying
     again (k of 3) after: <reason>` (a permanent run), or, with no cap, `review: trying again
     (k) after: <reason>`. The reason is `the run asked to try again later (exit 75)`
     or `the review run crashed (exit <code>)`. A crash counts as a run (A.2.2), so a card that
     keeps crashing reaches max_runs and is moved to Blocked by `automation` as usual: that
     retry, like one that finds a job queued meanwhile, is neither recorded nor announced.
     A retry whose process cannot be spawned (T-577; the job finishes at once, not counted) is
-    not announced, but its slot is used: `builtin:review-again` `<moved_at>#<k>` is recorded,
+    not announced, but its slot is used: `builtin:review-again` for retry k is recorded,
     the `builtin:review-again-head` row is put back as it was, and `builtin:review-again-due`
     is recorded again with anchor `<moved_at>|spawn` and fired_at = that sweep. Retry k+1 is
     then due after its own delay from the failure, its reason is `the review process could
-    not be started`, and a spawn that keeps failing reaches the give-up below.
+    not be started`, and a spawn that keeps failing reaches the give-up below (a permanent
+    run) or keeps being retried on the back-off (a stay with an uncapped retry).
     (T-579) A retry that was queued keeps the `builtin:review-again-head` row while it waits.
     When the queue later comes to start a queued `auto` review (a retry or not) and its
     process cannot be spawned, and its card is still in `testing` and not archived,
@@ -1833,9 +1905,12 @@ Nothing happens while `automation_paused` is set; `autopilot_enabled` is not nee
   - (T-592) Before queueing a recoverable retry, when the stay (`moved_at`) is at least 6
     hours old and `rule_firings` key `builtin:review-again-noted` (anchor = `moved_at`) is
     missing or its fired_at is at least 6 hours old, the sweep comments (actor `agent:review`)
-    `↻ still failing: <class> — <error line>; <k> tries since <moved_at, UTC>; next try <due
+    `↻ still failing: <class> — <error line>; <n> tries since <moved_at, UTC>; next try <due
     time, UTC>` (the error line from the newest review comment of the stay, else the reason)
-    and records the key with fired_at = now. So it recurs about every 6 hours.
+    and records the key with fired_at = now. So it recurs about every 6 hours. It counts as
+    A.2.8 does: `<n>` is the retries already run (k - 1 when retry k is about to start, so no
+    note is posted before the first retry, k = 1), and `next try` is when retry k is due (the
+    run's end plus its back-off, `next_try_at`): the time the note precedes, not an hour later.
   - With the 3 retries of a permanent run spent: comment once per stay (`builtin:review-again-gave-up`,
     anchor = `moved_at`) `review: tried again 3 times, still not reviewed (last: <reason>):
     click Review & merge to try again`, and drop the row.

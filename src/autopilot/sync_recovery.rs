@@ -2,13 +2,12 @@
 //! whether a card's worker still has to be told its card came back, and clear that once the
 //! text went out; read and write the card's `worker_stop` waiting episode.
 
-use chrono::DateTime;
-
 use super::plan::{Actions, EpisodeChange, Send, Snapshot, UsageView};
 use super::{Ctx, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
+use crate::domain::provider::Provider;
 use crate::store::recovery::{self, PATH_IDLE_NUDGE, PATH_WORKER_BLOCK, PATH_WORKER_STOP};
-use crate::store::{settings, task_ops};
+use crate::store::{settings, task_ops, workers};
 
 /// The error line of the card's pending block resume, if it has one.
 pub(super) fn pending_error(ctx: &Ctx, task_id: &str) -> Result<Option<String>, String> {
@@ -56,13 +55,15 @@ pub(super) fn fill(ctx: &Ctx, snap: &mut Snapshot) -> Result<(), String> {
     };
     if snap.state == "idle" {
         let s = ctx.store.read(settings::current).map_err(es)?;
+        // The worker waits on the usage of its own CLI, the one of its row.
+        let provider = ctx
+            .store
+            .read(|c| workers::current(c, &snap.card_id))
+            .map_err(es)?
+            .map_or(Provider::Claude, |w| w.provider());
         snap.usage = UsageView {
-            resets_at: ctx
-                .usage
-                .claude
-                .five_hour_resets_at()
-                .and_then(|t| DateTime::from_timestamp(t, 0)),
-            held: ctx.usage.claude.hold(&s).is_some(),
+            reset: ctx.usage.limit_reset(provider),
+            held: ctx.usage.get(provider).hold(&s).is_some(),
         };
     }
     Ok(())

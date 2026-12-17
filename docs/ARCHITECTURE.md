@@ -280,7 +280,8 @@ src/
     queue_gates.rs        a review waits on its reviewer's and fixer's usage gates
     queue_spawn.rs        a job's process: spawn, follow by pid and start time
     start.rs              first phase: which card, which PR
-    serve.rs              queue loop, merged-PR and CI sweeps
+    serve.rs              queue loop, checkout, merged-PR and CI sweeps
+    checkout_sweep.rs     remove the review checkouts of runners that died
     hooks.rs              the review's half of the board's hooks
     auto.rs               auto-review triggers, refusal reasons, rule_firings dedupe
     account.rs            the GitHub account of a card's project, for the review's sweeps
@@ -345,6 +346,7 @@ src/
     usage_codex.rs        Codex plan usage: the ChatGPT login, then `curl` the usage endpoint
     usage_gemini.rs       Gemini CLI quota: the Google login, then `curl` Code Assist
     checkout.rs           `git` for the review runner: detached PR checkout
+    checkout_remove.rs    remove and prune a review checkout
     claude.rs             `claude` for the review runner
     claude_usage.rs       the token usage in claude's JSON answer
     claude_auth.rs        binary lookup, auth
@@ -392,6 +394,13 @@ Main dependencies (versions and minor choices are up to the implementation):
     touches are most of the resident memory of `kanbot mcp`, and a smaller binary has
     fewer of them. Of the three settings measured (`3`, `"s"`, `"z"`), `"s"` uses the
     least resident memory, for the board as well.
+  - `kanbot mcp` on Linux gives its executable file mappings back (`madvise(MADV_DONTNEED)`,
+    `src/mcp/trim.rs`) once the server has been quiet for 250 ms: once after start-up,
+    then once after each burst of requests. Between bursts the task waits for the next
+    request without a timer, and it is not started on other systems. The kernel maps code in
+    64 KB windows around every fault, so start-up leaves about 4 MB of never-run-again code
+    counted as resident; the pages stay in the page cache and fault back in when needed.
+    Measured on ubuntu CI: 7.9 MB before, 3.4 MB after.
 
 ### Conventions
 

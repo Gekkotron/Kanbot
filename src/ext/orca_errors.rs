@@ -22,7 +22,8 @@ const UNREACHABLE: &[&str] = &[
 ];
 
 /// Kanbot's own code, not Orca's: a call made before `agent launch` (the worktree's agent
-/// list, the listing and closing of the old agent's terminal) timed out, so no agent was launched ([`not_launched`]).
+/// list, the listing and closing of the old agent's terminal) timed out, so no agent was
+/// launched ([`not_launched`]).
 const NOT_LAUNCHED: &str = "launch_not_started";
 
 /// Codes worth trying again later that do not mean Orca is down: a removal still running

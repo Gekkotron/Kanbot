@@ -3,7 +3,7 @@
 //! sync's re-open then makes the worker `running` again and resumes it (A.1.4).
 
 use chrono::{DateTime, TimeDelta, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::Ctx;
 use super::caps::Caps;
@@ -99,11 +99,11 @@ pub fn recover_worker_blocks(ctx: &Ctx, now: DateTime<Utc>, room: &Room) -> Vec<
     moved
 }
 
-/// The one test for "this card comes back": its latest block is a recoverable block by its own
-/// worker (`<its CLI>:<id>`, e.g. `claude:<id>`) from Analyst or In progress, the card is not archived, and its newest
-/// worker row is running or can be re-opened (A.1.6). Returns the block, the column it came
-/// from and its failure. The sweep and the worktree cleanup both use it, so a worktree is kept
-/// exactly when the card will return to a worker.
+/// The one test for "this card comes back": its latest block is a recoverable block by its
+/// own worker (`<its CLI>:<id>`, e.g. `claude:<id>`) from Analyst or In progress, the card is
+/// not archived, and its newest worker row is running or can be re-opened (A.1.6). Returns the
+/// block, the column it came from and its failure. The sweep and the worktree cleanup both use
+/// it, so a worktree is kept exactly when the card will return to a worker.
 pub(super) fn recoverable(
     c: &Connection,
     id: &str,
@@ -136,9 +136,12 @@ pub(super) fn recoverable(
     Ok((live && worker_ok).then_some((block, from, failure)))
 }
 
-/// Whether the card's block is one [`recoverable`] brings back.
-pub fn is_recoverable_block(ctx: &Ctx, id: &str) -> bool {
-    matches!(ctx.store.read(|c| recoverable(c, id)), Ok(Some(_)))
+/// Whether the card's block is one [`recoverable`] brings back. A read error is returned, not
+/// taken for "no": the caller decides what an unknown answer means.
+pub fn is_recoverable_block(ctx: &Ctx, id: &str) -> Result<bool> {
+    ctx.store
+        .read(|c| recoverable(c, id))
+        .map(|found| found.is_some())
 }
 
 /// The status line with the cards taken back from a worker block first.
@@ -158,13 +161,15 @@ pub fn with_worker_blocks(moved: &[String], rest: String) -> String {
 /// moved since the episode began.
 fn end_stale(tx: &Connection) -> Result<()> {
     for e in recovery::list(tx, PATH_WORKER_BLOCK)? {
+        // Only a missing row (gone or archived) ends the wait; a read error propagates and
+        // keeps the episode, its tries and back-off.
         let status: Option<String> = tx
             .query_row(
                 "SELECT status FROM tasks WHERE id=?1 AND archived_at IS NULL",
                 [&e.task_id],
                 |r| r.get(0),
             )
-            .ok();
+            .optional()?;
         let open = matches!(
             status.as_deref(),
             Some("blocked" | "analyst" | "in_progress")
@@ -251,9 +256,10 @@ fn recover_one(
         Some(row) => row,
         None => {
             let failed_at = parse_iso(&block.ts).unwrap_or(now);
-            let reset = gate
-                .five_hour_resets_at()
-                .and_then(|t| DateTime::from_timestamp(t, 0));
+            let reset = ctx
+                .usage
+                .limit_reset(provider)
+                .and_then(|r| r.for_failure(text));
             ctx.store
                 .write(|tx| {
                     // A new block shortly after the last try continues that episode.

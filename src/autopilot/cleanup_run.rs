@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::ext::launcher::WorktreeItem;
 
-use super::cleanup::{self, FINAL, Outcome};
+use super::cleanup::{self, CardPr, FINAL, Outcome};
 use super::cleanup_retry::Verdict;
 use super::pr::{PrSources, all_pr_urls, known_pr_url};
 use super::sync::post_comment;
@@ -36,6 +36,31 @@ fn merged_on_github(gh: &Gh, w: &Worker, card: &Task) -> bool {
             tracing::warn!("sync: PR state of {url} unavailable: {e}");
             false
         }
+    }
+}
+
+/// Every PR url the card has: the worker row, its `pr` links, its agent status.
+fn card_pr_urls(w: &Worker, card: &Task) -> Vec<String> {
+    all_pr_urls(&PrSources {
+        worker_pr: w.pr.as_deref(),
+        links: &card.links,
+        agent_pr: card.agent.as_ref().and_then(|a| a.pr_url.as_deref()),
+    })
+}
+
+/// `Ok` when the worktree's HEAD is already on the target branch, so every commit it has is on
+/// `origin/<target>`. `Err` is why the files are kept. Git runs in the worktree itself.
+fn on_target(ctx: &Ctx, worktree: &str, repo: &str) -> Result<(), String> {
+    if worktree.is_empty() {
+        return Err("no PR and no worktree path to check".into());
+    }
+    let path = ctx.cfg.tool_path();
+    let target = git::target_branch(&*ctx.cmd, &path, Path::new(repo));
+    let from = format!("origin/{target}");
+    match git::count_between(&*ctx.cmd, &path, Path::new(worktree), &from, "HEAD") {
+        Ok(0) => Ok(()),
+        Ok(_) => Err("no PR and unmerged commits".into()),
+        Err(e) => Err(format!("no PR and git could not check the commits: {e}")),
     }
 }
 
@@ -83,14 +108,15 @@ fn comment_for(name: &str, result: &str, reason: &str) -> Option<String> {
     }
 }
 
-/// Whether a blocked card will be tried again, so its worktree must stay.
-fn comes_back(ctx: &Ctx, id: &str) -> bool {
-    super::recover_worker::is_recoverable_block(ctx, id)
-        || matches!(
-            ctx.store
-                .read(|c| super::recover::is_recoverable_start(c, id)),
-            Ok(true)
-        )
+/// Whether a blocked card will be tried again, so its worktree must stay. A read error is
+/// returned: the caller keeps the worktree this pass and decides again on a later one.
+fn comes_back(ctx: &Ctx, id: &str) -> Result<bool, String> {
+    if super::recover_worker::is_recoverable_block(ctx, id).map_err(es)? {
+        return Ok(true);
+    }
+    ctx.store
+        .read(|c| super::recover::is_recoverable_start(c, id))
+        .map_err(es)
 }
 
 /// Orca lists no git counts: for a done card, the worktree's own git gives them (the files
@@ -177,7 +203,16 @@ pub fn cleanup_released(
         };
         // A card blocked on a transient error keeps its worktree: it comes back to it (a
         // worker block returns to its worker, a half-started start block to its retry).
-        if card.status == "blocked" && comes_back(ctx, &w.task_id) {
+        // An unknown answer (a read error) keeps it too: cleanup is retried on a later pass.
+        let keep = card.status == "blocked"
+            && comes_back(ctx, &w.task_id).unwrap_or_else(|e| {
+                tracing::warn!(
+                    "sync: {}: cannot tell whether the card comes back, keeping its worktree: {e}",
+                    w.task_id
+                );
+                true
+            });
+        if keep {
             continue;
         }
         let not_final = !FINAL.contains(&card.status.as_str())
@@ -228,6 +263,7 @@ pub fn cleanup_released(
             .then(|| with_git_counts(ctx, gh, &w, &card, (&wt, repo), items))
             .flatten();
         let items = counted.as_ref().unwrap_or(items);
+        let urls = card_pr_urls(&w, &card);
         let outcome = cleanup::evaluate(
             app.name(),
             &wt,
@@ -235,7 +271,15 @@ pub fn cleanup_released(
             items,
             &card.status,
             seen.as_deref(),
-            || merged_on_github(gh, &w, &card),
+            |item| {
+                if urls.is_empty() && !cleanup::has_pr_state(item) {
+                    CardPr::NoPr(on_target(ctx, &item.path, repo))
+                } else if merged_on_github(gh, &w, &card) {
+                    CardPr::Merged
+                } else {
+                    CardPr::NotMerged
+                }
+            },
         );
         let (mut result, mut reason) = match outcome {
             Outcome::Result(r, why) => (r, why),
@@ -243,9 +287,19 @@ pub fn cleanup_released(
                 action,
                 item_id,
                 reason,
-            } => cleanup::act(&*app, action, &item_id, reason, || {
-                head_is_pr_head(ctx, gh, &w, &card, &wt)
-            }),
+            } => {
+                // A card without a PR is verified by its commits, not by a PR head.
+                let no_pr_path = items
+                    .as_ref()
+                    .ok()
+                    .and_then(|l| l.iter().find(|i| i.id == item_id))
+                    .filter(|i| urls.is_empty() && !cleanup::has_pr_state(i))
+                    .map(|i| i.path.clone());
+                cleanup::act(&*app, action, &item_id, reason, || match no_pr_path {
+                    Some(path) => on_target(ctx, &path, repo),
+                    None => head_is_pr_head(ctx, gh, &w, &card, &wt),
+                })
+            }
         };
         if seen.as_deref() == Some("closed") && result == "failed" {
             result = "closed";
@@ -300,3 +354,7 @@ mod force_tests;
 #[cfg(test)]
 #[path = "cleanup_retry_tests.rs"]
 mod retry_tests;
+
+#[cfg(test)]
+#[path = "cleanup_nopr_tests.rs"]
+mod nopr_tests;

@@ -380,14 +380,10 @@ impl<'a> ReviewGit<'a> {
             head(&left.join(", "), ERROR_CHARS)
         ))
     }
-
-    /// Remove the worktree and prune; best effort.
-    pub fn remove(&self, repo: &Path, wt: &Path) {
-        let wt_arg = wt.to_string_lossy().into_owned();
-        self.git(repo, &["worktree", "remove", "--force", &wt_arg]);
-        self.git(repo, &["worktree", "prune"]);
-    }
 }
+
+#[path = "checkout_remove.rs"]
+mod remove;
 
 #[cfg(test)]
 #[path = "checkout_tests.rs"]

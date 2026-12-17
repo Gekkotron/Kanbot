@@ -130,11 +130,13 @@ fn note_wait(
     if recovery::get(tx, card_id, PATH_START)?.is_some_and(|r| r.next_at.is_some()) {
         recovery::tried(tx, card_id, PATH_START, false)?;
     }
+    // The start runs on the worker setting's CLI: its usage limit is the one that lifts.
+    let provider =
+        crate::store::settings::worker_settings(tx).map_or(Provider::Claude, |w| w.provider);
     let reset = ctx
         .usage
-        .claude
-        .five_hour_resets_at()
-        .and_then(|t| DateTime::from_timestamp(t, 0));
+        .limit_reset(provider)
+        .and_then(|r| r.for_failure(error));
     recovery::failed(
         tx,
         card_id,

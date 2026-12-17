@@ -9,7 +9,9 @@ use super::Result;
 use super::history;
 use super::task_ops;
 use crate::domain::actor::{SYNC_ACTOR, is_machine_actor};
-use crate::domain::retry::{next_try_at, note_due, still_failing_comment, waiting_comment};
+use crate::domain::retry::{
+    UsageReset, next_try_at, note_due, still_failing_comment, waiting_comment,
+};
 use crate::domain::stopped::RESUMED_PREFIX;
 use crate::domain::time::{format_iso, parse_iso};
 use crate::domain::transient::Failure;
@@ -127,7 +129,7 @@ pub fn failed(
     f: Failure,
     error_line: &str,
     now: DateTime<Utc>,
-    usage_reset: Option<DateTime<Utc>>,
+    usage_reset: Option<UsageReset>,
     actor: &str,
 ) -> Result<Episode> {
     let existing = get(tx, task_id, path)?.filter(|e| continue_from || e.episode == episode);

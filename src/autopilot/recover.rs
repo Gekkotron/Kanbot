@@ -9,7 +9,7 @@ use super::Ctx;
 use super::dispatch_pace::worker_provider;
 use super::start_end::{HALF_STARTED, START_EPISODE, START_FAILED, start_blocked_prefix};
 use crate::domain::actor::AUTOPILOT_ACTOR;
-use crate::domain::retry::try_comment;
+use crate::domain::retry::{UsageReset, try_comment};
 use crate::domain::time::parse_iso;
 use crate::domain::transient::{Class, classify, error_line};
 use crate::store::history::HistoryRow;
@@ -31,11 +31,9 @@ pub fn recover_start_blocks(ctx: &Ctx, now: DateTime<Utc>) -> Vec<String> {
         return Vec::new();
     }
     // A recovered start runs on the worker setting's CLI: its usage is the one it waits on.
-    let gate = ctx.usage.get(worker_provider(ctx));
-    let usage_held = gate.hold(&settings).is_some();
-    let reset = gate
-        .five_hour_resets_at()
-        .and_then(|t| DateTime::from_timestamp(t, 0));
+    let provider = worker_provider(ctx);
+    let usage_held = ctx.usage.get(provider).hold(&settings).is_some();
+    let reset = ctx.usage.limit_reset(provider);
     if let Err(e) = ctx.store.write(|tx| end_stale_waits(tx)) {
         tracing::warn!("recover: cannot end the stale waits: {e}");
     }
@@ -128,7 +126,7 @@ fn recover_one(
     id: &str,
     now: DateTime<Utc>,
     usage_held: bool,
-    reset: Option<DateTime<Utc>>,
+    reset: Option<UsageReset>,
 ) -> Result<bool, String> {
     let es = |e: StoreError| e.to_string();
     let Some((block, error)) = ctx.store.read(|c| start_block(c, id)).map_err(es)? else {
@@ -162,7 +160,7 @@ fn recover_one(
                         failure,
                         &error_line(error),
                         failed_at,
-                        reset,
+                        reset.and_then(|r| r.for_failure(error)),
                         AUTOPILOT_ACTOR,
                     )
                 })
@@ -209,8 +207,9 @@ pub(super) fn is_due(row: &Episode, now: DateTime<Utc>, usage_held: bool) -> boo
 }
 
 /// The error of an autopilot start block, from its comment: the text after
-/// `autopilot: could not start a worker: `, `autopilot: could not start a worker 3 times in a row: `
-/// or `… was created but the worker did not start: `.
+/// `autopilot: could not start a worker: `,
+/// `autopilot: could not start a worker 3 times in a row: ` or
+/// `… was created but the worker did not start: `.
 fn start_block_error(comment: &str) -> Option<&str> {
     if let Some(e) = comment.strip_prefix(START_FAILED) {
         return Some(e);

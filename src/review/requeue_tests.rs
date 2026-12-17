@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::ext::FakeCmd;
+use crate::ext::cmd::CmdOutput;
 use crate::review::fixture::Fx;
 use crate::review::queue::ReviewService;
 use crate::store::history;
@@ -12,6 +13,13 @@ fn restarted(fx: &Fx) -> (Arc<FakeCmd>, Arc<ReviewService>) {
     let fake = Arc::new(FakeCmd::new());
     fake.hold_detached();
     let svc = Fx::service(&fx.store, &fake, &fx.hub, fx.dir.path());
+    (fake, svc)
+}
+
+/// Restarted, and `ps` finds no process with the recorded pid: the review is lost.
+fn restarted_lost(fx: &Fx) -> (Arc<FakeCmd>, Arc<ReviewService>) {
+    let (fake, svc) = restarted(fx);
+    fake.on("ps -o lstart=", CmdOutput::fail(1, ""));
     (fake, svc)
 }
 
@@ -40,7 +48,7 @@ fn a_lost_review_of_a_testing_card_is_queued_again_once() {
     let id = fx.pr_card("testing");
     fx.submit(&id);
     assert_eq!(fx.runs(&id), 1);
-    let (fake, svc) = restarted(&fx);
+    let (fake, svc) = restarted_lost(&fx);
     svc.restore();
     // Queued again, then started by the drain: the run count is what it was.
     assert_eq!(fx.jobs(), [(id.clone(), true, None)]);
@@ -53,7 +61,7 @@ fn a_lost_review_of_a_testing_card_is_queued_again_once() {
             .contains(&format!("/opt/kanbot review {id} button"))
     );
     // Lost a second time: it is dropped.
-    let (fake2, svc2) = restarted(&fx);
+    let (fake2, svc2) = restarted_lost(&fx);
     svc2.restore();
     assert!(fx.jobs().is_empty());
     assert_eq!(comments(&fx, &id).len(), 1);
@@ -98,7 +106,7 @@ fn a_job_already_requeued_once_is_dropped() {
             Ok(())
         })
         .unwrap();
-    let (fake, svc) = restarted(&fx);
+    let (fake, svc) = restarted_lost(&fx);
     svc.restore();
     assert!(fx.jobs().is_empty());
     assert!(comments(&fx, &id).is_empty());
@@ -119,7 +127,7 @@ fn a_card_no_longer_in_testing_or_archived_drops_the_job() {
             task_ops::archive(tx, &archived, true, "tester", None)
         })
         .unwrap();
-    let (fake, svc) = restarted(&fx);
+    let (fake, svc) = restarted_lost(&fx);
     svc.restore();
     assert!(fx.jobs().is_empty());
     assert!(fake.calls().iter().all(|c| !c.starts_with("/opt/kanbot")));
@@ -127,7 +135,6 @@ fn a_card_no_longer_in_testing_or_archived_drops_the_job() {
 
 #[test]
 fn a_live_process_is_still_reattached() {
-    use crate::ext::cmd::CmdOutput;
     let fx = Fx::new();
     let id = fx.pr_card("testing");
     fx.fake.on(
@@ -153,7 +160,7 @@ fn a_lost_fix_is_dropped_not_queued_again() {
     fx.svc
         .submit(&id, "default", "a card", crate::review::Mode::Fix)
         .unwrap();
-    let (_fake, svc) = restarted(&fx);
+    let (_fake, svc) = restarted_lost(&fx);
     svc.restore();
     assert!(fx.jobs().is_empty());
     assert!(comments(&fx, &id).is_empty());

@@ -255,4 +255,7 @@ mod sync_codex_tests;
 #[cfg(test)]
 pub(crate) mod sync_fixture;
 #[cfg(test)]
+#[path = "sync_provider_usage_tests.rs"]
+mod sync_provider_usage_tests;
+#[cfg(test)]
 pub(crate) mod testutil;

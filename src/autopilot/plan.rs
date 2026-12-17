@@ -7,6 +7,7 @@ use super::config::HEARTBEAT_SECS;
 use super::plan_wait::plan_waiting;
 use crate::domain::agent::AGENT_DETAIL_MAX;
 use crate::domain::question::{extract_question, sha1_hex};
+use crate::domain::retry::UsageReset;
 use crate::domain::stopped::stop_error;
 pub use crate::domain::stopped::{RESUME_PROMPT, block_resume_prompt};
 use crate::domain::time::parse_iso;
@@ -14,7 +15,6 @@ use crate::ext::launcher::Agent;
 use crate::store::history::HistoryRow;
 use crate::store::recovery::Episode;
 use crate::store::worker_sync::SyncMemo;
-use chrono::{DateTime, Utc};
 
 /// The state of a card's worker as the board shows it: `working`, `question`, `approval`,
 /// `idle`, `gone` or `unknown`.
@@ -39,11 +39,12 @@ pub fn worker_state(agent: Option<&Agent>, last_text: Option<&str>) -> &'static 
     }
 }
 
-/// The Claude usage as the plan needs it: when the 5-hour window resets, and whether new work
-/// is held back because the usage is over a limit.
+/// The usage of the worker's CLI as the plan needs it: when its limit lifts (the 5-hour
+/// window's reset, Gemini's day window's), and whether new work is held back because the
+/// usage is over a limit.
 #[derive(Debug, Clone, Default)]
 pub struct UsageView {
-    pub resets_at: Option<DateTime<Utc>>,
+    pub reset: Option<UsageReset>,
     pub held: bool,
 }
 

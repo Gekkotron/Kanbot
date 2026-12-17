@@ -1,5 +1,6 @@
 //! `GET /api/agents`: workers in their slots, the board's own jobs, and why new work waits
-//! for the load to drop or the Claude usage to fall (docs/BEHAVIOR.md, A.3.1). Read-only, no subprocess.
+//! for the load to drop or the Claude usage to fall (docs/BEHAVIOR.md, A.3.1). Read-only, no
+//! subprocess.
 
 use std::collections::BTreeMap;
 

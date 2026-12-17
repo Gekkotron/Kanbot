@@ -1,4 +1,5 @@
-//! The `gemini` CLI as a reviewer and fixer: `gemini --prompt=<text>`, JSON `{response, error}` on stdout.
+//! The `gemini` CLI as a reviewer and fixer: `gemini --prompt=<text>`, JSON
+//! `{response, error}` on stdout.
 
 use std::fs;
 use std::path::{Path, PathBuf};
