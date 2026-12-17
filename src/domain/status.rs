@@ -104,6 +104,15 @@ pub fn status_meta() -> [StatusMeta; 9] {
     ]
 }
 
+/// A status as its column title (`in_progress` -> `In progress`), as worker prompts and
+/// sync comments name it; an unknown status is returned as is.
+pub fn status_title(status: &str) -> &str {
+    status_meta()
+        .into_iter()
+        .find(|m| m.id == status)
+        .map_or(status, |m| m.title)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +185,14 @@ mod tests {
         assert!(is_resolved("done"));
         assert!(is_resolved("cancelled"));
         assert!(!is_resolved("blocked"));
+    }
+
+    #[test]
+    fn a_status_title_is_its_column_title() {
+        assert_eq!(status_title("analyst"), "Analyst");
+        assert_eq!(status_title("in_progress"), "In progress");
+        assert_eq!(status_title("testing"), "Testing");
+        assert_eq!(status_title("later"), "later");
     }
 
     #[test]

@@ -468,12 +468,15 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   routed (A.1.4). An older server ignores it.
 - `recovery` (schema v14; created if missing on every open, so a v14 file from an older kanbot
   gains it), one row per card and recovery path while a card waits after a transient failure
-  (the state survives a restart): `task_id` (FK, cascade), `path` (`start`, `worker_block` or
-  `worker_stop`; with `task_id` the primary key), `episode` (identifies the failure run),
-  `class` (`network`, `api_outage` or `usage_limit`), `tries` (tries made so far), `error`
-  (last error line), `started_at` (iso, when the episode began), `next_at` (iso of the next
-  try, NULL while a try is running), `noted_at` (iso of the last comment left, for the 6 h
-  "still failing" note), `pending` (0/1, a try is awaiting its outcome).
+  (the state survives a restart): `task_id` (FK, cascade), `path` (`start`, `worker_block`,
+  `worker_stop` or `idle_nudge`; with `task_id` the primary key), `episode` (identifies the
+  failure run), `class` (`network`, `api_outage` or `usage_limit`), `tries` (tries made so
+  far), `error` (last error line), `started_at` (iso, when the episode began), `next_at` (iso
+  of the next try, NULL while a try is running), `noted_at` (iso of the last comment left, for
+  the 6 h "still failing" note), `pending` (0/1, a try is awaiting its outcome). An
+  `idle_nudge` row (A.1.4, "Idle nudge") is no failure run: it records that the card's current
+  stay was nudged, with `episode` = the card's `moved_at`, `started_at` and `noted_at` = when
+  the nudge was sent, `class` and `error` empty, `tries` 0, `next_at` NULL and `pending` 0.
 - Every read-modify-write on these tables is one SQLite transaction.
 - **Import of JSON worker files (once, at the first `serve`).** Existing installs kept the
   state in JSON files. If `workers` is empty and `<data dir>/*-main-agent-state.json` exist,

@@ -1,6 +1,8 @@
 //! A worker that goes idle while its card is still in Analyst or In Progress
 //! (docs/BEHAVIOR.md, A.1.4, "Idle nudge"). Pure: the texts and the rule, the sync does the rest.
 
+use super::status::status_title;
+
 /// How long a worker must have been idle before it is nudged.
 pub const IDLE_NUDGE_SECS: i64 = 15 * 60;
 
@@ -9,18 +11,9 @@ pub fn is_active_status(status: &str) -> bool {
     matches!(status, "analyst" | "in_progress")
 }
 
-/// A card status as a label.
-fn label(status: &str) -> &str {
-    match status {
-        "in_progress" => "In progress",
-        "analyst" => "Analyst",
-        other => other,
-    }
-}
-
 /// The text sent to the idle worker. `ci_passed`: the card has a PR link and its CI is green.
 pub fn nudge_prompt(status: &str, ci_passed: bool) -> String {
-    let status = label(status);
+    let status = status_title(status);
     let pr = if ci_passed {
         " Its PR is linked and its CI passed, so it looks finished: move the card to Testing."
     } else {
@@ -36,7 +29,7 @@ where it was."
 
 /// The card comment left once the nudge was sent.
 pub fn nudge_comment(status: &str, ci_passed: bool) -> String {
-    let status = label(status);
+    let status = status_title(status);
     let pr = if ci_passed {
         " Its PR is linked and CI passed."
     } else {
