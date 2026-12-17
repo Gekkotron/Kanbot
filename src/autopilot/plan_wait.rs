@@ -97,6 +97,7 @@ pub(super) fn plan_waiting(
             message: message.is_some(),
             resumed: None,
             block_resume: true,
+            nudge: None,
             ids,
         });
         return;
@@ -135,6 +136,7 @@ pub(super) fn plan_waiting(
         message: message.is_some(),
         resumed: resume.map(str::to_string),
         block_resume: false,
+        nudge: None,
         ids,
     });
 }

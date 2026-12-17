@@ -366,6 +366,19 @@ Per card `_process` (all `se` calls have `--output json`, 20 s timeout; writes u
   --to id:conv:claude:<id>` answers `not_found` and `se chat send` asks to open it on the
   desktop. `se chat list` shows a terminal worker's conversation as `sleeping` even while it
   runs. So a worker se has not restored is reached through the resume (A.1.8 step 5).
+- **Idle nudge** (Kanbot, T-716; `src/autopilot/plan_nudge.rs`, texts in
+  `src/domain/idle_nudge.rs`). A `running` worker that is idle with no question, whose last
+  message is not a stop line, with no comment waiting and nothing else sent this pass, whose
+  card is in `analyst` or `in_progress`, and that has been idle (now minus the memo's `q_at`)
+  for `IDLE_NUDGE_SECS` (900 s), gets one text: `Your card is still in <Analyst|In progress> on
+  the board, but you have been idle for a while.` (with `Its PR is linked and its CI passed, so
+  it looks finished: move the card to Testing.` when the card has a PR and CI is `success`),
+  then to move it with `kanban_move` or say what blocks it, and to check the response of an HTTP
+  move. Once it is sent, the sync comments `⏰ The worker has been idle for 15 min and the card
+  is still in <status>. ...` (actor `agent:kanban-sync`) and stores a `recovery` row, path
+  `idle_nudge`, `episode` = the card's `moved_at`. A row with the card's current `moved_at`
+  means the stay was nudged: one text and one comment per stay (a move starts a new stay). A
+  text that was not delivered leaves no row, so the next pass tries again.
 - States used by the board: working|question|approval|idle|gone|unknown. The sync sets
   `detail` for `question` (the question) and for `idle` when the worker's last message has a
   stop line (`stop_error`): its first non-empty line, when it starts with `API Error`, or when
@@ -1146,6 +1159,10 @@ history with the `kanban_get` MCP tool or GET <board>/api/tasks/<T-012>):`, then
 line and a closing `---`; the newest comments in full while they fit in 6000 characters, the
 newest one always, cut with `…` when it alone is longer), `<target>` (repo target branch). The identity
 parts come from variables, not constants:
+- (Kanbot, T-716) three lines after the board API list: move cards with the `kanban_move` MCP
+  tool when available; with the HTTP API check the response (`curl -sS --fail-with-body`) and
+  read the card again before reporting a move; write the curl flags in each command, never keep
+  them in a shell variable (zsh does not split it and the board answers 400)
 - the worker commits with `<KANBAN_GIT_NAME>` and `<KANBAN_GIT_EMAIL>` (the commit-identity line
   is omitted when either is unset)
 - the co-author line is `Co-Authored-By: <KANBAN_COAUTHOR>` (Codex and Gemini workers: left out

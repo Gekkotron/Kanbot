@@ -127,6 +127,15 @@ fn no_comments_leave_no_line() {
 }
 
 #[test]
+fn the_brief_tells_the_worker_how_to_move_a_card_safely() {
+    let b = render(&input(&[]));
+    assert!(b.contains("`kanban_move` MCP tool"), "{b}");
+    assert!(b.contains("`curl -sS --fail-with-body`"), "{b}");
+    assert!(b.contains("read the card again"), "{b}");
+    assert!(b.contains("never keep them in a shell variable"), "{b}");
+}
+
+#[test]
 fn the_template_has_no_home_paths_or_personal_names() {
     for bad in ["/Users/", "/home/", "Gekkotron"] {
         assert!(!TEMPLATE.contains(bad), "{bad}");

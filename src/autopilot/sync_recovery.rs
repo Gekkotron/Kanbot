@@ -6,7 +6,7 @@ use super::plan::{Actions, EpisodeChange, Send, Snapshot, UsageView};
 use super::{Ctx, es};
 use crate::domain::actor::AUTOPILOT_ACTOR;
 use crate::domain::provider::Provider;
-use crate::store::recovery::{self, PATH_WORKER_BLOCK, PATH_WORKER_STOP};
+use crate::store::recovery::{self, PATH_IDLE_NUDGE, PATH_WORKER_BLOCK, PATH_WORKER_STOP};
 use crate::store::{settings, task_ops, workers};
 
 /// The error line of the card's pending block resume, if it has one.
@@ -41,6 +41,11 @@ pub(super) fn fill(ctx: &Ctx, snap: &mut Snapshot) -> Result<(), String> {
         .store
         .read(|c| recovery::get(c, &snap.card_id, PATH_WORKER_STOP))
         .map_err(es)?;
+    snap.nudged_stay = ctx
+        .store
+        .read(|c| recovery::get(c, &snap.card_id, PATH_IDLE_NUDGE))
+        .map_err(es)?
+        .map(|e| e.episode);
     snap.stop_tried_at = match &snap.stop_episode {
         Some(e) if snap.state == "idle" => ctx
             .store
@@ -72,7 +77,12 @@ pub(super) fn apply_stop(
     acts: &Actions,
     delivered: bool,
 ) -> Result<(), String> {
-    if !delivered && acts.send.as_ref().is_some_and(|s| s.resumed.is_some()) {
+    if !delivered
+        && acts
+            .send
+            .as_ref()
+            .is_some_and(|s| s.resumed.is_some() || s.nudge.is_some())
+    {
         return Ok(());
     }
     for note in &acts.notes {

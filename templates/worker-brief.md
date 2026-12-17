@@ -15,6 +15,10 @@ Acceptance:
 
 Board API: POST /api/tasks/{{card_id}}/move {"to_status","comment","expected_from"};
 POST /api/tasks/{{card_id}}/comment {"text"}; PATCH /api/tasks/{{card_id}} {"size"}; POST /api/tasks/{{card_id}}/links {"type":"pr","value":url}.
+Move cards with the `kanban_move` MCP tool when you have it. With the HTTP API, check the response
+(`curl -sS --fail-with-body`) and read the card again before you report a move: a failed move leaves the
+card where it was. Write the curl flags in each command; never keep them in a shell variable (zsh does not
+split it, and the board answers 400).
 
 Rules: never merge a PR, never force-push, never push to {{target}}, never run Docker and never
 boot an emulator or simulator.

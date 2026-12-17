@@ -71,6 +71,9 @@ pub fn deliver(ctx: &Ctx, se: &dyn Launcher, a: &Answer) -> Result<bool, String>
         if let Some(error) = &a.send.resumed {
             post_comment(ctx, a.task_id, &resumed_comment(error))?;
         }
+        if let Some(note) = &a.send.nudge {
+            post_comment(ctx, a.task_id, note)?;
+        }
         if a.send.message {
             post_comment(ctx, a.task_id, SENT)?;
         }

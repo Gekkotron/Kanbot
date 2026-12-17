@@ -30,6 +30,7 @@ fn snap(state: &'static str) -> Snapshot {
         stop_episode: None,
         stop_tried_at: None,
         usage: UsageView::default(),
+        nudged_stay: None,
         moved_at: "2026-12-08T08:00:00+00:00".into(),
     }
 }
